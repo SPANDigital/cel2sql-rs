@@ -171,6 +171,8 @@ fn has_nested_quantifier(chars: &[char]) -> bool {
                     }
                 }
             }
+            // The `?` of `(?:` or `(?i)` opens a group; it is not a quantifier.
+            '?' if i > 0 && chars[i - 1] == '(' && !escaped(chars, i - 1) => {}
             '*' | '+' | '?' | '{' => {
                 if let Some(top) = stack.last_mut() {
                     *top = true;
@@ -628,6 +630,11 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn split_delimiter_is_regex(&self) -> bool {
+        // split(str, regex[, limit]) (Spark SQL built-in functions).
+        true
+    }
+
     fn write_split(&self, c: &mut Converter, s: F, delim: F) -> R {
         c.w("split(");
         s(c)?;
@@ -742,6 +749,22 @@ mod tests {
             ("(?i)^a+$".to_string(), false)
         );
         for bad in ["(a+)+", "a**", "(a|b)*", "(?m)x", "(?=a)", "(a", "a\\"] {
+            assert!(convert_re2_to_spark(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_question_mark_of_a_group_opening_is_not_a_quantifier() {
+        // `(?:ab)+` holds no quantifier; it was refused as nested.
+        for good in ["(?:ab)+", "x(?:ab)*y", "(?i)(?:ab)+", "(?:a)(?:b)?"] {
+            assert_eq!(
+                convert_re2_to_spark(good).unwrap(),
+                (good.to_string(), false),
+                "{good}"
+            );
+        }
+        // A quantifier inside the group is still seen, and so is `\(?`.
+        for bad in ["(?:a+)+", "(?:a?)*", "(?:\\(?)+"] {
             assert!(convert_re2_to_spark(bad).is_err(), "{bad}");
         }
     }

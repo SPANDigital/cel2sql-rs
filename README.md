@@ -28,11 +28,11 @@ and OpenSearch. The crate is not yet published on crates.io.
 | Dialect | `Dialect` | Placeholders | Notes |
 |---|---|---|---|
 | PostgreSQL 16+ | `PostgreSql` (default) | `$1` | native arrays, `json`/`jsonb` |
-| MySQL 8.0+ | `MySql` | `?` | lists are JSON arrays |
+| MySQL 8.0.17+ | `MySql` | `?` | lists are JSON arrays; no `split()` or `join()` |
 | SQLite 3.38+ | `Sqlite` | `?` | lists are JSON text; no regex, `split()` or `join()` |
 | DuckDB 1.4–2.0 | `DuckDb` | `$1` | native lists |
 | BigQuery | `BigQuery` | `@p1` | native arrays, `JSON_VALUE`/`JSON_QUERY` |
-| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object` |
+| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object`; `split()` takes a literal delimiter |
 | OpenSearch SQL (3.x) | `OpenSearch` | `?` | `NOT` pushed down to the leaves; `exists()` on multi-valued and `nested` fields |
 
 A feature a dialect has no faithful form for fails with

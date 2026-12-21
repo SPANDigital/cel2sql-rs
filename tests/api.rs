@@ -246,3 +246,121 @@ fn opensearch_pushes_not_down() {
         Ok(s) if s == "1 = 1"
     ));
 }
+
+fn on(dialect: Dialect) -> Options {
+    Options::new().dialect(dialect).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("tags", "text").repeated(),
+        ]),
+    )
+}
+
+#[test]
+fn mysql_double_casts_keep_the_fraction() {
+    // Unqualified DECIMAL is DECIMAL(10, 0): CAST('1.5' AS DECIMAL) is 2.
+    assert_eq!(
+        convert(r#"double("1.5") == 1.5"#, &on(Dialect::MySql)).unwrap(),
+        "CAST('1.5' AS DOUBLE) = 1.5"
+    );
+}
+
+#[test]
+fn mysql_refuses_join() {
+    // JSON_UNQUOTE(tags) was the JSON text of the list, delimiter ignored.
+    for cel in [r#"tags.join(",") == "a,b""#, r#"tags.join() == "ab""#] {
+        let err = convert(cel, &on(Dialect::MySql)).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
+    }
+}
+
+#[test]
+fn spark_split_delimiters_are_literal() {
+    // Spark's split takes a regular expression; CEL's delimiter is a string.
+    let spark = on(Dialect::Spark);
+    assert_eq!(
+        convert(r#"name.split(".").size() == 2"#, &spark).unwrap(),
+        r"size(split(name, '\\.')) = 2"
+    );
+    assert_eq!(
+        convert(r#"name.split("a|b", 2)[0] == "x""#, &spark).unwrap(),
+        r"split(name, 'a\\|b', 2)[0] = 'x'"
+    );
+    let bound = convert_parameterized(r#"name.split("$(x)").size() == 2"#, &spark).unwrap();
+    assert_eq!(bound.sql, "size(split(name, ?)) = ?");
+    assert_eq!(bound.params[0], Value::String(r"\$\(x\)".into()));
+    // A delimiter that is not a literal cannot be escaped.
+    let err = convert("name.split(name).size() == 2", &spark).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
+    // A plain delimiter is written as it is.
+    assert_eq!(
+        convert(r#"name.split(" ").size() == 3"#, &spark).unwrap(),
+        "size(split(name, ' ')) = 3"
+    );
+}
+
+#[test]
+fn sqlite_timestamp_literals_keep_milliseconds() {
+    let sqlite = on(Dialect::Sqlite);
+    assert_eq!(
+        convert(
+            r#"timestamp("2024-01-01T10:00:00.500Z").getMilliseconds() == 500"#,
+            &sqlite
+        )
+        .unwrap(),
+        "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T10:00:00.500Z')), 4) AS INTEGER) = 500"
+    );
+    // A whole second keeps datetime(); so does a fraction of zeros.
+    for text in ["2024-01-01T10:00:00Z", "2024-01-01T10:00:00.000Z"] {
+        assert_eq!(
+            convert(
+                &format!(r#"timestamp("{text}") < timestamp("{text}")"#),
+                &sqlite
+            )
+            .unwrap(),
+            format!("datetime('{text}') < datetime('{text}')")
+        );
+    }
+    // SQLite keeps milliseconds only.
+    let err = convert(r#"timestamp("2024-01-01T10:00:00.0005Z") == x"#, &sqlite).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
+}
+
+#[test]
+fn sqlite_computed_list_indexes_are_parenthesized() {
+    // || binds more tightly than + on SQLite.
+    assert_eq!(
+        convert("[10, 20, 30][i + 1] == 20", &on(Dialect::Sqlite)).unwrap(),
+        "json_extract(json_array(10, 20, 30), '$[' || (i + 1) || ']') = 20"
+    );
+}
+
+#[test]
+fn regex_rewriting_leaves_bracket_expressions_and_escapes_alone() {
+    // [(?:] matches (, ? or :, and \(?: is an optional ( and then :.
+    for (dialect, want) in [
+        (Dialect::MySql, r"name REGEXP '[(?:]x(y)'"),
+        (Dialect::DuckDb, "regexp_matches(name, '[(?:]x(y)')"),
+        (Dialect::BigQuery, "REGEXP_CONTAINS(name, '[(?:]x(y)')"),
+        (Dialect::PostgreSql, "name ~ '[(?:]x(y)'"),
+    ] {
+        assert_eq!(
+            convert(r#"name.matches("[(?:]x(?:y)")"#, &on(dialect)).unwrap(),
+            want,
+            "{dialect:?}"
+        );
+    }
+    assert_eq!(
+        convert(r#"name.matches("^\\(?:$")"#, &on(Dialect::MySql)).unwrap(),
+        r"name REGEXP '^\\(?:$'"
+    );
+}
+
+#[test]
+fn spark_accepts_a_quantified_non_capturing_group() {
+    assert_eq!(
+        convert(r#"name.matches("(?:ab)+")"#, &on(Dialect::Spark)).unwrap(),
+        "name RLIKE '(?:ab)+'"
+    );
+}

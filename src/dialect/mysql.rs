@@ -420,7 +420,10 @@ impl SqlDialect for MySql {
         match cel_type {
             "bool" | "uint" => "UNSIGNED",
             "bytes" => "BINARY",
-            "double" => "DECIMAL",
+            // Unqualified DECIMAL is DECIMAL(10, 0), which rounds 1.5 to 2;
+            // DOUBLE keeps the fraction and the range of a CEL double
+            // (MySQL 8.0.17 and later).
+            "double" => "DOUBLE",
             "int" => "SIGNED",
             "string" => "CHAR",
             "timestamp" => "DATETIME",
@@ -682,11 +685,15 @@ impl SqlDialect for MySql {
         Err(no_split())
     }
 
-    fn write_join(&self, c: &mut Converter, array: F, _delim: F) -> R {
-        c.w("JSON_UNQUOTE(");
-        array(c)?;
-        c.w(")");
-        Ok(())
+    fn write_join(&self, _c: &mut Converter, _array: F, _delim: F) -> R {
+        // JSON_UNQUOTE(list) is the JSON text of the list and ignores the
+        // delimiter; GROUP_CONCAT over JSON_TABLE truncates at
+        // group_concat_max_len. The suite does not settle a form
+        // (strings/join, `unsupported: mysql`).
+        Err(Error::UnsupportedDialectFeature(
+            "join() is not supported by MySQL: it has no function that joins the elements of a JSON array"
+                .into(),
+        ))
     }
 
     fn write_format(

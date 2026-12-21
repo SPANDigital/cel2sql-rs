@@ -105,3 +105,35 @@ fn a_list_of_bound_strings() {
         &[11, 15, 21],
     );
 }
+
+#[test]
+fn a_computed_list_index_is_one_operand_of_the_path() {
+    // On SQLite '$[' || size * 1 || ']' was ('$[' || size) * (1 || ']'), a
+    // number, and json_extract failed ("bad JSON path").
+    let options = people().schema(
+        "people",
+        Schema::new(vec![FieldSchema::new("tags", "text").repeated()]),
+    );
+    check("[10, 20, 30][size(tags) * 1] == 20", options, &[2]);
+}
+
+#[test]
+fn a_timestamp_literal_keeps_its_milliseconds() {
+    // On SQLite datetime() dropped the fraction: the literal was
+    // 2024-03-08 15:25:07, and its milliseconds 0.
+    let all: Vec<i64> = (1..=29).collect();
+    check(
+        r#"timestamp("2024-03-08T15:25:07.500Z").getMilliseconds() == 500"#,
+        people(),
+        &all,
+    );
+    let options = people().schema(
+        "people",
+        Schema::new(vec![FieldSchema::new("created_at", "timestamp")]),
+    );
+    check(
+        r#"created_at == timestamp("2024-03-08T15:25:07.123Z")"#,
+        options,
+        &[23],
+    );
+}

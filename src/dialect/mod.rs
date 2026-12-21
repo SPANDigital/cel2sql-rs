@@ -306,6 +306,11 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_timestamp_cast(&self, c: &mut Converter, x: F) -> R;
 
+    /// `timestamp(text)` of a string literal, written by `x`.
+    fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, _text: &str) -> R {
+        self.write_timestamp_cast(c, x)
+    }
+
     // --- Arrays ---
 
     fn write_array_literal_open(&self, c: &mut Converter);
@@ -570,6 +575,13 @@ pub(crate) trait SqlDialect: Sync {
         x(c)?;
         c.w(")");
         Ok(())
+    }
+
+    /// Whether `split()` reads its delimiter as a regular expression
+    /// (Spark), so that a literal delimiter is written with its
+    /// metacharacters escaped.
+    fn split_delimiter_is_regex(&self) -> bool {
+        false
     }
 
     fn write_split(&self, c: &mut Converter, s: F, delim: F) -> R;

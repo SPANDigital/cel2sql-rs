@@ -306,6 +306,32 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
+        // datetime() drops the fraction of a second, so getMilliseconds() of
+        // timestamp("...T10:00:00.500Z") was 0. strftime's %f keeps
+        // milliseconds; a whole second keeps the datetime() form.
+        let fraction = text
+            .split_once('.')
+            .map(|(_, rest)| {
+                rest.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            })
+            .unwrap_or_default();
+        if fraction.bytes().all(|b| b == b'0') {
+            return self.write_timestamp_cast(c, x);
+        }
+        if fraction.bytes().skip(3).any(|b| b != b'0') {
+            return Err(unsupported(
+                "a timestamp with a fraction of a second finer than a millisecond",
+            ));
+        }
+        c.w("strftime('%Y-%m-%d %H:%M:%f', ");
+        x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_array_literal_open(&self, c: &mut Converter) {
         c.w("json_array(");
     }
@@ -336,9 +362,11 @@ impl SqlDialect for Sqlite {
     fn write_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
         c.w("json_extract(");
         array(c)?;
-        c.w(", '$[' || ");
+        // || binds more tightly than + and -: '$[' || i + 1 || ']' is
+        // ('$[' || i) + (1 || ']').
+        c.w(", '$[' || (");
         index(c)?;
-        c.w(" || ']')");
+        c.w(") || ']')");
         Ok(())
     }
 
