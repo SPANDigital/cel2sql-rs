@@ -153,3 +153,42 @@ fn identifiers_are_validated() {
     assert!(convert("t.select == 1", &Options::new()).is_err());
     assert!(convert(r#"m["not a key"] == 1"#, &Options::new()).is_err());
 }
+
+#[test]
+fn odd_input_fails_cleanly_or_converts() {
+    let options = Options::new().json_variable("j", None).schema(
+        "t",
+        Schema::new(vec![FieldSchema::new("doc", "jsonb").json(true)]),
+    );
+    for cel in [
+        "[1, 2].map(x, x * 2)",
+        r#"{"a": 1}.a == 1"#,
+        "x.y.z()",
+        "has(a.b.c)",
+        "has(j.a.b)",
+        "has(t.doc.a)",
+        "a[b][c] == 1",
+        "-(-x) == 1",
+        "!(!x)",
+        "1u + 2u == 3u",
+        r#"b"abc" + b"d" == b"abcd""#,
+        r#""a".format([])"#,
+        r#"timestamp("x", "y").getHours("z") == 1"#,
+        r#"duration("1h") > duration("2h")"#,
+        "[].all(x, x)",
+        r#"x in {"a": 1}"#,
+        "size()",
+        "int()",
+        "Msg{a: 1}",
+        "j.a.b.c == j.d",
+        r#"t.doc.a.exists(e, e.f == 1 && e["g"] == "h")"#,
+        "x.exists(y, y.exists(z, z == y))",
+        "(a + b).c == 1",
+        "x ? y : z",
+        "1.0 / 0.0 == x",
+        "x.filter(y, y > 1).map(z, z + 1).exists(w, w == 2)",
+    ] {
+        let _ = convert(cel, &options);
+        let _ = convert_parameterized(cel, &options);
+    }
+}
