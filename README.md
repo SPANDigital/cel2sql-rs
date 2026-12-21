@@ -13,15 +13,33 @@ becomes, on PostgreSQL,
 name = 'Alice' AND age >= 18 AND EXISTS (SELECT 1 FROM UNNEST(tags) AS t WHERE t LIKE 'admin%' ESCAPE E'\\')
 ```
 
-This is the Rust library of the cel2sql family; see
-[The cel2sql family](#the-cel2sql-family).
+cel2sql-rs is a Rust port of [cel2sql](https://github.com/SPANDigital/cel2sql),
+the original Go library; see [The cel2sql family](#the-cel2sql-family).
 
 ## Status
 
-**In development.** PostgreSQL is implemented and passes every PostgreSQL case
-of the shared conformance suite (v0.16.0) in text, parameters and errors.
-MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch are to follow, and the
-crate is not yet published on crates.io.
+**In development.** All seven dialects pass every case of the shared
+conformance suite (v0.16.0) in SQL text, parameters and error kinds. Running
+the generated SQL on real engines (the suite's row checks) is still to come,
+and the crate is not yet published on crates.io.
+
+## Dialects
+
+| Dialect | `Dialect` | Placeholders | Notes |
+|---|---|---|---|
+| PostgreSQL 16+ | `PostgreSql` (default) | `$1` | native arrays, `json`/`jsonb` |
+| MySQL 8.0+ | `MySql` | `?` | lists are JSON arrays |
+| SQLite 3.38+ | `Sqlite` | `?` | lists are JSON text; no regex, `split()` or `join()` |
+| DuckDB 1.4–2.0 | `DuckDb` | `$1` | native lists |
+| BigQuery | `BigQuery` | `@p1` | native arrays, `JSON_VALUE`/`JSON_QUERY` |
+| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object` |
+| OpenSearch SQL (3.x) | `OpenSearch` | `?` | `NOT` pushed down to the leaves; `exists()` on multi-valued and `nested` fields |
+
+A feature a dialect has no faithful form for fails with
+`Error::UnsupportedDialectFeature` rather than giving SQL that selects other
+rows. For OpenSearch, `cel2sql::opensearch_mapping` builds a `Schema` from an
+index mapping (`GET /<index>/_mapping`); it needs the default
+`opensearch-mapping` feature.
 
 ## Quick start
 
@@ -67,12 +85,23 @@ suite's error kinds (`unsupported-dialect-feature`, `invalid-arguments`,
 The library is held to the shared conformance suite,
 [SPANDigital/cel2sql-conformance](https://github.com/SPANDigital/cel2sql-conformance).
 A pinned copy lives in `conformance/` (`conformance/VERSION`), with the cases
-this library is known to fail in `conformance/gaps.yaml`. `cargo test --test
-conformance` runs every case on every implemented dialect and prints a tally.
+this library is known to fail in `conformance/gaps.yaml` (none at present).
+`cargo test --test conformance` runs every case on every dialect and prints a
+tally.
 
 ## The cel2sql family
 
-*(The shared family block will be added here.)*
+cel2sql is implemented in five languages. Every implementation converts CEL to SQL for the same seven dialects — PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch — and is held to the same [conformance suite](https://github.com/SPANDigital/cel2sql-conformance): each case is a CEL expression, the SQL it must become on each dialect, and the rows that SQL must select on a real database.
+
+| Language | Repository | Package | Install |
+|---|---|---|---|
+| Go (the original) | [cel2sql](https://github.com/SPANDigital/cel2sql) | [`github.com/spandigital/cel2sql/v4`](https://pkg.go.dev/github.com/spandigital/cel2sql/v4) | `go get github.com/spandigital/cel2sql/v4` |
+| Python | [pycel2sql](https://github.com/SPANDigital/pycel2sql) | [`pycel2sql`](https://pypi.org/project/pycel2sql/) | `pip install pycel2sql` |
+| Java | [cel2sql4j](https://github.com/SPANDigital/cel2sql4j) | [`com.spandigital:cel2sql4j`](https://central.sonatype.com/artifact/com.spandigital/cel2sql4j) | Gradle or Maven, see the cel2sql4j README |
+| .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
+| Rust — this library | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | `cel2sql` (in development) | not yet on crates.io |
+
+This library pins suite [v0.16.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.16.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 

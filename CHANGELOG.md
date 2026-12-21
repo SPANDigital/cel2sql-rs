@@ -16,4 +16,11 @@ follows [Semantic Versioning](https://semver.org/).
 - `Error`, whose `kind()` names the conformance suite's error kinds.
 - The conformance suite v0.16.0, pinned under `conformance/`, with a text
   runner (`cargo test --test conformance`) that applies `gaps.yaml` and
-  checks each claimed capability with a probe. PostgreSQL passes every case.
+  checks each claimed capability with a probe.
+- The MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch dialects. All
+  seven pass every case of suite v0.16.0 in SQL text, parameters and error
+  kinds (`gaps.yaml` is empty).
+- On OpenSearch, `!` pushed down to the leaves of its operand, and
+  `exists()` as a predicate on a multi-valued or `nested` field.
+- `cel2sql::opensearch_mapping` (feature `opensearch-mapping`, on by
+  default): a `Schema` from an OpenSearch index mapping.
