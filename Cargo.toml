@@ -10,8 +10,14 @@ keywords = ["cel", "sql", "query", "filter", "postgresql"]
 categories = ["database", "parser-implementations"]
 readme = "README.md"
 
+[features]
+default = ["opensearch-mapping"]
+## Schemas from OpenSearch index mappings (`cel2sql::opensearch_mapping`).
+opensearch-mapping = ["dep:serde_json"]
+
 [dependencies]
 cel = { version = "0.16", default-features = false }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 serde_norway = "0.9"

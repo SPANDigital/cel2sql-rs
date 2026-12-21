@@ -27,6 +27,8 @@ mod ast;
 mod converter;
 mod dialect;
 mod error;
+#[cfg(feature = "opensearch-mapping")]
+pub mod opensearch_mapping;
 mod schema;
 mod util;
 
