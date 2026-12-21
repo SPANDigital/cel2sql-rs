@@ -49,16 +49,19 @@ pub enum Dialect {
     /// PostgreSQL (16 and later), with `$1` placeholders.
     #[default]
     PostgreSql,
+    /// MySQL (8.0 and later), with `?` placeholders. Lists are JSON arrays.
+    MySql,
 }
 
 impl Dialect {
     /// Every implemented dialect.
-    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql];
+    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql, Dialect::MySql];
 
     /// The dialect's name in the conformance suite: `postgresql`.
     pub fn name(self) -> &'static str {
         match self {
             Dialect::PostgreSql => "postgresql",
+            Dialect::MySql => "mysql",
         }
     }
 
@@ -70,6 +73,7 @@ impl Dialect {
     pub(crate) fn sql(self) -> &'static dyn dialect::SqlDialect {
         match self {
             Dialect::PostgreSql => &dialect::postgres::Postgres,
+            Dialect::MySql => &dialect::mysql::MySql,
         }
     }
 }

@@ -8,10 +8,6 @@ use crate::util;
 /// PostgreSQL 16 and later.
 pub(crate) struct Postgres;
 
-fn hex(value: &[u8]) -> String {
-    value.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn quote_key(key: &str) -> String {
     format!("'{}'", key.replace('\'', "''"))
 }
@@ -32,7 +28,7 @@ impl SqlDialect for Postgres {
     }
 
     fn write_bytes_literal(&self, c: &mut Converter, value: &[u8]) {
-        c.w(&format!("'\\x{}'", hex(value)));
+        c.w(&format!("'\\x{}'", util::hex(value)));
     }
 
     fn write_typed_bytes_literal(&self, c: &mut Converter, value: &[u8]) {

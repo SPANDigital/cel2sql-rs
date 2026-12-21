@@ -11,6 +11,7 @@
 //! other cel2sql libraries (Python's `dialect/_base.py`), so that each dialect
 //! overrides only where it differs.
 
+pub(crate) mod mysql;
 pub(crate) mod postgres;
 
 use crate::converter::Converter;

@@ -396,6 +396,19 @@ pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
     Ok((pattern, ci))
 }
 
+/// An RE2 pattern for an engine that reads RE2-like syntax itself (MySQL's
+/// ICU, DuckDB and BigQuery's RE2): validated, `(?i)` taken off, and
+/// non-capturing groups made plain groups.
+pub(crate) fn convert_re2_to_native(re2: &str) -> Result<(String, bool), Error> {
+    let (pattern, ci) = validate_regex_common(re2)?;
+    Ok((pattern.replace("(?:", "("), ci))
+}
+
+/// The lower-case hexadecimal digits of `value`.
+pub(crate) fn hex(value: &[u8]) -> String {
+    value.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Whether `sql` has white space outside parentheses and quotes: more than
 /// one term at its top level (`EXTRACT(MONTH FROM x) - 1`).
 pub(crate) fn has_top_level_operator(sql: &str) -> bool {

@@ -107,7 +107,7 @@ pub fn check() -> Vec<String> {
     );
     expect(
         "an unimplemented dialect is skipped",
-        unit("t/eq", "mysql").skip == "dialect not implemented",
+        unit("t/eq", "oracle").skip == "dialect not implemented",
     );
     expect(
         "a different text fails",
