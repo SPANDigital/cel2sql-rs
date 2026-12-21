@@ -24,3 +24,11 @@ follows [Semantic Versioning](https://semver.org/).
   `exists()` as a predicate on a multi-valued or `nested` field.
 - `cel2sql::opensearch_mapping` (feature `opensearch-mapping`, on by
   default): a `Schema` from an OpenSearch index mapping.
+- The conformance suite's rows checks (`rows/`, `cargo test -p
+  cel2sql-rows`): every case's SQL, inline and with bound parameters, runs
+  on the suite's fixtures in PostgreSQL, MySQL, SQLite, DuckDB and
+  OpenSearch and selects the expected rows (PostgreSQL 16 and 17, MySQL 8.0
+  and 8.4, DuckDB 1.4.5 to 2.0, OpenSearch 3.5.0).
+- CI runs the rows checks on PostgreSQL and MySQL containers, SQLite and
+  DuckDB, tests without default features and packages the crate; a `v*`
+  tag publishes to crates.io and creates the GitHub release.
