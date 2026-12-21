@@ -28,13 +28,13 @@ impl Converter {
     ) -> R {
         let d = self.d;
         match name {
-            "contains" => self.visit_contains(obj, args),
+            "contains" => self.visit_contains(obj, args, false),
             "startsWith" | "endsWith" => {
                 let whole = self.whole.contains(&e.id);
-                self.visit_like_affix(obj, args, name, name == "startsWith", whole)
+                self.visit_like_affix(obj, args, name, name == "startsWith", whole, false)
             }
             "matches" => match args {
-                [pattern] => self.visit_matches(obj, pattern),
+                [pattern] => self.visit_matches(obj, pattern, false),
                 _ => Err(args_error("matches", "exactly 1 argument")),
             },
             "size" => self.visit_size(obj),
@@ -71,7 +71,7 @@ impl Converter {
         match (name, args) {
             ("size", [x]) => self.visit_size(x),
             ("size", _) => Err(args_error("size", "exactly 1 argument")),
-            ("matches", [target, pattern]) => self.visit_matches(target, pattern),
+            ("matches", [target, pattern]) => self.visit_matches(target, pattern, false),
             ("bool" | "bytes" | "double" | "int" | "uint" | "string", _) => {
                 self.visit_type_cast(name, args)
             }
@@ -96,7 +96,9 @@ impl Converter {
         }
     }
 
-    fn visit_contains(&mut self, obj: &IdedExpr, args: &[IdedExpr]) -> R {
+    /// `obj.contains(needle)`; its negation with `negated` (only where the
+    /// dialect pushes negation down).
+    pub(super) fn visit_contains(&mut self, obj: &IdedExpr, args: &[IdedExpr], negated: bool) -> R {
         let [needle] = args else {
             return Err(args_error("contains", "exactly 1 argument"));
         };
@@ -104,11 +106,12 @@ impl Converter {
             util::validate_no_null_bytes(s, "string literals")?;
         }
         let d = self.d;
-        d.write_contains(
-            self,
-            &mut |c: &mut Converter| c.visit_operand_of_infix(obj),
-            &mut |c: &mut Converter| c.visit(needle),
-        )
+        let mut write_haystack = |c: &mut Converter| c.visit_operand_of_infix(obj);
+        let mut write_needle = |c: &mut Converter| c.visit(needle);
+        if negated {
+            return d.write_negated_contains(self, &mut write_haystack, &mut write_needle);
+        }
+        d.write_contains(self, &mut write_haystack, &mut write_needle)
     }
 
     /// The left operand of an infix form such as `LIKE` or `~`, in
@@ -125,14 +128,16 @@ impl Converter {
 
     /// `startsWith` (`prefix`) or `endsWith` as `LIKE`. A literal argument is
     /// escaped here and written as one pattern; any other is escaped in SQL
-    /// with nested `REPLACE` calls.
-    fn visit_like_affix(
+    /// with nested `REPLACE` calls. `negated` (only where the dialect pushes
+    /// negation down) writes the dialect's negated form.
+    pub(super) fn visit_like_affix(
         &mut self,
         obj: &IdedExpr,
         args: &[IdedExpr],
         name: &str,
         prefix: bool,
         whole: bool,
+        negated: bool,
     ) -> R {
         let [arg] = args else {
             return Err(args_error(name, "exactly 1 argument"));
@@ -155,10 +160,16 @@ impl Converter {
             };
             let mut write_str = |c: &mut Converter| c.visit(obj);
             return if prefix {
-                d.write_starts_with(self, &mut write_str, &mut write_affix, false)
+                d.write_starts_with(self, &mut write_str, &mut write_affix, negated)
             } else {
-                d.write_ends_with(self, &mut write_str, &mut write_affix, false)
+                d.write_ends_with(self, &mut write_str, &mut write_affix, negated)
             };
+        }
+        if negated {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "a negated {name}() is not supported by {}",
+                d.display_name()
+            )));
         }
         // The string is the left operand of LIKE, as of a comparison.
         self.write_json_safe_operand(
@@ -207,13 +218,18 @@ impl Converter {
 
     /// `target.matches(pattern)` and `matches(target, pattern)`. A literal
     /// pattern is translated from RE2 and checked; any other is passed to the
-    /// engine unchanged.
-    fn visit_matches(&mut self, target: &IdedExpr, pattern: &IdedExpr) -> R {
+    /// engine unchanged. `negated` writes the dialect's negated form.
+    pub(super) fn visit_matches(
+        &mut self,
+        target: &IdedExpr,
+        pattern: &IdedExpr,
+        negated: bool,
+    ) -> R {
         let d = self.d;
         let mut write_target = |c: &mut Converter| c.visit_operand_of_infix(target);
         if ast::literal(pattern).is_none() {
             let column = self.is_column_reference(pattern);
-            return d.write_regex_match_expr(self, &mut write_target, &mut |c: &mut Converter| {
+            let mut write_pattern = |c: &mut Converter| {
                 // Anything but a column is parenthesized: `name ~ '^' || p`
                 // reads as `(name ~ '^') || p`.
                 if column {
@@ -223,12 +239,28 @@ impl Converter {
                 c.visit(pattern)?;
                 c.w(")");
                 Ok(())
-            });
+            };
+            if negated {
+                return d.write_negated_regex_match_expr(
+                    self,
+                    &mut write_target,
+                    &mut write_pattern,
+                );
+            }
+            return d.write_regex_match_expr(self, &mut write_target, &mut write_pattern);
         }
         let Some(raw) = ast::string_literal(pattern) else {
             return Err(args_error("matches", "a string pattern"));
         };
         let (converted, case_insensitive) = d.convert_regex(raw)?;
+        if negated {
+            return d.write_negated_regex_match(
+                self,
+                &mut write_target,
+                &converted,
+                case_insensitive,
+            );
+        }
         d.write_regex_match(self, &mut write_target, &converted, case_insensitive)
     }
 

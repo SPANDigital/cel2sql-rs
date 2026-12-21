@@ -22,6 +22,7 @@
 
 mod comprehensions;
 mod json;
+mod negation;
 mod strings;
 mod timestamps;
 mod types;
@@ -104,6 +105,8 @@ pub(crate) struct Converter {
     case_conditions: HashSet<u64>,
     /// Above zero while writing a value rather than a condition.
     value_depth: usize,
+    /// The last id given to a node the converter built itself.
+    synthetic_id: u64,
 }
 
 impl Converter {
@@ -132,6 +135,8 @@ impl Converter {
             top_not_operands: HashSet::new(),
             case_conditions: HashSet::new(),
             value_depth: 0,
+            // Above any id the parser gives.
+            synthetic_id: 1 << 48,
         })
     }
 
@@ -379,10 +384,7 @@ impl Converter {
 
     fn not(&mut self, e: &IdedExpr, x: &IdedExpr) -> R {
         if self.d.pushes_negation_down() {
-            return Err(Error::UnsupportedDialectFeature(format!(
-                "negation pushed down to its leaves is not implemented for {}",
-                self.d.display_name()
-            )));
+            return self.visit_negated(x, self.and_operands.contains(&e.id));
         }
         self.not_operands.insert(x.id);
         if self.is_top(e) {
@@ -524,10 +526,7 @@ impl Converter {
         top: bool,
     ) -> R {
         if negated {
-            return Err(Error::UnsupportedDialectFeature(format!(
-                "a negated membership test pushed down is not implemented for {}",
-                self.d.display_name()
-            )));
+            return self.write_negated_in(lhs, rhs);
         }
         self.visit_in(lhs, rhs, whole, top)
     }
@@ -1011,7 +1010,10 @@ impl Converter {
                 let d = self.d;
                 if self.parameterize {
                     self.write_param(Value::Bytes(b.to_vec()));
-                } else if typed {
+                    return Ok(());
+                }
+                d.check_bytes_literal()?;
+                if typed {
                     d.write_typed_bytes_literal(self, b);
                 } else {
                     d.write_bytes_literal(self, b);

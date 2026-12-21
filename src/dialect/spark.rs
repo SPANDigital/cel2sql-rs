@@ -1,0 +1,748 @@
+//! Apache Spark SQL.
+
+use super::{F, R, SqlDialect};
+use crate::converter::Converter;
+use crate::error::Error;
+use crate::util;
+
+/// Apache Spark SQL (3.x and 4.x), with `?` placeholders and native arrays.
+pub(crate) struct Spark;
+
+/// The Spark/Hive identifier limit.
+const MAX_IDENTIFIER_LENGTH: usize = 128;
+
+/// Spark SQL's reserved words (ANSI mode) and the standard SQL set.
+const RESERVED: &[&str] = &[
+    "all",
+    "alter",
+    "and",
+    "anti",
+    "any",
+    "array",
+    "as",
+    "asc",
+    "between",
+    "both",
+    "by",
+    "case",
+    "cast",
+    "check",
+    "cluster",
+    "collate",
+    "column",
+    "create",
+    "cross",
+    "cube",
+    "current",
+    "current_date",
+    "current_time",
+    "current_timestamp",
+    "current_user",
+    "default",
+    "delete",
+    "desc",
+    "describe",
+    "distinct",
+    "drop",
+    "else",
+    "end",
+    "escape",
+    "except",
+    "exists",
+    "false",
+    "fetch",
+    "filter",
+    "for",
+    "foreign",
+    "from",
+    "full",
+    "function",
+    "grant",
+    "group",
+    "grouping",
+    "having",
+    "hour",
+    "in",
+    "inner",
+    "insert",
+    "intersect",
+    "interval",
+    "into",
+    "is",
+    "join",
+    "lateral",
+    "leading",
+    "left",
+    "like",
+    "limit",
+    "local",
+    "map",
+    "minute",
+    "month",
+    "natural",
+    "no",
+    "not",
+    "null",
+    "of",
+    "on",
+    "only",
+    "or",
+    "order",
+    "outer",
+    "overlaps",
+    "primary",
+    "references",
+    "right",
+    "rollup",
+    "row",
+    "rows",
+    "second",
+    "select",
+    "semi",
+    "session_user",
+    "set",
+    "some",
+    "struct",
+    "table",
+    "tablesample",
+    "then",
+    "time",
+    "to",
+    "trailing",
+    "true",
+    "union",
+    "unique",
+    "unknown",
+    "update",
+    "user",
+    "using",
+    "values",
+    "when",
+    "where",
+    "window",
+    "with",
+    "year",
+];
+
+const MAX_PATTERN_LENGTH: usize = 500;
+const MAX_GROUPS: usize = 20;
+const MAX_NESTING_DEPTH: i32 = 10;
+
+fn invalid(detail: &str) -> Error {
+    Error::InvalidRegex(detail.to_string())
+}
+
+/// The Spark element type of an element type name, for an empty array.
+fn element_type(type_name: &str) -> String {
+    match type_name.to_ascii_lowercase().as_str() {
+        "text" | "string" | "varchar" | "char" => "STRING",
+        "int" | "integer" | "bigint" | "int64" | "long" => "BIGINT",
+        "double" | "float" | "real" | "float64" => "DOUBLE",
+        "boolean" | "bool" => "BOOLEAN",
+        "bytes" | "bytea" | "blob" | "binary" => "BINARY",
+        _ => return type_name.to_ascii_uppercase(),
+    }
+    .to_string()
+}
+
+/// Whether the character at `i` follows a backslash.
+fn escaped(chars: &[char], i: usize) -> bool {
+    i > 0 && chars[i - 1] == '\\'
+}
+
+/// A quantifier on a group that holds one, such as `(a+)+` (ReDoS).
+fn has_nested_quantifier(chars: &[char]) -> bool {
+    let mut stack: Vec<bool> = Vec::new();
+    for (i, &ch) in chars.iter().enumerate() {
+        if escaped(chars, i) {
+            continue;
+        }
+        match ch {
+            '(' => stack.push(false),
+            ')' => {
+                let Some(inner) = stack.pop() else { continue };
+                let next = chars.get(i + 1).copied();
+                if inner && matches!(next, Some('*' | '+' | '?' | '{')) {
+                    return true;
+                }
+                if inner {
+                    if let Some(top) = stack.last_mut() {
+                        *top = true;
+                    }
+                }
+            }
+            '*' | '+' | '?' | '{' => {
+                if let Some(top) = stack.last_mut() {
+                    *top = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `\([^)]*\|[^)]*\)[*+]`: a quantified alternation.
+fn has_quantified_alternation(pattern: &str) -> bool {
+    let b = pattern.as_bytes();
+    for start in 0..b.len() {
+        if b[start] != b'(' {
+            continue;
+        }
+        let Some(len) = b[start + 1..].iter().position(|&c| c == b')') else {
+            continue;
+        };
+        let close = start + 1 + len;
+        if b[start + 1..close].contains(&b'|') && matches!(b.get(close + 1), Some(b'*' | b'+')) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The flag letters of each `(?flags)` or `(?flags:` group.
+fn inline_flag_groups(pattern: &str) -> Vec<&str> {
+    let mut groups = Vec::new();
+    let mut rest = pattern;
+    while let Some(at) = rest.find("(?") {
+        let after = &rest[at + 2..];
+        let n = after
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(after.len());
+        if n > 0 && matches!(after.as_bytes().get(n), Some(b':' | b')')) {
+            groups.push(&after[..n]);
+        }
+        rest = after;
+    }
+    groups
+}
+
+/// A structural check standing in for compiling the pattern (the Python
+/// library compiles it with `re`): balanced parentheses and brackets, and no
+/// trailing backslash.
+fn compiles(chars: &[char]) -> bool {
+    let mut depth = 0i32;
+    let mut in_class = false;
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => {
+                if i + 1 == chars.len() {
+                    return false;
+                }
+                i += 1;
+            }
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => depth += 1,
+            ')' if !in_class => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    depth == 0 && !in_class
+}
+
+/// Validates an RE2 pattern and passes it to Spark unchanged: Java's regex
+/// reads `(?i)` itself, so the pattern never ignores case separately.
+fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
+    let chars: Vec<char> = pattern.chars().collect();
+    if chars.len() > MAX_PATTERN_LENGTH {
+        return Err(invalid(&format!(
+            "pattern length {} exceeds limit of {MAX_PATTERN_LENGTH} characters",
+            chars.len()
+        )));
+    }
+    if !compiles(&chars) {
+        return Err(invalid("regex pattern does not compile"));
+    }
+    if pattern.contains("(?=") || pattern.contains("(?!") {
+        return Err(invalid(
+            "lookahead assertions are not supported in Spark regex",
+        ));
+    }
+    if pattern.contains("(?<=") || pattern.contains("(?<!") {
+        return Err(invalid(
+            "lookbehind assertions are not supported in Spark regex",
+        ));
+    }
+    if pattern.contains("(?P<") {
+        return Err(invalid(
+            "named capture groups are not supported in Spark regex",
+        ));
+    }
+    if chars
+        .windows(2)
+        .any(|w| matches!(w[0], '*' | '+') && matches!(w[1], '*' | '+'))
+        || has_nested_quantifier(&chars)
+    {
+        return Err(invalid(
+            "regex contains catastrophic nested quantifiers that could cause ReDoS",
+        ));
+    }
+    let groups = (0..chars.len())
+        .filter(|&i| chars[i] == '(' && !escaped(&chars, i))
+        .count();
+    if groups > MAX_GROUPS {
+        return Err(invalid(&format!(
+            "regex contains more than {MAX_GROUPS} capture groups"
+        )));
+    }
+    if has_quantified_alternation(pattern) {
+        return Err(invalid(
+            "regex contains quantified alternation that could cause ReDoS",
+        ));
+    }
+    let (mut depth, mut max_depth) = (0i32, 0i32);
+    for i in 0..chars.len() {
+        if escaped(&chars, i) {
+            continue;
+        }
+        match chars[i] {
+            '(' => {
+                depth += 1;
+                max_depth = max_depth.max(depth);
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    if max_depth > MAX_NESTING_DEPTH {
+        return Err(invalid(&format!(
+            "nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
+        )));
+    }
+    if inline_flag_groups(pattern)
+        .iter()
+        .any(|flags| flags.chars().any(|f| f != 'i'))
+        || pattern.contains("(?-")
+    {
+        return Err(invalid(
+            "inline flags other than (?i) are not supported in Spark regex",
+        ));
+    }
+    Ok((pattern.to_string(), false))
+}
+
+/// Whether `s` is an integer literal as written: an optional `-`, then digits.
+fn is_integer_literal(s: &str) -> bool {
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl SqlDialect for Spark {
+    fn display_name(&self) -> &'static str {
+        "Spark"
+    }
+
+    fn as_dyn(&self) -> &dyn SqlDialect {
+        self
+    }
+
+    fn write_string_literal(&self, c: &mut Converter, value: &str) {
+        // A backslash escapes; the quote is written \' because before 4.1 two
+        // adjacent quotes end one literal and begin another.
+        c.w("'");
+        c.w(&value.replace('\\', "\\\\").replace('\'', "\\'"));
+        c.w("'");
+    }
+
+    fn write_bytes_literal(&self, c: &mut Converter, value: &[u8]) {
+        c.w(&format!("X'{}'", util::hex(value).to_ascii_uppercase()));
+    }
+
+    fn write_param_placeholder(&self, c: &mut Converter, _index: usize) {
+        c.w("?");
+    }
+
+    fn write_string_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        c.w("concat(");
+        lhs(c)?;
+        c.w(", ");
+        rhs(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_regex_match(
+        &self,
+        c: &mut Converter,
+        target: F,
+        pattern: &str,
+        _case_insensitive: bool,
+    ) -> R {
+        target(c)?;
+        c.w(" RLIKE ");
+        self.write_string_literal(c, pattern);
+        Ok(())
+    }
+
+    fn write_regex_match_expr(&self, c: &mut Converter, target: F, pattern: F) -> R {
+        target(c)?;
+        c.w(" RLIKE ");
+        pattern(c)
+    }
+
+    fn write_null_safe_ne(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        c.w("NOT (");
+        lhs(c)?;
+        c.w(" <=> ");
+        rhs(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_null_safe_eq(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" <=> ");
+        rhs(c)
+    }
+
+    fn write_like_escape(&self, c: &mut Converter) {
+        c.w(" ESCAPE '\\\\'");
+    }
+
+    fn write_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
+        c.w("array_contains(");
+        array(c)?;
+        c.w(", ");
+        elem(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn type_name(&self, cel_type: &str) -> String {
+        match cel_type {
+            "bool" => "BOOLEAN",
+            "bytes" => "BINARY",
+            "double" => "DOUBLE",
+            "int" | "uint" => "BIGINT",
+            "string" => "STRING",
+            other => return other.to_ascii_uppercase(),
+        }
+        .to_string()
+    }
+
+    fn write_cast_to_numeric(&self, c: &mut Converter, x: F) -> R {
+        // No postfix :: cast; + 0 coerces a string to a number.
+        x(c)?;
+        c.w(" + 0");
+        Ok(())
+    }
+
+    fn write_epoch_extract(&self, c: &mut Converter, x: F) -> R {
+        c.w("UNIX_TIMESTAMP(");
+        x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_timestamp_cast(&self, c: &mut Converter, x: F) -> R {
+        c.w("CAST(");
+        x(c)?;
+        c.w(" AS TIMESTAMP)");
+        Ok(())
+    }
+
+    fn write_array_literal_open(&self, c: &mut Converter) {
+        c.w("array(");
+    }
+
+    fn write_array_literal_close(&self, c: &mut Converter) {
+        c.w(")");
+    }
+
+    fn write_array_length(&self, c: &mut Converter, dimension: u32, x: F) -> R {
+        if dimension > 1 {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "the length of a multi-dimensional array (dimension {dimension}) is not supported by Spark"
+            )));
+        }
+        c.w("COALESCE(size(");
+        x(c)?;
+        c.w("), 0)");
+        Ok(())
+    }
+
+    fn write_split_length(&self, c: &mut Converter, split: F) -> R {
+        c.w("size(");
+        split(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
+        // Spark arrays are 0-indexed.
+        array(c)?;
+        c.w("[");
+        index(c)?;
+        c.w("]");
+        Ok(())
+    }
+
+    fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R {
+        array(c)?;
+        c.w(&format!("[{index}]"));
+        Ok(())
+    }
+
+    fn write_empty_typed_array(&self, c: &mut Converter, type_name: &str) {
+        c.w(&format!(
+            "CAST(array() AS ARRAY<{}>)",
+            element_type(type_name)
+        ));
+    }
+
+    fn write_json_field_access(
+        &self,
+        c: &mut Converter,
+        base: F,
+        field: &str,
+        _is_final: bool,
+    ) -> R {
+        // get_json_object always gives a string.
+        c.w("get_json_object(");
+        base(c)?;
+        c.w(&format!(", '$.{}')", field.replace('\'', "''")));
+        Ok(())
+    }
+
+    fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
+        c.w("get_json_object(");
+        base(c)?;
+        c.w(&format!(", '$.{}') IS NOT NULL", field.replace('\'', "''")));
+        Ok(())
+    }
+
+    fn write_json_array_elements(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        _as_text: bool,
+        x: F,
+    ) -> R {
+        c.w("EXPLODE(from_json(");
+        x(c)?;
+        c.w(", 'ARRAY<STRING>'))");
+        Ok(())
+    }
+
+    fn write_json_array_length(&self, c: &mut Converter, x: F, _is_jsonb: bool) -> R {
+        c.w("size(from_json(");
+        x(c)?;
+        c.w(", 'ARRAY<STRING>'))");
+        Ok(())
+    }
+
+    fn write_json_null_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[String],
+        _is_jsonb: bool,
+    ) -> R {
+        // Spark 4.0 or later: true for a JSON null, false for a missing key.
+        let path = keys
+            .iter()
+            .map(|k| k.replace('\'', "''"))
+            .collect::<Vec<_>>()
+            .join(".");
+        c.w("is_variant_null(variant_get(parse_json(");
+        base(c)?;
+        c.w(&format!("), '$.{path}'))"));
+        Ok(())
+    }
+
+    fn json_array_membership_needs_coalesce(&self) -> bool {
+        true
+    }
+
+    fn write_json_array_membership(
+        &self,
+        c: &mut Converter,
+        _json_func: &str,
+        elem: F,
+        array: F,
+    ) -> R {
+        self.write_nested_json_array_membership(c, elem, array)
+    }
+
+    fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
+        c.w("array_contains(from_json(");
+        array(c)?;
+        c.w(", 'ARRAY<STRING>'), ");
+        elem(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_interval(&self, c: &mut Converter, value: F, unit: &str) -> R {
+        // INTERVAL <n> <unit> takes only a literal; anything else multiplies a
+        // one-unit interval.
+        let start = c.len();
+        value(c)?;
+        let quantity = c.take_from(start);
+        if is_integer_literal(&quantity) {
+            c.w(&format!("INTERVAL {quantity} {unit}"));
+        } else {
+            c.w(&format!("({quantity}) * INTERVAL 1 {unit}"));
+        }
+        Ok(())
+    }
+
+    fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R {
+        let (open, close) = match part {
+            // dayofweek() is 1 for Sunday; CEL's is 0.
+            "DOW" => ("(dayofweek(".to_string(), ") - 1)"),
+            // EXTRACT(SECOND) has the fraction; second() is the whole second.
+            "SECOND" => ("second(".to_string(), ")"),
+            "MILLISECONDS" => {
+                return Err(Error::UnsupportedDialectFeature(
+                    "getMilliseconds() is not supported by Spark: EXTRACT has no millisecond field"
+                        .into(),
+                ));
+            }
+            _ => (format!("EXTRACT({part} FROM "), ")"),
+        };
+        c.w(&open);
+        x(c)?;
+        if let Some(tz) = tz {
+            c.w(" AT TIME ZONE ");
+            tz(c)?;
+        }
+        c.w(close);
+        Ok(())
+    }
+
+    fn write_contains(&self, c: &mut Converter, haystack: F, needle: F) -> R {
+        c.w("LOCATE(");
+        needle(c)?;
+        c.w(", ");
+        haystack(c)?;
+        c.w(") > 0");
+        Ok(())
+    }
+
+    fn write_split(&self, c: &mut Converter, s: F, delim: F) -> R {
+        c.w("split(");
+        s(c)?;
+        c.w(", ");
+        delim(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_split_with_limit(&self, c: &mut Converter, s: F, delim: F, limit: i64) -> R {
+        // split() takes the limit and keeps the rest in the last piece.
+        c.w("split(");
+        s(c)?;
+        c.w(", ");
+        delim(c)?;
+        c.w(&format!(", {limit})"));
+        Ok(())
+    }
+
+    fn split_with_limit_is_case(&self, limit: i64) -> bool {
+        (0..2).contains(&limit)
+    }
+
+    fn write_join(&self, c: &mut Converter, array: F, delim: F) -> R {
+        c.w("array_join(");
+        array(c)?;
+        c.w(", ");
+        delim(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_format(
+        &self,
+        c: &mut Converter,
+        fmt: &str,
+        n_args: usize,
+        arg: &mut dyn FnMut(&mut Converter, usize) -> R,
+    ) -> R {
+        c.w("format_string(");
+        self.write_string_literal(c, fmt);
+        for i in 0..n_args {
+            c.w(", ");
+            arg(c, i)?;
+        }
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_unnest(&self, c: &mut Converter, source: F) -> R {
+        c.w("EXPLODE(");
+        source(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_json_array_comprehension_source(
+        &self,
+        c: &mut Converter,
+        array: &mut dyn FnMut(&mut Converter, bool) -> R,
+        iter_var: &str,
+        is_jsonb: bool,
+        _elements_as_json: bool,
+    ) -> R {
+        // An object element comes out of ARRAY<STRING> as its JSON text.
+        self.write_json_array_elements(c, is_jsonb, true, &mut |c: &mut Converter| array(c, true))?;
+        c.w(&format!(" AS {iter_var}"));
+        Ok(())
+    }
+
+    fn write_array_subquery_open(&self, c: &mut Converter) {
+        c.w("(SELECT collect_list(");
+    }
+
+    fn write_array_subquery_expr_close(&self, c: &mut Converter) {
+        c.w(")");
+    }
+
+    fn convert_regex(&self, re2: &str) -> Result<(String, bool), Error> {
+        convert_re2_to_spark(re2)
+    }
+
+    fn write_struct_open(&self, c: &mut Converter) {
+        c.w("struct(");
+    }
+
+    fn max_identifier_length(&self) -> usize {
+        MAX_IDENTIFIER_LENGTH
+    }
+
+    fn validate_field_name(&self, name: &str) -> R {
+        util::validate_sql_field_name(name, RESERVED, "Spark SQL", MAX_IDENTIFIER_LENGTH)
+    }
+
+    fn supports_native_arrays(&self) -> bool {
+        true
+    }
+
+    fn supports_jsonb(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::convert_re2_to_spark;
+
+    #[test]
+    fn patterns_pass_through_and_risky_ones_are_refused() {
+        assert_eq!(
+            convert_re2_to_spark("(?i)^a+$").unwrap(),
+            ("(?i)^a+$".to_string(), false)
+        );
+        for bad in ["(a+)+", "a**", "(a|b)*", "(?m)x", "(?=a)", "(a", "a\\"] {
+            assert!(convert_re2_to_spark(bad).is_err(), "{bad}");
+        }
+    }
+}

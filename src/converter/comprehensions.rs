@@ -11,6 +11,16 @@ use crate::error::Error;
 impl Converter {
     /// A comprehension node.
     pub(super) fn visit_comprehension(&mut self, e: &IdedExpr) -> R {
+        self.visit_comprehension_as(e, false)
+    }
+
+    /// The negation of an `exists()`, where the dialect pushes negation
+    /// down (only `exists_as_field_predicate` dialects have a form for it).
+    pub(super) fn visit_comprehension_negated(&mut self, e: &IdedExpr) -> R {
+        self.visit_comprehension_as(e, true)
+    }
+
+    fn visit_comprehension_as(&mut self, e: &IdedExpr, negated: bool) -> R {
         let comp = ast::comprehension(e)
             .ok_or_else(|| Error::UnsupportedExpression("unsupported comprehension".into()))?;
         if self.comprehension_depth >= MAX_COMPREHENSION_DEPTH {
@@ -18,7 +28,8 @@ impl Converter {
                 "comprehension nesting depth exceeds limit {MAX_COMPREHENSION_DEPTH}"
             )));
         }
-        let top = self.is_top(e);
+        // A negation pushed down puts the comprehension below NOT.
+        let top = !negated && self.is_top(e);
         let under_not = self.not_operands.contains(&e.id);
         let top_not_operand = self.top_not_operands.contains(&e.id);
         // Over [] the macro is a constant (SPEC.md, "Empty lists").
@@ -30,11 +41,23 @@ impl Converter {
         }
         let d = self.d;
         if d.exists_as_field_predicate() {
-            return Err(Error::UnsupportedDialectFeature(format!(
-                "{}() without a subquery is not implemented for {}",
-                comp.kind.name(),
-                d.display_name()
-            )));
+            if comp.kind != CompKind::Exists {
+                return Err(unsupported_comprehension(
+                    d.display_name(),
+                    &format!("{}() has no form without a subquery", comp.kind.name()),
+                ));
+            }
+            let value = self.value_depth > 0;
+            self.comprehension_depth += 1;
+            let result = self.write_exists_as_field_predicate(&comp, negated, top, value);
+            self.comprehension_depth -= 1;
+            return result;
+        }
+        if negated {
+            return Err(unsupported_comprehension(
+                d.display_name(),
+                "a negated exists()",
+            ));
         }
         if matches!(
             comp.kind,
@@ -349,6 +372,285 @@ impl Converter {
         self.unbind_iter_var(var);
         result
     }
+
+    // ---- exists() without a subquery (SqlDialect::exists_as_field_predicate) ----
+
+    /// `exists()` as a predicate on the list itself (SPEC.md, "OpenSearch",
+    /// "Comprehensions"):
+    ///
+    /// - over a list literal, the `OR` of the predicate with each element in
+    ///   place of the variable, in parentheses;
+    /// - over a list of scalars (a column or a list in JSON), one comparison
+    ///   of the element with a constant: that comparison on the list, the
+    ///   list on the left; `NOT` before it when `negated`;
+    /// - over a list of objects, one comparison of a field of the element
+    ///   with a constant, on [`SqlDialect::write_nested_field`].
+    ///
+    /// Anything else is refused, as is an `exists()` over a field used as a
+    /// `value` (SPEC.md, "Conditionals").
+    ///
+    /// [`SqlDialect::write_nested_field`]: crate::dialect::SqlDialect::write_nested_field
+    fn write_exists_as_field_predicate(
+        &mut self,
+        comp: &Comp<'_>,
+        negated: bool,
+        top: bool,
+        value: bool,
+    ) -> R {
+        let d = self.d;
+        let name = d.display_name();
+        let (src, var) = (comp.range, comp.var);
+        let pred = comp.pred.ok_or_else(|| {
+            Error::InvalidArguments("exists() requires exactly 2 arguments".into())
+        })?;
+        if let Some(elements) = ast::list(src) {
+            if negated {
+                return Err(unsupported_comprehension(
+                    name,
+                    "a negated exists() over a list literal",
+                ));
+            }
+            return self.write_exists_over_literal_list(elements, var, pred, top);
+        }
+        if value {
+            return Err(unsupported_comprehension(
+                name,
+                "exists() over a list held in a field, used as a value",
+            ));
+        }
+        if negated && self.is_native_list_column(src) {
+            // A NULL list and an empty one both have no values, and the
+            // must_not of NOT selects both (SPEC.md, "NULL list columns").
+            return Err(unsupported_comprehension(
+                name,
+                "a negated exists() over a list column",
+            ));
+        }
+        if negated && self.json_key_list(src).is_some() {
+            return Err(unsupported_comprehension(
+                name,
+                "a negated exists() over a list read from a JSON key",
+            ));
+        }
+        let comparison = self.element_comparison(var, pred);
+        let Some((sql_op, keys, constant)) = comparison.filter(|_| self.is_field_path(src)) else {
+            return Err(unsupported_comprehension(
+                name,
+                "exists() other than one comparison of the element, or of a field of it, with a constant over a field",
+            ));
+        };
+        let kind = self.list_element_kind(src);
+        // A list held in JSON compared with a number is a JSON number.
+        let as_number =
+            ast::is_numeric_literal(constant) && self.json_array_source(src, false).is_some();
+
+        let mut write_field: Box<dyn FnMut(&mut Converter) -> R> = if keys.is_empty() {
+            if !matches!(kind, None | Some(ElementKind::Scalar)) {
+                return Err(unsupported_comprehension(
+                    name,
+                    "exists() comparing an object element as a whole",
+                ));
+            }
+            if negated {
+                self.w("NOT ");
+            }
+            Box::new(move |c: &mut Converter| c.visit(src))
+        } else {
+            if !matches!(kind, None | Some(ElementKind::Object)) || negated {
+                return Err(unsupported_comprehension(
+                    name,
+                    if negated {
+                        "exists() over a list of objects"
+                    } else {
+                        "exists() reading a field of a scalar element"
+                    },
+                ));
+            }
+            for key in &keys {
+                d.validate_field_name(key)?;
+            }
+            let path = format!(".{}", keys.join("."));
+            Box::new(move |c: &mut Converter| {
+                d.write_nested_field(
+                    c,
+                    &mut |c: &mut Converter| {
+                        c.visit(src)?;
+                        c.w(&path);
+                        Ok(())
+                    },
+                    &mut |c: &mut Converter| c.visit(src),
+                )
+            })
+        };
+        if as_number {
+            d.write_json_number(self, &mut *write_field)?;
+        } else {
+            write_field(self)?;
+        }
+        self.w(" ");
+        self.w(super::sql_comparison(sql_op).expect("a comparison"));
+        self.w(" ");
+        self.visit(constant)
+    }
+
+    fn write_exists_over_literal_list(
+        &mut self,
+        elements: &[IdedExpr],
+        var: &str,
+        pred: &IdedExpr,
+        top: bool,
+    ) -> R {
+        let name = self.d.display_name();
+        if elements.is_empty() {
+            return Err(unsupported_comprehension(
+                name,
+                "exists() over an empty list",
+            ));
+        }
+        if contains_comprehension(pred) {
+            return Err(unsupported_comprehension(
+                name,
+                "a comprehension inside another",
+            ));
+        }
+        self.w("(");
+        for (i, element) in elements.iter().enumerate() {
+            if i > 0 {
+                self.w(" OR ");
+            }
+            let each = ast::substitute_ident(pred, var, element, &mut self.synthetic_id);
+            // Operands of OR: at the top if the exists() is.
+            if top {
+                self.mark_top(&each);
+            }
+            self.visit_predicate(&each)?;
+        }
+        self.w(")");
+        Ok(())
+    }
+
+    /// For a predicate that is one comparison (`== < <= > >=`) of the
+    /// element `var` (no keys) or of a field path of it (the keys) with a
+    /// string or number literal: the operator with the element on the left,
+    /// the keys and the literal.
+    fn element_comparison<'e>(
+        &self,
+        var: &str,
+        pred: &'e IdedExpr,
+    ) -> Option<(&'static str, Vec<String>, &'e IdedExpr)> {
+        let (f, None, [lhs, rhs]) = ast::call(pred)? else {
+            return None;
+        };
+        let op = mirrored(f)?;
+        let same = mirrored(op).expect("mirrored twice");
+        for (elem, constant, op) in [(lhs, rhs, same), (rhs, lhs, op)] {
+            if let Some(keys) = element_keys(elem, var) {
+                if is_scalar_literal(constant) {
+                    return Some((op, keys, constant));
+                }
+            }
+        }
+        None
+    }
+
+    /// An identifier, or a chain of field accesses on one, that is not an
+    /// iteration variable.
+    fn is_field_path(&self, e: &IdedExpr) -> bool {
+        let mut node = e;
+        while let Some((operand, _)) = ast::select(node) {
+            node = operand;
+        }
+        ast::ident(node).is_some_and(|n| !self.is_comprehension_var(n))
+    }
+
+    /// What the schema says the elements of the list `e` are; `None` where
+    /// nothing says (a list in JSON, an undeclared name).
+    fn list_element_kind(&self, e: &IdedExpr) -> Option<ElementKind> {
+        let found = if let Some(name) = ast::ident(e) {
+            self.find_any_field(name)
+        } else if let Some((obj, field)) = ast::select(e) {
+            self.object_path_field(e).or_else(|| {
+                let table = ast::ident(obj)?;
+                self.schema(table)?.find_field(field)
+            })
+        } else {
+            None
+        }?;
+        let element = found.element_type.trim().to_ascii_lowercase();
+        if matches!(element.as_str(), "json" | "jsonb" | "nested") || !found.schema.is_empty() {
+            return Some(if found.repeated {
+                ElementKind::Object
+            } else {
+                ElementKind::NotList
+            });
+        }
+        if found.is_json || found.is_jsonb {
+            return (found.repeated && !element.is_empty()).then_some(ElementKind::Scalar);
+        }
+        Some(ElementKind::Scalar)
+    }
+}
+
+fn unsupported_comprehension(dialect: &str, what: &str) -> Error {
+    Error::UnsupportedDialectFeature(format!(
+        "this comprehension is not supported by {dialect}: {what} is not supported"
+    ))
+}
+
+/// What a schema says the elements of a list are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ElementKind {
+    /// A repeated field whose elements have fields.
+    Object,
+    /// A list of scalars: a field that is not JSON, or a JSON list with a
+    /// scalar element type.
+    Scalar,
+    /// A field with fields that is not repeated: no list.
+    NotList,
+}
+
+/// The operator of `a op b` written as `b op' a`.
+fn mirrored(op: &str) -> Option<&'static str> {
+    Some(match op {
+        ast::op::EQUALS => ast::op::EQUALS,
+        ast::op::LESS => ast::op::GREATER,
+        ast::op::GREATER => ast::op::LESS,
+        ast::op::LESS_EQUALS => ast::op::GREATER_EQUALS,
+        ast::op::GREATER_EQUALS => ast::op::LESS_EQUALS,
+        _ => return None,
+    })
+}
+
+/// `[]` for the variable `var` itself, its field names for `var.a.b`,
+/// `None` for anything else.
+fn element_keys(e: &IdedExpr, var: &str) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    let mut node = e;
+    while let Some((operand, field)) = ast::select(node) {
+        keys.push(field.to_string());
+        node = operand;
+    }
+    if ast::ident(node) != Some(var) {
+        return None;
+    }
+    keys.reverse();
+    Some(keys)
+}
+
+/// A string or number literal.
+fn is_scalar_literal(e: &IdedExpr) -> bool {
+    ast::string_literal(e).is_some() || ast::is_numeric_literal(e)
+}
+
+/// Whether a comprehension appears anywhere in `e`.
+fn contains_comprehension(e: &IdedExpr) -> bool {
+    let mut found = false;
+    ast::walk(e, &mut |x| {
+        if matches!(x.expr, cel::common::ast::Expr::Comprehension(_)) {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Whether `body` reads a field of `var`: `var.f` or `var["f"]`, `has(var.f)`

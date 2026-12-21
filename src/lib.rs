@@ -27,6 +27,8 @@ mod ast;
 mod converter;
 mod dialect;
 mod error;
+#[cfg(feature = "opensearch-mapping")]
+pub mod opensearch_mapping;
 mod schema;
 mod util;
 
@@ -38,27 +40,56 @@ pub const DEFAULT_MAX_DEPTH: usize = 100;
 /// The default limit on the length of the generated SQL, in bytes.
 pub const DEFAULT_MAX_OUTPUT_LENGTH: usize = 50_000;
 
-/// The SQL dialect to generate.
+/// The SQL dialect to generate: the seven dialects of the cel2sql family.
 ///
-/// Only PostgreSQL is implemented so far; the other dialects of the cel2sql
-/// family (MySQL, SQLite, DuckDB, BigQuery, Spark, OpenSearch) will be added
-/// as variants.
+/// A feature a dialect has no faithful form for fails with
+/// [`Error::UnsupportedDialectFeature`] rather than giving SQL that would
+/// select other rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Dialect {
     /// PostgreSQL (16 and later), with `$1` placeholders.
     #[default]
     PostgreSql,
+    /// MySQL (8.0 and later), with `?` placeholders. Lists are JSON arrays.
+    MySql,
+    /// SQLite (3.38 and later), with `?` placeholders. Lists are JSON text.
+    Sqlite,
+    /// DuckDB (1.4 to 2.0), with `$1` placeholders and native lists.
+    DuckDb,
+    /// BigQuery (GoogleSQL), with `@p1` placeholders and native arrays.
+    BigQuery,
+    /// Apache Spark SQL (3.x and 4.x), with `?` placeholders and native arrays.
+    Spark,
+    /// OpenSearch SQL (the SQL plugin of OpenSearch 3.x), with `?`
+    /// placeholders. `NOT` is pushed down to the leaves of its operand, and
+    /// `exists()` is a predicate on a multi-valued or nested field.
+    OpenSearch,
 }
 
 impl Dialect {
     /// Every implemented dialect.
-    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql];
+    pub const ALL: &'static [Dialect] = &[
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ];
 
-    /// The dialect's name in the conformance suite: `postgresql`.
+    /// The dialect's name in the conformance suite: `postgresql`, `mysql`,
+    /// `sqlite`, `duckdb`, `bigquery`, `spark` or `opensearch`.
     pub fn name(self) -> &'static str {
         match self {
             Dialect::PostgreSql => "postgresql",
+            Dialect::MySql => "mysql",
+            Dialect::BigQuery => "bigquery",
+            Dialect::Spark => "spark",
+            Dialect::OpenSearch => "opensearch",
+            Dialect::DuckDb => "duckdb",
+            Dialect::Sqlite => "sqlite",
         }
     }
 
@@ -70,6 +101,12 @@ impl Dialect {
     pub(crate) fn sql(self) -> &'static dyn dialect::SqlDialect {
         match self {
             Dialect::PostgreSql => &dialect::postgres::Postgres,
+            Dialect::MySql => &dialect::mysql::MySql,
+            Dialect::BigQuery => &dialect::bigquery::BigQuery,
+            Dialect::Spark => &dialect::spark::Spark,
+            Dialect::OpenSearch => &dialect::opensearch::OpenSearch,
+            Dialect::DuckDb => &dialect::duckdb::DuckDb,
+            Dialect::Sqlite => &dialect::sqlite::Sqlite,
         }
     }
 }
