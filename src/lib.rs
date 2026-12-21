@@ -55,6 +55,8 @@ pub enum Dialect {
     Sqlite,
     /// DuckDB (1.4 to 2.0), with `$1` placeholders and native lists.
     DuckDb,
+    /// BigQuery (GoogleSQL), with `@p1` placeholders and native arrays.
+    BigQuery,
 }
 
 impl Dialect {
@@ -64,6 +66,7 @@ impl Dialect {
         Dialect::MySql,
         Dialect::Sqlite,
         Dialect::DuckDb,
+        Dialect::BigQuery,
     ];
 
     /// The dialect's name in the conformance suite: `postgresql`.
@@ -71,6 +74,7 @@ impl Dialect {
         match self {
             Dialect::PostgreSql => "postgresql",
             Dialect::MySql => "mysql",
+            Dialect::BigQuery => "bigquery",
             Dialect::DuckDb => "duckdb",
             Dialect::Sqlite => "sqlite",
         }
@@ -85,6 +89,7 @@ impl Dialect {
         match self {
             Dialect::PostgreSql => &dialect::postgres::Postgres,
             Dialect::MySql => &dialect::mysql::MySql,
+            Dialect::BigQuery => &dialect::bigquery::BigQuery,
             Dialect::DuckDb => &dialect::duckdb::DuckDb,
             Dialect::Sqlite => &dialect::sqlite::Sqlite,
         }
