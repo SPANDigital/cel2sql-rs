@@ -57,6 +57,8 @@ pub enum Dialect {
     DuckDb,
     /// BigQuery (GoogleSQL), with `@p1` placeholders and native arrays.
     BigQuery,
+    /// Apache Spark SQL (3.x and 4.x), with `?` placeholders and native arrays.
+    Spark,
 }
 
 impl Dialect {
@@ -67,6 +69,7 @@ impl Dialect {
         Dialect::Sqlite,
         Dialect::DuckDb,
         Dialect::BigQuery,
+        Dialect::Spark,
     ];
 
     /// The dialect's name in the conformance suite: `postgresql`.
@@ -75,6 +78,7 @@ impl Dialect {
             Dialect::PostgreSql => "postgresql",
             Dialect::MySql => "mysql",
             Dialect::BigQuery => "bigquery",
+            Dialect::Spark => "spark",
             Dialect::DuckDb => "duckdb",
             Dialect::Sqlite => "sqlite",
         }
@@ -90,6 +94,7 @@ impl Dialect {
             Dialect::PostgreSql => &dialect::postgres::Postgres,
             Dialect::MySql => &dialect::mysql::MySql,
             Dialect::BigQuery => &dialect::bigquery::BigQuery,
+            Dialect::Spark => &dialect::spark::Spark,
             Dialect::DuckDb => &dialect::duckdb::DuckDb,
             Dialect::Sqlite => &dialect::sqlite::Sqlite,
         }

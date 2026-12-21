@@ -15,6 +15,7 @@ pub(crate) mod bigquery;
 pub(crate) mod duckdb;
 pub(crate) mod mysql;
 pub(crate) mod postgres;
+pub(crate) mod spark;
 pub(crate) mod sqlite;
 
 use crate::converter::Converter;
