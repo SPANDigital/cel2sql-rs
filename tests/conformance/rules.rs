@@ -180,6 +180,58 @@ pub fn check() -> Vec<String> {
         outcome(&s, "t/parse", "postgresql").0 == Outcome::Passed,
     );
 
+    // The rows check, on an engine that answers every query with `ids`.
+    struct Fixed(Vec<i64>, Vec<String>);
+    impl suite::Engine for Fixed {
+        fn query_ids(
+            &mut self,
+            query: &str,
+            params: Option<&[cel2sql::Value]>,
+        ) -> Result<Vec<i64>, String> {
+            self.1
+                .push(format!("{query} {}", params.map_or(0, <[_]>::len)));
+            Ok(self.0.clone())
+        }
+    }
+    let rows_outcome = |s: &Suite, ids: Vec<i64>| {
+        let case = s.cases.iter().find(|c| c.id == "t/eq").unwrap();
+        let mut engine = Fixed(ids, Vec::new());
+        let unit = suite::run_unit_on(s, case, "postgresql", Some(&mut engine));
+        (suite::finish(s, case, "postgresql", &unit).0, engine.1)
+    };
+    let s = tiny_suite("rows-rules", "[]\n");
+    let (got, queries) = rows_outcome(&s, vec![1]);
+    expect("the right ids pass", got == Outcome::Passed);
+    expect(
+        "rows run the inline and the parameterized SQL",
+        queries
+            == [
+                "SELECT id FROM people WHERE name = 'a' 0",
+                "SELECT id FROM people WHERE name = $1 1",
+            ],
+    );
+    expect(
+        "other ids fail",
+        rows_outcome(&s, vec![1, 2]).0 == Outcome::Failed,
+    );
+    let s = tiny_suite(
+        "rows-gap-rules",
+        "- {id: t/eq, dialects: [postgresql], reason: rows}\n",
+    );
+    expect(
+        "a listed rows failure is expected",
+        rows_outcome(&s, vec![2]).0 == Outcome::ExpectedFail,
+    );
+    expect(
+        "a listed unit whose rows pass is a stale gap",
+        rows_outcome(&s, vec![1]).0 == Outcome::Failed,
+    );
+    expect(
+        "OpenSearch aliases the index to its own name",
+        suite::rows_query("opensearch", "product", "x = 1")
+            == "SELECT id FROM product AS product WHERE x = 1",
+    );
+
     let s = tiny_suite(
         "gap-file-rules",
         "- {id: t/nope, reason: r}\n\

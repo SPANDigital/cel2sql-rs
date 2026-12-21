@@ -19,20 +19,20 @@ the original Go library; see [The cel2sql family](#the-cel2sql-family).
 ## Status
 
 **In development.** All seven dialects pass every case of the shared
-conformance suite (v0.16.0) in SQL text, parameters and error kinds. Running
-the generated SQL on real engines (the suite's row checks) is still to come,
-and the crate is not yet published on crates.io.
+conformance suite (v0.16.0) in SQL text, parameters and error kinds, and the
+generated SQL selects the expected rows on PostgreSQL, MySQL, SQLite, DuckDB
+and OpenSearch. The crate is not yet published on crates.io.
 
 ## Dialects
 
 | Dialect | `Dialect` | Placeholders | Notes |
 |---|---|---|---|
 | PostgreSQL 16+ | `PostgreSql` (default) | `$1` | native arrays, `json`/`jsonb` |
-| MySQL 8.0+ | `MySql` | `?` | lists are JSON arrays |
+| MySQL 8.0.17+ | `MySql` | `?` | lists are JSON arrays; no `split()` or `join()` |
 | SQLite 3.38+ | `Sqlite` | `?` | lists are JSON text; no regex, `split()` or `join()` |
 | DuckDB 1.4–2.0 | `DuckDb` | `$1` | native lists |
 | BigQuery | `BigQuery` | `@p1` | native arrays, `JSON_VALUE`/`JSON_QUERY` |
-| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object` |
+| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object`; `split()` takes a literal delimiter |
 | OpenSearch SQL (3.x) | `OpenSearch` | `?` | `NOT` pushed down to the leaves; `exists()` on multi-valued and `nested` fields |
 
 A feature a dialect has no faithful form for fails with
@@ -87,7 +87,38 @@ The library is held to the shared conformance suite,
 A pinned copy lives in `conformance/` (`conformance/VERSION`), with the cases
 this library is known to fail in `conformance/gaps.yaml` (none at present).
 `cargo test --test conformance` runs every case on every dialect and prints a
-tally.
+tally; the rows checks run the generated SQL on real engines (see
+[Development](#development)).
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test                         # unit, API, doc and conformance text tests
+cargo test --test conformance      # just the conformance tally (text, parameters, errors)
+```
+
+The rows checks are the `rows/` package of the workspace (not published).
+They load the suite's fixtures into each engine and run every case's SQL,
+inline and with bound parameters:
+
+```sh
+# SQLite and DuckDB only (in memory, bundled; no containers)
+CEL2SQL_RS_ROWS_ENGINES=sqlite,duckdb cargo test -p cel2sql-rows
+
+# also PostgreSQL 16 and MySQL 8.4 in containers (Docker, or Podman with DOCKER_HOST set)
+cargo test -p cel2sql-rows
+
+# other versions, a running server, and OpenSearch 3.5.0 (opt-in)
+CEL2SQL_RS_POSTGRES_IMAGE=postgres:17 CEL2SQL_RS_MYSQL_IMAGE=mysql:8.0 cargo test -p cel2sql-rows
+CEL2SQL_RS_POSTGRES_URL='host=localhost user=postgres password=postgres' CEL2SQL_RS_ROWS_ENGINES=postgresql cargo test -p cel2sql-rows
+CEL2SQL_RS_TEST_OPENSEARCH=1 cargo test -p cel2sql-rows    # or CEL2SQL_RS_OPENSEARCH_URL=http://localhost:9200
+```
+
+`CONFORMANCE_VERBOSE=1` lists expected failures; `rows/tests/rows/main.rs`
+documents every variable. The suite is updated with
+`scripts/sync-conformance.sh <ref>`.
 
 ## The cel2sql family
 

@@ -77,7 +77,12 @@ impl Converter {
     pub(super) fn visit_timestamp_func(&mut self, args: &[IdedExpr]) -> R {
         let d = self.d;
         match args {
-            [x] => d.write_timestamp_cast(self, &mut |c: &mut Converter| c.visit(x)),
+            [x] => match ast::string_literal(x) {
+                Some(text) => {
+                    d.write_timestamp_literal_cast(self, &mut |c: &mut Converter| c.visit(x), text)
+                }
+                None => d.write_timestamp_cast(self, &mut |c: &mut Converter| c.visit(x)),
+            },
             [x, tz] => {
                 self.visit(x)?;
                 self.w(" AT TIME ZONE ");

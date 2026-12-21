@@ -520,11 +520,25 @@ impl Converter {
     fn visit_split(&mut self, obj: &IdedExpr, args: &[IdedExpr]) -> R {
         let d = self.d;
         let mut write_str = |c: &mut Converter| c.visit(obj);
+        // A dialect whose split takes a regular expression (Spark) gets the
+        // literal delimiter with its metacharacters escaped, as CEL's
+        // delimiter is a plain string; a delimiter that is not a literal
+        // cannot be escaped there.
+        let mut write_delim = |c: &mut Converter| {
+            if !d.split_delimiter_is_regex() {
+                return c.visit(&args[0]);
+            }
+            match ast::string_literal(&args[0]) {
+                Some(text) => c.write_string_value(&util::quote_java_regex(text)),
+                None => Err(Error::UnsupportedDialectFeature(format!(
+                    "split() with a delimiter that is not a string literal is not supported by {}: its split takes a regular expression",
+                    d.display_name()
+                ))),
+            }
+        };
         match args {
-            [delim] => d.write_split(self, &mut write_str, &mut |c: &mut Converter| {
-                c.visit(delim)
-            }),
-            [delim, limit] => {
+            [_] => d.write_split(self, &mut write_str, &mut write_delim),
+            [_, limit] => {
                 // The limit decides the form: an integer literal, written as
                 // a number.
                 let limit = match ast::literal(limit) {
@@ -536,7 +550,6 @@ impl Converter {
                     Some(_) => ast::int_literal(limit)
                         .ok_or_else(|| args_error("split", "an integer literal limit"))?,
                 };
-                let mut write_delim = |c: &mut Converter| c.visit(delim);
                 if limit < 0 {
                     d.write_split(self, &mut write_str, &mut write_delim)
                 } else if limit < 2 {

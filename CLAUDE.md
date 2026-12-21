@@ -37,6 +37,15 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   (loading, `build_options`, one unit, gaps rule), `rules.rs` (the runner's
   own rules on a tiny suite), `main.rs` (tally, capability probes).
 - `tests/api.rs` — API behaviour the suite does not cover.
+- `rows/` — workspace member `cel2sql-rows` (`publish = false`): the rows
+  checks. `tests/rows/main.rs` (`harness = false`) runs every rows unit on
+  real engines through `tests/conformance/suite.rs` (included by `#[path]`),
+  `tests/rows/engines.rs` opens each engine (rusqlite, duckdb, postgres,
+  mysql, reqwest for OpenSearch; containers via testcontainers),
+  `tests/extra.rs` executes behaviour the suite does not assert. Its heavy
+  dependencies (bundled DuckDB) stay out of the library's dev-dependencies.
+- `.cargo/config.toml` — builds rusqlite's bundled SQLite with the math
+  functions (`MOD`), as SQLite's own builds are.
 
 ## How decisions are made without a type checker
 
@@ -61,11 +70,26 @@ Native toolchain (Homebrew rustup, not on PATH by default):
 ```sh
 export PATH=/opt/homebrew/opt/rustup/bin:$PATH
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
-cargo test                              # unit, API, doc and conformance tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test                              # unit, API, doc and conformance tests (root package only)
 cargo test --test conformance           # just the conformance tally
 CONFORMANCE_VERBOSE=1 cargo test --test conformance   # also list expected failures
+cargo package -p cel2sql --list         # the published files: src/, README, CHANGELOG, licences
 ```
+
+Rows checks (`rows/tests/rows/main.rs` documents every variable):
+
+```sh
+CEL2SQL_RS_ROWS_ENGINES=sqlite,duckdb cargo test -p cel2sql-rows   # no containers
+export DOCKER_HOST=unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}') TESTCONTAINERS_RYUK_DISABLED=true
+cargo test -p cel2sql-rows                                          # + postgres:16, mysql:8.4
+CEL2SQL_RS_POSTGRES_IMAGE=postgres:17 CEL2SQL_RS_MYSQL_IMAGE=mysql:8.0 cargo test -p cel2sql-rows
+CEL2SQL_RS_TEST_OPENSEARCH=1 CEL2SQL_RS_ROWS_ENGINES=opensearch cargo test -p cel2sql-rows
+CEL2SQL_RS_DUCKDB_SCRIPT=/path/x.sql ...   # inline DuckDB queries for `duckdb -csv -noheader < x.sql`
+```
+
+Set `DOCKER_HOST` before any run that starts containers. Each engine's
+container is removed before the next starts.
 
 There is also `../rs.sh 'cargo …'`, which runs cargo in a `rust:1` podman
 container with this repo mounted at `/src`.
@@ -85,4 +109,19 @@ container with this repo mounted at `/src`.
   entries must name real cases and dialects on which the case runs.
 - Capabilities claimed: 8 of 9 (`type-check` is not; a probe checks that an
   ill-typed `name == 1` converts). Each claim has a probe in `main.rs`.
-- Rows checks (executing SQL on real engines) are not implemented yet.
+- Rows checks run each rows unit's inline and parameterized SQL on the
+  suite's fixtures, in one session per engine, and apply the same gap rules
+  (a listed unit whose rows now pass is a stale gap). PostgreSQL binds
+  numbers, booleans and bytes with their own types and strings as `unknown`
+  text; MySQL uses server-side prepared statements; OpenSearch must plan
+  each query on the SQL plugin's current engine (`_explain` has `root`).
+- Engine versions verified: PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite
+  (bundled), DuckDB (the crate's bundled version, and inline SQL on the
+  1.4.5, 1.5.6 and 2.0.0 CLIs), OpenSearch 3.5.0.
+
+## Release
+
+`.github/workflows/release.yml`: a `v*` tag runs CI (`workflow_call`), checks
+the tag against `Cargo.toml`'s version, publishes with `CARGO_REGISTRY_TOKEN`
+and creates the GitHub release from CHANGELOG.md's `## [X.Y.Z]` section
+(rename `[Unreleased]` before tagging).

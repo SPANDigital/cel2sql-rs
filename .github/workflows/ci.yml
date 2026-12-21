@@ -31,6 +31,8 @@ jobs:
         run: cargo fmt --all --check
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: cargo clippy (no default features)
+        run: cargo clippy --no-default-features --all-targets -- -D warnings
 
   test:
     name: Tests and conformance (text)
@@ -45,6 +47,36 @@ jobs:
         run: cargo test --doc
       - name: Conformance suite (text, parameters, errors)
         run: cargo test --test conformance
+      - name: Without default features
+        run: cargo test --no-default-features --lib --test api --test conformance
+      - name: Package
+        run: cargo package --locked
+
+  rows:
+    name: Conformance rows (PostgreSQL ${{ matrix.postgres }}, MySQL ${{ matrix.mysql }}, SQLite, DuckDB)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { postgres: "16", mysql: "8.4" }
+          - { postgres: "17", mysql: "8.0" }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo clippy (rows)
+        run: cargo clippy -p cel2sql-rows --all-targets -- -D warnings
+      - name: Rows checks
+        # PostgreSQL and MySQL run in containers started by testcontainers
+        # on the runner's Docker; SQLite and DuckDB in memory.
+        env:
+          CEL2SQL_RS_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}
+          CEL2SQL_RS_MYSQL_IMAGE: mysql:${{ matrix.mysql }}
+          CEL2SQL_RS_ROWS_ENGINES: sqlite,duckdb,postgresql,mysql
+        run: cargo test -p cel2sql-rows
 
   msrv:
     name: Minimum supported Rust (1.86)
@@ -54,4 +86,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.86
       - uses: Swatinem/rust-cache@v2
       - name: cargo check
-        run: cargo check --lib
+        run: cargo check --lib -p cel2sql

@@ -400,20 +400,90 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
     Ok((pattern.to_string(), case_insensitive))
 }
 
+/// Rewrites the group openings and class escapes of an RE2 pattern: each
+/// non-capturing group opening `(?:` becomes a plain `(`, and with `posix`
+/// each Perl class escape outside a bracket expression (`\d`, `\w`, `\s`,
+/// their negations, `\b`, `\B`) becomes its POSIX form. Escaped characters
+/// (`\(?:` is an optional `(` and then `:`), bracket expressions (`[(?:]`
+/// matches `(`, `?` or `:`) and `\Q...\E` are copied as they are; a class
+/// escape inside a bracket expression is read by the engine itself.
+fn rewrite_re2(pattern: &str, posix: bool) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' if i + 1 < chars.len() => {
+                let next = chars[i + 1];
+                if next == 'Q' {
+                    // Quoted text runs to \E or the end of the pattern.
+                    let end = (i + 2..chars.len().saturating_sub(1))
+                        .find(|&j| chars[j] == '\\' && chars[j + 1] == 'E')
+                        .map_or(chars.len(), |j| j + 2);
+                    out.extend(&chars[i..end]);
+                    i = end;
+                    continue;
+                }
+                let posix_form = match next {
+                    'd' if posix => Some("[[:digit:]]"),
+                    'D' if posix => Some("[^[:digit:]]"),
+                    'w' if posix => Some("[[:alnum:]_]"),
+                    'W' if posix => Some("[^[:alnum:]_]"),
+                    's' if posix => Some("[[:space:]]"),
+                    'S' if posix => Some("[^[:space:]]"),
+                    'b' if posix => Some("\\y"),
+                    'B' if posix => Some("\\Y"),
+                    _ => None,
+                };
+                match posix_form {
+                    Some(form) => out.push_str(form),
+                    None => out.extend([chars[i], next]),
+                }
+                i += 2;
+            }
+            '[' => {
+                // A bracket expression: a `]` first (after an optional `^`)
+                // is a member, as is `[:name:]`; escapes are copied.
+                let mut j = i + 1;
+                if chars.get(j) == Some(&'^') {
+                    j += 1;
+                }
+                if chars.get(j) == Some(&']') {
+                    j += 1;
+                }
+                while j < chars.len() && chars[j] != ']' {
+                    if chars[j] == '\\' {
+                        j += 1;
+                    } else if chars[j] == '[' && chars.get(j + 1) == Some(&':') {
+                        if let Some(k) = (j + 2..chars.len().saturating_sub(1))
+                            .find(|&k| chars[k] == ':' && chars[k + 1] == ']')
+                        {
+                            j = k + 1;
+                        }
+                    }
+                    j += 1;
+                }
+                let end = (j + 1).min(chars.len());
+                out.extend(&chars[i..end]);
+                i = end;
+            }
+            '(' if chars.get(i + 1) == Some(&'?') && chars.get(i + 2) == Some(&':') => {
+                out.push('(');
+                i += 3;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 /// An RE2 pattern as a PostgreSQL POSIX ERE.
 pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
     let (pattern, ci) = validate_regex_common(re2)?;
-    let pattern = pattern
-        .replace("\\d", "[[:digit:]]")
-        .replace("\\D", "[^[:digit:]]")
-        .replace("\\w", "[[:alnum:]_]")
-        .replace("\\W", "[^[:alnum:]_]")
-        .replace("\\s", "[[:space:]]")
-        .replace("\\S", "[^[:space:]]")
-        .replace("\\b", "\\y")
-        .replace("\\B", "\\Y")
-        .replace("(?:", "(");
-    Ok((pattern, ci))
+    Ok((rewrite_re2(&pattern, true), ci))
 }
 
 /// An RE2 pattern for an engine that reads RE2-like syntax itself (MySQL's
@@ -421,7 +491,20 @@ pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
 /// non-capturing groups made plain groups.
 pub(crate) fn convert_re2_to_native(re2: &str) -> Result<(String, bool), Error> {
     let (pattern, ci) = validate_regex_common(re2)?;
-    Ok((pattern.replace("(?:", "("), ci))
+    Ok((rewrite_re2(&pattern, false), ci))
+}
+
+/// `text` as a Java regular expression that matches it literally: each
+/// metacharacter is escaped with a backslash.
+pub(crate) fn quote_java_regex(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if "\\^$.|?*+()[]{}".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// The lower-case hexadecimal digits of `value`.
@@ -506,6 +589,28 @@ mod tests {
         assert_eq!(python_float_repr(1e-9), "1e-09");
         assert_eq!(python_float_repr(1.5e-7), "1.5e-07");
         assert_eq!(python_float_repr(2.0), "2.0");
+    }
+
+    #[test]
+    fn only_group_openings_are_rewritten() {
+        let native = |p: &str| convert_re2_to_native(p).unwrap().0;
+        let posix = |p: &str| convert_re2_to_posix(p).unwrap().0;
+        assert_eq!(native("(?:ab)+c"), "(ab)+c");
+        // A bracket expression holds `(`, `?` and `:` as members.
+        assert_eq!(native("[(?:]"), "[(?:]");
+        assert_eq!(native("[]()?:]x(?:y)"), "[]()?:]x(y)");
+        assert_eq!(native("[^]?:(]"), "[^]?:(]");
+        assert_eq!(native("[[:alpha:](?:]"), "[[:alpha:](?:]");
+        assert_eq!(native("[\\](?:]"), "[\\](?:]");
+        // `\(?:` is an optional `(`, then `:`.
+        assert_eq!(native("^\\(?:$"), "^\\(?:$");
+        assert_eq!(native("\\\\(?:a)"), "\\\\(a)");
+        assert_eq!(native("\\Q(?:\\E(?:a)"), "\\Q(?:\\E(a)");
+        // On PostgreSQL the class escapes outside a bracket expression take
+        // their POSIX forms; inside one the engine reads them itself.
+        assert_eq!(posix("^\\d{3}\\b(?:x)"), "^[[:digit:]]{3}\\y(x)");
+        assert_eq!(posix("[\\d.](?:\\W)"), "[\\d.]([^[:alnum:]_])");
+        assert_eq!(posix("\\\\d"), "\\\\d");
     }
 
     #[test]

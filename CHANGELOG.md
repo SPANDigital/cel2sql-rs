@@ -24,3 +24,32 @@ follows [Semantic Versioning](https://semver.org/).
   `exists()` as a predicate on a multi-valued or `nested` field.
 - `cel2sql::opensearch_mapping` (feature `opensearch-mapping`, on by
   default): a `Schema` from an OpenSearch index mapping.
+- The conformance suite's rows checks (`rows/`, `cargo test -p
+  cel2sql-rows`): every case's SQL, inline and with bound parameters, runs
+  on the suite's fixtures in PostgreSQL, MySQL, SQLite, DuckDB and
+  OpenSearch and selects the expected rows (PostgreSQL 16 and 17, MySQL 8.0
+  and 8.4, DuckDB 1.4.5 to 2.0, OpenSearch 3.5.0).
+- CI runs the rows checks on PostgreSQL and MySQL containers, SQLite and
+  DuckDB, tests without default features and packages the crate; a `v*`
+  tag publishes to crates.io and creates the GitHub release.
+
+### Fixed
+
+Behaviour the conformance suite does not assert, where the other libraries
+of the family still give SQL that selects other rows:
+
+- MySQL: `double(x)` is `CAST(x AS DOUBLE)` (MySQL 8.0.17 and later), not
+  `CAST(x AS DECIMAL)`, which rounds to a whole number; `join()` fails with
+  `UnsupportedDialectFeature` instead of giving the JSON text of the list.
+- Spark: `split()` escapes the regular expression metacharacters of its
+  literal delimiter (`"a.b".split(".")` split at every character), and a
+  delimiter that is not a literal fails; a quantified non-capturing group
+  such as `(?:ab)+` is no longer refused as a nested quantifier.
+- SQLite: `timestamp()` of a literal with milliseconds keeps them
+  (`strftime('%Y-%m-%d %H:%M:%f', ...)`; a finer fraction fails), and a
+  computed list index is parenthesized inside the JSON path.
+- Regular expressions: `(?:` is made a plain group only where it opens a
+  group, not inside a bracket expression (`[(?:]`) or after a backslash
+  (`\(?:`); on PostgreSQL a class escape inside a bracket expression
+  (`[\d.]`) is left for the engine instead of being written as a nested
+  bracket expression.

@@ -198,6 +198,19 @@ impl Converter {
         d.write_param_placeholder(self, index);
     }
 
+    /// A string value, as a string literal is written: bound in the
+    /// parameterized conversion, inline otherwise.
+    pub(crate) fn write_string_value(&mut self, s: &str) -> R {
+        util::validate_no_null_bytes(s, "string literals")?;
+        if self.parameterize {
+            self.write_param(Value::String(s.to_string()));
+        } else {
+            let d = self.d;
+            d.write_string_literal(self, s);
+        }
+        Ok(())
+    }
+
     // ---- Position marks ----
 
     fn mark_top(&mut self, e: &IdedExpr) {
@@ -989,16 +1002,7 @@ impl Converter {
                     ));
                 }
             }
-            LiteralValue::String(s) => {
-                let s = s.inner();
-                util::validate_no_null_bytes(s, "string literals")?;
-                if self.parameterize {
-                    self.write_param(Value::String(s.to_string()));
-                } else {
-                    let d = self.d;
-                    d.write_string_literal(self, s);
-                }
-            }
+            LiteralValue::String(s) => self.write_string_value(s.inner())?,
             LiteralValue::Bytes(b) => {
                 let b = b.inner();
                 if !self.parameterize && b.len() > MAX_BYTE_ARRAY_LENGTH {
