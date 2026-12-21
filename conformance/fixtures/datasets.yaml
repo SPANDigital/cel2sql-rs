@@ -1,0 +1,206 @@
+# Tables the execution checks run against.
+#
+# Column types are neutral: string, int, double, bool, timestamp, bytes,
+# list<string>, list<int>, map<string,string>, map<string,int>,
+# map<string,list<string>>, date, time, datetime, json and jsonb. A timestamp
+# is an instant, written in RFC 3339 form; a date, time or datetime has no zone
+# and is written as 2024-01-15, 09:30:00 or 2024-01-15T09:30:00. A json or jsonb column holds any JSON value; the two
+# differ only on PostgreSQL. A bytes value is written in hexadecimal, two
+# lower-case digits per byte, and always quoted: "7a6fc3ab" is the four bytes
+# of zoë in UTF-8, and "" is empty, which is not NULL. A column a row leaves out
+# is NULL.
+#
+# The per-dialect SQL in fixtures/ddl/ is generated from this file by
+# `conformance ddl`; do not edit those files by hand.
+#
+# Every table has an integer `id` primary key. A case's `rows.ids` lists the
+# ids its condition must select. Ids are stable: a row may be added, and a
+# value that no case depends on may change, but a row is never renumbered.
+
+people:
+  columns:
+    id: int
+    name: string
+    age: int
+    adult: bool
+    height: double
+    salary: double
+    active: bool
+    null_var: string
+    created_at: timestamp
+    data: bytes
+    string_list: list<string>
+    tags: list<string>
+    scores: list<int>
+    page: map<string,string>
+    string_int_map: map<string,int>
+    # The three columns below back the sql-datetime environment.
+    birthday: date
+    fixed_time: time
+    scheduled_at: datetime
+    # A regular expression held in a column, for matches() with a pattern that
+    # is not a literal. Set on rows 1, 2, 3, 13 and 21 only.
+    pattern: string
+    # A JSON object whose values are lists, for membership in a JSON array.
+    # Set on rows 1, 2, 3 and 4 only.
+    doc: map<string,list<string>>
+  rows:
+    # `data` is set on rows 1, 2, 3 and 22 only: two bytes that are not UTF-8,
+    # no bytes, four ASCII bytes, and three characters in four bytes.
+    - { id: 1, name: Alice, age: 30, adult: true, height: 1.65, salary: 75000.5, active: true, null_var: null,
+        created_at: "2024-01-01T10:00:00Z", data: "00ff", string_list: [a, b], tags: [admin, dev], scores: [90, 85],
+        page: { title: home }, string_int_map: { one: 1 },
+        birthday: "1994-05-17", fixed_time: "08:30:00", scheduled_at: "2024-01-15T09:30:00",
+        pattern: ^A, doc: { labels: [x, y] } }
+    - { id: 2, name: Bob, age: 17, adult: false, height: 1.8, salary: 0.0, active: false, null_var: present,
+        created_at: "2024-01-01T00:30:00Z", data: "", string_list: [], tags: [dev], scores: [55],
+        page: {}, string_int_map: {},
+        birthday: "2007-03-02", fixed_time: "17:45:10", scheduled_at: "2024-03-01T18:00:00",
+        pattern: ^b, doc: { labels: [] } }
+    - { id: 3, name: Carol, age: 45, adult: true, height: 1.7, salary: 120000.0, active: true, null_var: null,
+        created_at: "2023-12-31T23:30:00Z", data: "74657374", string_list: [unique], tags: [], scores: [],
+        page: { title: about }, string_int_map: { one: 1, two: 2 },
+        birthday: "1979-11-30", fixed_time: "12:00:00", scheduled_at: "2023-12-31T23:59:59",
+        pattern: ro, doc: { labels: [xx, "x y"] } }
+    # The rows below exist for the escaping cases. Row 4's name ends a quoted
+    # literal early on any database that treats a backslash as an escape
+    # character, unless the backslash itself is escaped.
+    - { id: 4, name: "x\\' OR 1=1 -- ", age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
+        doc: { other: [x] } }
+    - { id: 5, name: "123", age: 21, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 6, name: ddd, age: 22, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 7, name: "50%_off", age: 23, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 8, name: "it's", age: 24, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 9, name: "x' OR 1=1 -- tail", age: 25, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # A line break inside a value. BigQuery rejects a raw one in a quoted literal.
+    - { id: 10, name: "a\nb", age: 26, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # The rows below give the cases something to tell apart. Names differ from
+    # the values the cases look for in one respect at a time: by case (Alice
+    # does not start with "a"), by position, or by a word boundary.
+    - { id: 11, name: a, age: 40, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 12, name: a, age: 15, adult: false, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 13, name: b, age: 9, adult: false, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
+        pattern: "^[0-9]+$" }
+    # One hour after the instant timestamps/timestamp_sub_duration compares with.
+    - { id: 14, name: John, age: 18, adult: true, height: 1.6, salary: 50000.5, active: true, null_var: null,
+        created_at: "2021-09-01T19:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 15, name: abcz, age: 31, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [good, bad], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 16, name: fizz, age: 32, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [unique, unique], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 17, name: run test now, age: 33, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: { title: test }, string_int_map: {} }
+    - { id: 18, name: testing, age: 34, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:45Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 19, name: "555-1234", age: 35, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 20, name: "bob@example.com", age: 36, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    - { id: 21, name: a pattern here, age: 37, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
+        pattern: ^here }
+    # Three characters, four bytes in UTF-8.
+    - { id: 22, name: "zoë", age: 38, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", data: "7a6fc3ab", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # The rows below are for the timestamp accessors. Row 23 is a Friday with a
+    # fraction of a second; in Tokyo it is already Saturday the 9th.
+    - { id: 23, name: Erin, age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-03-08T15:25:07.123Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # A boolean that is NULL. CEL cannot negate or convert it; SQL must not
+    # turn it into false.
+    - { id: 24, name: Finn, age: 20, adult: null, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # The last evening of 2022 in UTC, a Saturday; in Tokyo it is already
+    # Sunday 1 January 2023. Row 3 crosses into 2024 the same way.
+    - { id: 25, name: Gwen, age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2022-12-31T20:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # A fraction of a second that is not a whole number of milliseconds:
+    # getMilliseconds() is 250, and the microseconds are 250400.
+    - { id: 26, name: Hugo, age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00.2504Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+    # A string that is empty, which is not NULL: the title is "". CEL splits it
+    # into one empty string, [""], where PostgreSQL's STRING_TO_ARRAY gives no
+    # elements at all.
+    - { id: 27, name: Jade, age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: { title: "" }, string_int_map: {} }
+    # Lists that are NULL: string_list, tags and scores are left out. A NULL
+    # column is CEL's null, and every operation on a null list fails.
+    - { id: 28, name: Ivan, age: 20, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", page: {}, string_int_map: {} }
+    # A name and an age that are NULL, which is CEL's null: null == "a" is
+    # false and null != "a" true, where SQL's = and != give NULL.
+    - { id: 29, age: null, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+
+# The table behind the `product` environment, whose one variable is a row of
+# it. `metadata`, `tags`, `items` and `keywords` are JSONB on PostgreSQL, and
+# `attributes`, `parts` and `aliases` are JSON, as environments.yaml declares
+# them.
+#
+# `items` and `parts` are arrays of objects, the same on every row. `keywords`
+# and `aliases` are arrays of strings whose element type the schema does not
+# give. Under `metadata` and `attributes`, `labels` is a list one key down and
+# `specs.finishes` a list two keys down. `variants` is a list of objects one key
+# down, which the schema does not describe at all.
+#
+# `qty` in the elements of `items`, `parts` and `variants` is a JSON number. Its
+# values are chosen so that comparing them as text selects other rows: 10 is
+# more than 5, but "10" is less than "5".
+#
+# `delta` under `metadata` is a JSON number that is a whole number, odd, and on
+# two rows negative, so that dividing it by 2 as an integer gives another
+# result than CEL: -3 / 2.0 is -1.5, -3 / 2 is -1 on SQLite.
+product:
+  columns:
+    id: int
+    name: string
+    price: double
+    metadata: jsonb
+    attributes: json
+    tags: jsonb
+    items: jsonb
+    parts: json
+    keywords: jsonb
+    aliases: json
+  rows:
+    - { id: 1, name: Widget, price: 9.99,
+        metadata: { brand: Acme, delta: -3, specs: { color: red, finishes: [matte, gloss] }, labels: [new, featured],
+          variants: [{ color: blue, qty: 10 }, { color: red, sku: { code: A1 }, qty: 1 }] },
+        attributes: { size: L, specs: { finishes: [satin] }, labels: [old], variants: [{ color: blue, sku: {}, qty: 9 }] },
+        tags: [electronics, sale],
+        items: [{ sku: { code: A1 }, qty: 10 }, { sku: {}, qty: 2 }], parts: [{ sku: { code: A1 }, qty: 10 }, { sku: {}, qty: 2 }],
+        keywords: [new, sale], aliases: [old] }
+    - { id: 2, name: Gadget, price: 19.5,
+        metadata: { brand: Globex, delta: 3, specs: { color: blue, finishes: [gloss] }, labels: [old],
+          variants: [{ color: blue, sku: { code: null }, qty: 9 }] },
+        attributes: { size: M, specs: { finishes: [matte] }, labels: [new], variants: [{ color: red, sku: { code: B2 }, qty: 2 }] },
+        tags: [toys],
+        items: [{ sku: { code: null }, qty: 4 }], parts: [{ sku: { code: null }, qty: 4 }], keywords: [old], aliases: [new] }
+    - { id: 3, name: Thing, price: 1.0, metadata: {}, attributes: {}, tags: [], items: [], parts: [], keywords: [], aliases: [] }
+    # The key is present and its value is JSON null. The labels contain "new"
+    # as text, but not as an element.
+    - { id: 4, name: Blank, price: 5.0, metadata: { brand: null, delta: 5, labels: [newer], variants: [{ color: reddish, qty: 4 }] },
+        attributes: { size: null, labels: [newer], variants: [{ color: null, qty: 10 }] }, tags: [electronics],
+        items: [{ other: 1 }], parts: [{ other: 1 }], keywords: [newer], aliases: [newer] }
+    # A nested key whose value is JSON null: specs.color is present.
+    - { id: 5, name: Shell, price: 2.0, metadata: { delta: -1, specs: { color: null, finishes: [] }, labels: [], variants: [] },
+        attributes: { specs: { finishes: [] }, labels: [], variants: [{ color: Red, sku: { code: null }, qty: 3 }] }, tags: [],
+        items: [{ sku: {}, qty: 9 }], parts: [{ sku: {}, qty: 9 }], keywords: [], aliases: [] }
+    # One item over 5 and one with no qty: CEL's exists() is true, and its
+    # exists_one() and all() fail.
+    - { id: 6, name: Mixed, price: 4.0, metadata: {}, attributes: {}, tags: [],
+        items: [{ qty: 7 }, { other: 2 }], parts: [{ qty: 7 }, { other: 2 }], keywords: [], aliases: [] }
+    # JSON lists that hold a JSON null as an element, which is CEL's null:
+    # null == "new" is false and null != "new" true.
+    - { id: 7, name: Odd, price: 6.0, metadata: { labels: [null, new] }, attributes: {}, tags: [null, toys],
+        items: [], parts: [], keywords: [], aliases: [] }

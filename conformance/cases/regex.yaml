@@ -1,0 +1,227 @@
+- id: regex/simple_match
+  note: |-
+    matches() finds the pattern anywhere in the string. On DuckDB before 2.0 the ~ operator must match the whole string; regexp_matches searches on every version. On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    name.matches("a+")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ 'a+'
+    mysql: |-
+      name REGEXP 'a+'
+    duckdb: |-
+      regexp_matches(name, 'a+')
+    bigquery: |-
+      REGEXP_CONTAINS(name, 'a+')
+    spark: |-
+      name RLIKE 'a+'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:a+)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [3, 9, 10, 11, 12, 15, 20, 21, 27, 28]
+
+- id: regex/function_style
+  note: |-
+    On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    matches(name, "^[0-9]+$")
+  env: default
+  requires: [regex, matches-function]
+  sql:
+    postgresql: |-
+      name ~ '^[0-9]+$'
+    mysql: |-
+      name REGEXP '^[0-9]+$'
+    duckdb: |-
+      regexp_matches(name, '^[0-9]+$')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '^[0-9]+$')
+    spark: |-
+      name RLIKE '^[0-9]+$'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:^[0-9]+$)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [5]
+
+- id: regex/word_boundary
+  note: |-
+    On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    name.matches("\\btest\\b")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '\ytest\y'
+    mysql: |-
+      name REGEXP '\\btest\\b'
+    duckdb: |-
+      regexp_matches(name, '\btest\b')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\btest\\b')
+    spark: |-
+      name RLIKE '\\btest\\b'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:\\btest\\b)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [17]
+
+- id: regex/digit_class
+  note: |-
+    On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    name.matches("\\d{3}-\\d{4}")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '[[:digit:]]{3}-[[:digit:]]{4}'
+    mysql: |-
+      name REGEXP '\\d{3}-\\d{4}'
+    duckdb: |-
+      regexp_matches(name, '\d{3}-\d{4}')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\d{3}-\\d{4}')
+    spark: |-
+      name RLIKE '\\d{3}-\\d{4}'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:\\d{3}-\\d{4})[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [19]
+
+- id: regex/word_class
+  note: |-
+    On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    name.matches("\\w+@\\w+\\.\\w+")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '[[:alnum:]_]+@[[:alnum:]_]+\.[[:alnum:]_]+'
+    mysql: |-
+      name REGEXP '\\w+@\\w+\\.\\w+'
+    duckdb: |-
+      regexp_matches(name, '\w+@\w+\.\w+')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '\\w+@\\w+\\.\\w+')
+    spark: |-
+      name RLIKE '\\w+@\\w+\\.\\w+'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:\\w+@\\w+\\.\\w+)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [20]
+
+- id: regex/complex_pattern
+  note: |-
+    On OpenSearch REGEXP matches the whole string (Java's Pattern.matches), and CEL's matches() any part of it, so from v0.11.0 the pattern is written inside [\s\S]*(?:...)[\s\S]* (SPEC.md, "OpenSearch").
+  cel: |-
+    name.matches(".*pattern.*")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~ '.*pattern.*'
+    mysql: |-
+      name REGEXP '.*pattern.*'
+    duckdb: |-
+      regexp_matches(name, '.*pattern.*')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '.*pattern.*')
+    spark: |-
+      name RLIKE '.*pattern.*'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:.*pattern.*)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [21]
+
+- id: regex/case_insensitive_flag
+  note: |-
+    CEL patterns are RE2, where a leading (?i) makes the match ignore case. The fixture's MySQL columns compare case-sensitively (see SPEC.md, Tested engines), so dropping the flag, as in name REGEXP '^alice$', selects nothing on MySQL; REGEXP_LIKE with match type 'i' is case-insensitive whatever the collation. PostgreSQL has ~*, and DuckDB's regexp_matches takes the option 'i'. BigQuery's REGEXP_CONTAINS uses RE2 ("GoogleSQL provides regular expression support using the re2 library", GoogleSQL string functions), and Spark's RLIKE a Java regular expression (Spark SQL built-in functions, rlike); both read (?i) themselves (RE2 syntax, "(?flags) set flags within current group"; java.util.regex.Pattern, embedded flag (?i)), so the pattern is passed unchanged there. On OpenSearch REGEXP is a Java regular expression matched against the whole string; the pattern, (?i) included, is written inside [\s\S]*(?:...)[\s\S]*, as on Spark it is passed unchanged (SPEC.md, "OpenSearch"). Asserted on OpenSearch from v0.11.0.
+  cel: |-
+    name.matches("(?i)^alice$")
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: |-
+      name ~* '^alice$'
+    mysql: |-
+      REGEXP_LIKE(name, '^alice$', 'i')
+    duckdb: |-
+      regexp_matches(name, '^alice$', 'i')
+    bigquery: |-
+      REGEXP_CONTAINS(name, '(?i)^alice$')
+    spark: |-
+      name RLIKE '(?i)^alice$'
+    opensearch: |-
+      (name REGEXP '[\\s\\S]*(?:(?i)^alice$)[\\s\\S]*') = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: regex/pattern_from_column
+  note: |-
+    The pattern is a column, not a literal, so it is passed to the engine unchanged and cannot be translated or checked; the fixture's patterns (^A, ^b, ro, ^[0-9]+$, ^here) mean the same in RE2 and in each engine's syntax. Rows whose pattern is NULL are not selected: CEL fails on null, and SQL gives NULL. The operator is the one each dialect uses for a literal pattern: name ~ pattern is a syntax error on MySQL, and matches the whole string on DuckDB before 2.0, so it selects nothing there. Row 21's name contains the word pattern, which a column read as the literal 'pattern' would match. On OpenSearch REGEXP matches the whole string, so a pattern that is not a literal is wrapped with CONCAT (SPEC.md, "OpenSearch"). Asserted on OpenSearch from v0.11.0.
+  cel: name.matches(pattern)
+  env: default
+  requires: [regex]
+  sql:
+    postgresql: name ~ pattern
+    mysql: name REGEXP pattern
+    duckdb: regexp_matches(name, pattern)
+    bigquery: REGEXP_CONTAINS(name, pattern)
+    spark: name RLIKE pattern
+    opensearch: |-
+      (name REGEXP CONCAT('[\\s\\S]*(?:', pattern, ')[\\s\\S]*')) = 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [1, 3]
+
+- id: regex/matches_negated
+  note: |-
+    On OpenSearch matches() is (x REGEXP p) = 1, and negated it is (x REGEXP p) != 1, so that a row with no title is not selected, as in CEL (SPEC.md, "OpenSearch", "Negation"). Rows 3 (about) and 17 (test) are selected. From v0.16.0 row 27's title is the empty string, which is another title too, and is selected.
+  cel: |-
+    !page.title.matches("^h")
+  env: default
+  requires: [regex, json]
+  sql:
+    postgresql: |-
+      NOT page->>'title' ~ '^h'
+    mysql: |-
+      NOT page->>'$.title' REGEXP '^h'
+    duckdb: |-
+      NOT regexp_matches(page->>'title', '^h')
+    bigquery: |-
+      NOT REGEXP_CONTAINS(JSON_VALUE(page, '$.title'), '^h')
+    spark: |-
+      NOT get_json_object(page, '$.title') RLIKE '^h'
+    opensearch: |-
+      (page.title REGEXP '[\\s\\S]*(?:^h)[\\s\\S]*') != 1
+  unsupported:
+    sqlite: SQLite does not support regex
+  rows:
+    dataset: people
+    ids: [3, 17, 27]

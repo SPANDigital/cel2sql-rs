@@ -1,0 +1,185 @@
+- id: casts/cast_bool
+  note: |-
+    On OpenSearch the current engine has no IS FALSE, and the legacy engine fails on it; from v0.11.0 it is = false (SPEC.md, "OpenSearch").
+  cel: bool(0) == false
+  env: default
+  sql:
+    postgresql: CAST(0 AS BOOLEAN) IS FALSE
+    mysql: CAST(0 AS UNSIGNED) IS FALSE
+    sqlite: CAST(0 AS INTEGER) IS FALSE
+    duckdb: CAST(0 AS BOOLEAN) IS FALSE
+    bigquery: CAST(0 AS BOOL) IS FALSE
+    spark: CAST(0 AS BOOLEAN) IS FALSE
+    opensearch: CAST(0 AS BOOLEAN) = false
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+
+- id: casts/cast_bytes
+  cel: |-
+    bytes("test")
+  env: default
+  sql:
+    postgresql: |-
+      CAST('test' AS BYTEA)
+    mysql: |-
+      CAST('test' AS BINARY)
+    sqlite: |-
+      CAST('test' AS BLOB)
+    duckdb: |-
+      CAST('test' AS BLOB)
+    bigquery: |-
+      CAST('test' AS BYTES)
+    spark: |-
+      CAST('test' AS BINARY)
+  unsupported:
+    opensearch: OpenSearch SQL CAST has no binary target type
+  unexecuted: 'Not a condition: the expression is bytes, so it cannot be a WHERE clause. casts/cast_bytes_comparison runs the same SQL inside a comparison.'
+
+- id: casts/cast_bytes_comparison
+  cel: |-
+    bytes("test") == b"test"
+  env: default
+  sql:
+    postgresql: |-
+      CAST('test' AS BYTEA) = '\x74657374'
+    mysql: |-
+      CAST('test' AS BINARY) = X'74657374'
+    sqlite: |-
+      CAST('test' AS BLOB) = X'74657374'
+    bigquery: |-
+      CAST('test' AS BYTES) = b"\164\145\163\164"
+    spark: |-
+      CAST('test' AS BINARY) = X'74657374'
+  unsupported:
+    duckdb: |-
+      The Go library writes the bytes literal as '\x74657374', which DuckDB reads as the 10 characters and not as 4 bytes, so the comparison is false. The right literal is not settled.
+    opensearch: OpenSearch SQL CAST has no binary target type
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+
+- id: casts/cast_int
+  note: PostgreSQL casts boolean to integer but not to bigint.
+  cel: int(true) == 1
+  env: default
+  sql:
+    postgresql: CAST(TRUE AS INTEGER) = 1
+    mysql: CAST(TRUE AS SIGNED) = 1
+    sqlite: CAST(TRUE AS INTEGER) = 1
+    duckdb: CAST(TRUE AS BIGINT) = 1
+    bigquery: CAST(TRUE AS INT64) = 1
+    spark: CAST(TRUE AS BIGINT) = 1
+    opensearch: CAST(TRUE AS LONG) = 1
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+
+- id: casts/cast_int_bool_column
+  note: The cast of casts/cast_int on a column. Row 24 has adult NULL and is not selected.
+  cel: int(adult) == 1
+  env: default
+  sql:
+    postgresql: CAST(adult AS INTEGER) = 1
+    mysql: CAST(adult AS SIGNED) = 1
+    sqlite: CAST(adult AS INTEGER) = 1
+    duckdb: CAST(adult AS BIGINT) = 1
+    bigquery: CAST(adult AS INT64) = 1
+    spark: CAST(adult AS BIGINT) = 1
+    opensearch: CAST(adult AS LONG) = 1
+  rows:
+    dataset: people
+    ids: [1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29]
+
+- id: casts/cast_string
+  note: 'MySQL and SQLite have no boolean type: TRUE is the integer 1 and casts to the string 1, not true. So a boolean is turned into its name with CASE.'
+  cel: |-
+    string(true) == "true"
+  env: default
+  sql:
+    postgresql: |-
+      CAST(TRUE AS TEXT) = 'true'
+    mysql: |-
+      CASE WHEN TRUE THEN 'true' ELSE 'false' END = 'true'
+    sqlite: |-
+      CASE WHEN TRUE THEN 'true' ELSE 'false' END = 'true'
+    duckdb: |-
+      CAST(TRUE AS VARCHAR) = 'true'
+    bigquery: |-
+      CAST(TRUE AS STRING) = 'true'
+    spark: |-
+      CAST(TRUE AS STRING) = 'true'
+    opensearch: |-
+      CAST(TRUE AS STRING) = 'true'
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+
+- id: casts/cast_string_bool_column
+  note: |-
+    Row 24 has adult NULL. CEL cannot convert null with string(), so the row is not selected, and a cast on PostgreSQL or DuckDB gives NULL. On MySQL and SQLite the CASE of casts/cast_string needs a branch for false: with ELSE 'false' a NULL becomes the string false and row 24 is selected.
+  cel: |-
+    string(adult) == "false"
+  env: default
+  sql:
+    postgresql: |-
+      CAST(adult AS TEXT) = 'false'
+    mysql: |-
+      CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END = 'false'
+    sqlite: |-
+      CASE WHEN adult THEN 'true' WHEN NOT adult THEN 'false' END = 'false'
+    duckdb: |-
+      CAST(adult AS VARCHAR) = 'false'
+    bigquery: |-
+      CAST(adult AS STRING) = 'false'
+    spark: |-
+      CAST(adult AS STRING) = 'false'
+    opensearch: |-
+      CAST(adult AS STRING) = 'false'
+  rows:
+    dataset: people
+    ids: [2, 12, 13]
+
+- id: casts/cast_string_from_timestamp
+  cel: string(created_at)
+  env: default
+  sql:
+    postgresql: CAST(created_at AS TEXT)
+    mysql: CAST(created_at AS CHAR)
+    sqlite: CAST(created_at AS TEXT)
+    duckdb: CAST(created_at AS VARCHAR)
+    bigquery: CAST(created_at AS STRING)
+    spark: CAST(created_at AS STRING)
+    opensearch: CAST(created_at AS STRING)
+  unexecuted: 'Not a condition: the expression is a string. No comparison case exists, because the engines disagree with CEL and with each other: CEL gives 2024-01-01T10:00:00Z, PostgreSQL and DuckDB give 2024-01-01 10:00:00+00, MySQL 2024-01-01 10:00:00.000000 and SQLite 2024-01-01 10:00:00. The text is asserted, but what string(timestamp) must return is not settled.'
+
+- id: casts/cast_int_epoch
+  note: Holds for timestamps on a whole second. Rows 23 and 26 have a fraction, and the comparison case does not select them. With a fraction of a second CEL truncates, while PostgreSQL and DuckDB round (10:00:00.5 gives ...201) and MySQL keeps the fraction (1704103200.500000).
+  cel: int(created_at)
+  env: default
+  sql:
+    postgresql: EXTRACT(EPOCH FROM created_at)::bigint
+    mysql: UNIX_TIMESTAMP(created_at)
+    sqlite: |-
+      CAST(strftime('%s', created_at) AS INTEGER)
+    duckdb: EXTRACT(EPOCH FROM created_at)::BIGINT
+    bigquery: UNIX_SECONDS(created_at)
+    spark: UNIX_TIMESTAMP(created_at)
+    opensearch: CAST(UNIX_TIMESTAMP(created_at) AS LONG)
+  unexecuted: 'Not a condition: the expression is an int, so it cannot be a WHERE clause. casts/cast_int_epoch_comparison runs the same SQL inside a comparison.'
+
+- id: casts/cast_int_epoch_comparison
+  cel: int(created_at) == 1704103200
+  env: default
+  sql:
+    postgresql: EXTRACT(EPOCH FROM created_at)::bigint = 1704103200
+    mysql: UNIX_TIMESTAMP(created_at) = 1704103200
+    sqlite: |-
+      CAST(strftime('%s', created_at) AS INTEGER) = 1704103200
+    duckdb: EXTRACT(EPOCH FROM created_at)::BIGINT = 1704103200
+    bigquery: UNIX_SECONDS(created_at) = 1704103200
+    spark: UNIX_TIMESTAMP(created_at) = 1704103200
+    opensearch: CAST(UNIX_TIMESTAMP(created_at) AS LONG) = 1704103200
+  rows:
+    dataset: people
+    ids: [1]

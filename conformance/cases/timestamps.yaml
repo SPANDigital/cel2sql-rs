@@ -1,0 +1,1131 @@
+- id: timestamps/duration_second
+  cel: |-
+    duration("10s")
+  env: default
+  sql:
+    postgresql: |-
+      INTERVAL '10 SECOND'
+    mysql: INTERVAL 10 SECOND
+    sqlite: |-
+      '+10 seconds'
+    duckdb: INTERVAL 10 SECOND
+    bigquery: INTERVAL 10 SECOND
+    spark: INTERVAL 10 SECOND
+    opensearch: INTERVAL 10 SECOND
+  unexecuted: 'Not a condition: the expression is a duration, so it cannot be a WHERE clause. durations/timestamp_plus_duration runs an interval of the same form in arithmetic.'
+
+- id: timestamps/duration_minute
+  cel: |-
+    duration("1h1m")
+  env: default
+  sql:
+    postgresql: |-
+      INTERVAL '61 MINUTE'
+    mysql: INTERVAL 61 MINUTE
+    sqlite: |-
+      '+61 minutes'
+    duckdb: INTERVAL 61 MINUTE
+    bigquery: INTERVAL 61 MINUTE
+    spark: INTERVAL 61 MINUTE
+    opensearch: INTERVAL 61 MINUTE
+  unexecuted: 'Not a condition: the expression is a duration, so it cannot be a WHERE clause. durations/timestamp_minus_negative_duration runs an interval of the same form in arithmetic.'
+
+- id: timestamps/duration_hour
+  cel: |-
+    duration("60m")
+  env: default
+  sql:
+    postgresql: |-
+      INTERVAL '1 HOUR'
+    mysql: INTERVAL 1 HOUR
+    sqlite: |-
+      '+1 hours'
+    duckdb: INTERVAL 1 HOUR
+    bigquery: INTERVAL 1 HOUR
+    spark: INTERVAL 1 HOUR
+    opensearch: INTERVAL 1 HOUR
+  unexecuted: 'Not a condition: the expression is a duration, so it cannot be a WHERE clause. durations/timestamp_minus_duration runs an interval of the same form in arithmetic.'
+
+- id: timestamps/timestamp_getSeconds
+  note: |-
+    On PostgreSQL EXTRACT(SECOND ...) keeps the fraction, 7.123 for row 23, and CEL returns the whole second. See timestamps/timestamp_getSeconds_fraction. Spark's documentation (Spark SQL built-in functions, datetime functions, 4.3.0) says EXTRACT(SECOND ...) is "the seconds field, including fractional parts", a DECIMAL(8, 6), and that second(expr) "returns the second component", with second(TIMESTAMP_NTZ '2018-02-14 12:58:59.123456789') giving 59. So second() is the whole second CEL returns. The Spark text was EXTRACT(SECOND FROM created_at) before v0.3.0; it was changed because it is wrong for any timestamp with a fraction of a second.
+  cel: created_at.getSeconds()
+  env: default
+  sql:
+    postgresql: FLOOR(EXTRACT(SECOND FROM created_at))
+    mysql: EXTRACT(SECOND FROM created_at)
+    sqlite: |-
+      CAST(strftime('%S', created_at) AS INTEGER)
+    duckdb: EXTRACT(SECOND FROM created_at)
+    bigquery: EXTRACT(SECOND FROM created_at)
+    spark: second(created_at)
+    opensearch: EXTRACT(SECOND FROM created_at)
+  unexecuted: 'Not a condition: the expression is an int, so it cannot be a WHERE clause. timestamps/timestamp_getSeconds_comparison runs the same SQL inside a comparison.'
+
+- id: timestamps/timestamp_getSeconds_comparison
+  note: 'The Spark text was EXTRACT(SECOND FROM created_at) = 45 before v0.3.0. It was changed because it is wrong for any timestamp with a fraction of a second: on Spark EXTRACT(SECOND ...) keeps the fraction. See timestamps/timestamp_getSeconds.'
+  cel: created_at.getSeconds() == 45
+  env: default
+  sql:
+    postgresql: FLOOR(EXTRACT(SECOND FROM created_at)) = 45
+    mysql: EXTRACT(SECOND FROM created_at) = 45
+    sqlite: |-
+      CAST(strftime('%S', created_at) AS INTEGER) = 45
+    duckdb: EXTRACT(SECOND FROM created_at) = 45
+    bigquery: EXTRACT(SECOND FROM created_at) = 45
+    spark: second(created_at) = 45
+    opensearch: EXTRACT(SECOND FROM created_at) = 45
+  rows:
+    dataset: people
+    ids: [18]
+
+- id: timestamps/timestamp_getHours_withTimezone
+  note: MySQL has no AT TIME ZONE. CONVERT_TZ does the conversion from UTC, which is what a DATETIME column holds here; it needs the time zone tables, which the official container image loads, and returns NULL without them. SQLite has no time zone data at all, so the conversion must fail there and not silently return the UTC hour.
+  cel: |-
+    created_at.getHours("Asia/Tokyo")
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')
+    mysql: |-
+      EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo'))
+    duckdb: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')
+    bigquery: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')
+    spark: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo')
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  unexecuted: 'Not a condition: the expression is an int, so it cannot be a WHERE clause. timestamps/timestamp_getHours_withTimezone_comparison runs the same SQL inside a comparison.'
+
+- id: timestamps/timestamp_getHours_withTimezone_comparison
+  note: Row 1 is 10:00 UTC, which is 19:00 in Tokyo. See timestamps/timestamp_getHours_withTimezone.
+  cel: |-
+    created_at.getHours("Asia/Tokyo") == 19
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19
+    mysql: |-
+      EXTRACT(HOUR FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 19
+    duckdb: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19
+    bigquery: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19
+    spark: |-
+      EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 19
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: timestamps/timestamp_getFullYear_comparison
+  cel: created_at.getFullYear() == 2023
+  env: default
+  sql:
+    postgresql: EXTRACT(YEAR FROM created_at) = 2023
+    mysql: EXTRACT(YEAR FROM created_at) = 2023
+    sqlite: |-
+      CAST(strftime('%Y', created_at) AS INTEGER) = 2023
+    duckdb: EXTRACT(YEAR FROM created_at) = 2023
+    bigquery: EXTRACT(YEAR FROM created_at) = 2023
+    spark: EXTRACT(YEAR FROM created_at) = 2023
+    opensearch: EXTRACT(YEAR FROM created_at) = 2023
+  rows:
+    dataset: people
+    ids: [3]
+
+- id: timestamps/timestamp_getFullYear_withTimezone_comparison
+  note: Row 25 is 20:00 UTC on 31 December 2022, which is 2023 in Tokyo. Row 3, in 2023 by UTC, is in 2024 there. A conversion that ignores the zone selects row 3 instead.
+  cel: |-
+    created_at.getFullYear("Asia/Tokyo") == 2023
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 2023
+    mysql: |-
+      EXTRACT(YEAR FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 2023
+    duckdb: |-
+      EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 2023
+    bigquery: |-
+      EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 2023
+    spark: |-
+      EXTRACT(YEAR FROM created_at AT TIME ZONE 'Asia/Tokyo') = 2023
+  params:
+    sql:
+      postgresql: EXTRACT(YEAR FROM created_at AT TIME ZONE $1) = $2
+      mysql: |-
+        EXTRACT(YEAR FROM CONVERT_TZ(created_at, '+00:00', ?)) = ?
+      duckdb: EXTRACT(YEAR FROM created_at AT TIME ZONE $1) = $2
+      bigquery: EXTRACT(YEAR FROM created_at AT TIME ZONE @p1) = @p2
+      spark: EXTRACT(YEAR FROM created_at AT TIME ZONE ?) = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 2023}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [25]
+
+- id: timestamps/timestamp_getMonth_comparison
+  note: |-
+    CEL language definition (cel-spec, doc/langdef.md): getMonth is "zero-based, 0 for January", so December is 11. Without the - 1 this selects November.
+  cel: created_at.getMonth() == 11
+  env: default
+  sql:
+    postgresql: EXTRACT(MONTH FROM created_at) - 1 = 11
+    mysql: EXTRACT(MONTH FROM created_at) - 1 = 11
+    sqlite: |-
+      CAST(strftime('%m', created_at) AS INTEGER) - 1 = 11
+    duckdb: EXTRACT(MONTH FROM created_at) - 1 = 11
+    bigquery: EXTRACT(MONTH FROM created_at) - 1 = 11
+    spark: EXTRACT(MONTH FROM created_at) - 1 = 11
+    opensearch: EXTRACT(MONTH FROM created_at) - 1 = 11
+  rows:
+    dataset: people
+    ids: [3, 25]
+
+- id: timestamps/timestamp_getMonth_withTimezone_comparison
+  note: Rows 3 and 25 are in December by UTC and in January in Tokyo.
+  cel: |-
+    created_at.getMonth("Asia/Tokyo") == 0
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(MONTH FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    mysql: |-
+      EXTRACT(MONTH FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 0
+    duckdb: |-
+      EXTRACT(MONTH FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    bigquery: |-
+      EXTRACT(MONTH FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    spark: |-
+      EXTRACT(MONTH FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+  params:
+    sql:
+      postgresql: EXTRACT(MONTH FROM created_at AT TIME ZONE $1) - 1 = $2
+      mysql: |-
+        EXTRACT(MONTH FROM CONVERT_TZ(created_at, '+00:00', ?)) - 1 = ?
+      duckdb: EXTRACT(MONTH FROM created_at AT TIME ZONE $1) - 1 = $2
+      bigquery: EXTRACT(MONTH FROM created_at AT TIME ZONE @p1) - 1 = @p2
+      spark: EXTRACT(MONTH FROM created_at AT TIME ZONE ?) - 1 = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 0}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 25]
+
+- id: timestamps/timestamp_getDate_comparison
+  note: |-
+    CEL language definition (cel-spec, doc/langdef.md): getDate is the day of the month with "one-based indexing".
+  cel: created_at.getDate() == 8
+  env: default
+  sql:
+    postgresql: EXTRACT(DAY FROM created_at) = 8
+    mysql: EXTRACT(DAY FROM created_at) = 8
+    sqlite: |-
+      CAST(strftime('%d', created_at) AS INTEGER) = 8
+    duckdb: EXTRACT(DAY FROM created_at) = 8
+    bigquery: EXTRACT(DAY FROM created_at) = 8
+    spark: EXTRACT(DAY FROM created_at) = 8
+    opensearch: EXTRACT(DAY FROM created_at) = 8
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDate_withTimezone_comparison
+  note: Row 23 is 15:25 UTC on the 8th, which is the 9th in Tokyo.
+  cel: |-
+    created_at.getDate("Asia/Tokyo") == 9
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') = 9
+    mysql: |-
+      EXTRACT(DAY FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 9
+    duckdb: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') = 9
+    bigquery: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') = 9
+    spark: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') = 9
+  params:
+    sql:
+      postgresql: EXTRACT(DAY FROM created_at AT TIME ZONE $1) = $2
+      mysql: |-
+        EXTRACT(DAY FROM CONVERT_TZ(created_at, '+00:00', ?)) = ?
+      duckdb: EXTRACT(DAY FROM created_at AT TIME ZONE $1) = $2
+      bigquery: EXTRACT(DAY FROM created_at AT TIME ZONE @p1) = @p2
+      spark: EXTRACT(DAY FROM created_at AT TIME ZONE ?) = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 9}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfMonth_comparison
+  note: |-
+    CEL language definition (cel-spec, doc/langdef.md): getDayOfMonth is the day of the month with "zero-based indexing", so the 8th is 7.
+  cel: created_at.getDayOfMonth() == 7
+  env: default
+  sql:
+    postgresql: EXTRACT(DAY FROM created_at) - 1 = 7
+    mysql: EXTRACT(DAY FROM created_at) - 1 = 7
+    sqlite: |-
+      CAST(strftime('%d', created_at) AS INTEGER) - 1 = 7
+    duckdb: EXTRACT(DAY FROM created_at) - 1 = 7
+    bigquery: EXTRACT(DAY FROM created_at) - 1 = 7
+    spark: EXTRACT(DAY FROM created_at) - 1 = 7
+    opensearch: EXTRACT(DAY FROM created_at) - 1 = 7
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfMonth_withTimezone_comparison
+  note: Row 23 is the 9th in Tokyo, which is 8 counting from zero.
+  cel: |-
+    created_at.getDayOfMonth("Asia/Tokyo") == 8
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 8
+    mysql: |-
+      EXTRACT(DAY FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 8
+    duckdb: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 8
+    bigquery: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 8
+    spark: |-
+      EXTRACT(DAY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 8
+  params:
+    sql:
+      postgresql: EXTRACT(DAY FROM created_at AT TIME ZONE $1) - 1 = $2
+      mysql: |-
+        EXTRACT(DAY FROM CONVERT_TZ(created_at, '+00:00', ?)) - 1 = ?
+      duckdb: EXTRACT(DAY FROM created_at AT TIME ZONE $1) - 1 = $2
+      bigquery: EXTRACT(DAY FROM created_at AT TIME ZONE @p1) - 1 = @p2
+      spark: EXTRACT(DAY FROM created_at AT TIME ZONE ?) - 1 = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 8}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfWeek_comparison
+  note: |-
+    CEL language definition (cel-spec, doc/langdef.md): getDayOfWeek is "zero-based, zero for Sunday". Row 23 is a Friday, 5. A form that counts from Monday gives 4 and selects the Saturdays instead.
+  cel: created_at.getDayOfWeek() == 5
+  env: default
+  sql:
+    postgresql: EXTRACT(DOW FROM created_at) = 5
+    mysql: DAYOFWEEK(created_at) - 1 = 5
+    sqlite: |-
+      CAST(strftime('%w', created_at) AS INTEGER) = 5
+    duckdb: EXTRACT(DOW FROM created_at) = 5
+    bigquery: (EXTRACT(DAYOFWEEK FROM created_at) - 1) = 5
+    spark: (dayofweek(created_at) - 1) = 5
+    opensearch: DAYOFWEEK(created_at) - 1 = 5
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfWeek_withTimezone_comparison
+  note: Rows 1, 2 and 3 are Monday 1 January 2024 in Tokyo; row 3 is still Sunday by UTC.
+  cel: |-
+    created_at.getDayOfWeek("Asia/Tokyo") == 1
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(DOW FROM created_at AT TIME ZONE 'Asia/Tokyo') = 1
+    mysql: |-
+      DAYOFWEEK(CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 1
+    duckdb: |-
+      EXTRACT(DOW FROM created_at AT TIME ZONE 'Asia/Tokyo') = 1
+    bigquery: |-
+      (EXTRACT(DAYOFWEEK FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1) = 1
+    spark: |-
+      (dayofweek(created_at AT TIME ZONE 'Asia/Tokyo') - 1) = 1
+  params:
+    sql:
+      postgresql: EXTRACT(DOW FROM created_at AT TIME ZONE $1) = $2
+      mysql: |-
+        DAYOFWEEK(CONVERT_TZ(created_at, '+00:00', ?)) - 1 = ?
+      duckdb: EXTRACT(DOW FROM created_at AT TIME ZONE $1) = $2
+      bigquery: (EXTRACT(DAYOFWEEK FROM created_at AT TIME ZONE @p1) - 1) = @p2
+      spark: (dayofweek(created_at AT TIME ZONE ?) - 1) = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 1}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [1, 2, 3]
+
+- id: timestamps/timestamp_getDayOfYear_comparison
+  note: |-
+    CEL language definition (cel-spec, doc/langdef.md): getDayOfYear has "zero-based indexing". 8 March 2024 is the 68th day of a leap year, so 67.
+  cel: created_at.getDayOfYear() == 67
+  env: default
+  sql:
+    postgresql: EXTRACT(DOY FROM created_at) - 1 = 67
+    mysql: DAYOFYEAR(created_at) - 1 = 67
+    sqlite: |-
+      CAST(strftime('%j', created_at) AS INTEGER) - 1 = 67
+    duckdb: EXTRACT(DOY FROM created_at) - 1 = 67
+    bigquery: EXTRACT(DAYOFYEAR FROM created_at) - 1 = 67
+    spark: EXTRACT(DOY FROM created_at) - 1 = 67
+    opensearch: DAYOFYEAR(created_at) - 1 = 67
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfYear_withTimezone_comparison
+  note: 1 January in Tokyo. Rows 3 and 25 are 31 December by UTC.
+  cel: |-
+    created_at.getDayOfYear("Asia/Tokyo") == 0
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(DOY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    mysql: |-
+      DAYOFYEAR(CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) - 1 = 0
+    duckdb: |-
+      EXTRACT(DOY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    bigquery: |-
+      EXTRACT(DAYOFYEAR FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+    spark: |-
+      EXTRACT(DOY FROM created_at AT TIME ZONE 'Asia/Tokyo') - 1 = 0
+  params:
+    sql:
+      postgresql: EXTRACT(DOY FROM created_at AT TIME ZONE $1) - 1 = $2
+      mysql: |-
+        DAYOFYEAR(CONVERT_TZ(created_at, '+00:00', ?)) - 1 = ?
+      duckdb: EXTRACT(DOY FROM created_at AT TIME ZONE $1) - 1 = $2
+      bigquery: EXTRACT(DAYOFYEAR FROM created_at AT TIME ZONE @p1) - 1 = @p2
+      spark: EXTRACT(DOY FROM created_at AT TIME ZONE ?) - 1 = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 0}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [1, 2, 3, 25]
+
+- id: timestamps/timestamp_getHours_comparison
+  cel: created_at.getHours() == 15
+  env: default
+  sql:
+    postgresql: EXTRACT(HOUR FROM created_at) = 15
+    mysql: EXTRACT(HOUR FROM created_at) = 15
+    sqlite: |-
+      CAST(strftime('%H', created_at) AS INTEGER) = 15
+    duckdb: EXTRACT(HOUR FROM created_at) = 15
+    bigquery: EXTRACT(HOUR FROM created_at) = 15
+    spark: EXTRACT(HOUR FROM created_at) = 15
+    opensearch: EXTRACT(HOUR FROM created_at) = 15
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMinutes_comparison
+  cel: created_at.getMinutes() == 25
+  env: default
+  sql:
+    postgresql: EXTRACT(MINUTE FROM created_at) = 25
+    mysql: EXTRACT(MINUTE FROM created_at) = 25
+    sqlite: |-
+      CAST(strftime('%M', created_at) AS INTEGER) = 25
+    duckdb: EXTRACT(MINUTE FROM created_at) = 25
+    bigquery: EXTRACT(MINUTE FROM created_at) = 25
+    spark: EXTRACT(MINUTE FROM created_at) = 25
+    opensearch: EXTRACT(MINUTE FROM created_at) = 25
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMinutes_withTimezone_comparison
+  note: India is five and a half hours ahead of UTC, so the half hours of rows 2 and 3 become whole hours and the whole hours of the other rows do not.
+  cel: |-
+    created_at.getMinutes("Asia/Kolkata") == 0
+  env: default
+  sql:
+    postgresql: |-
+      EXTRACT(MINUTE FROM created_at AT TIME ZONE 'Asia/Kolkata') = 0
+    mysql: |-
+      EXTRACT(MINUTE FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Kolkata')) = 0
+    duckdb: |-
+      EXTRACT(MINUTE FROM created_at AT TIME ZONE 'Asia/Kolkata') = 0
+    bigquery: |-
+      EXTRACT(MINUTE FROM created_at AT TIME ZONE 'Asia/Kolkata') = 0
+    spark: |-
+      EXTRACT(MINUTE FROM created_at AT TIME ZONE 'Asia/Kolkata') = 0
+  params:
+    sql:
+      postgresql: EXTRACT(MINUTE FROM created_at AT TIME ZONE $1) = $2
+      mysql: |-
+        EXTRACT(MINUTE FROM CONVERT_TZ(created_at, '+00:00', ?)) = ?
+      duckdb: EXTRACT(MINUTE FROM created_at AT TIME ZONE $1) = $2
+      bigquery: EXTRACT(MINUTE FROM created_at AT TIME ZONE @p1) = @p2
+      spark: EXTRACT(MINUTE FROM created_at AT TIME ZONE ?) = ?
+    values:
+      - string: Asia/Kolkata
+      - {int: 0}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [2, 3]
+
+- id: timestamps/timestamp_getSeconds_fraction
+  note: |-
+    Row 23 is at 07.123 seconds. getSeconds is the whole second, 7. PostgreSQL's EXTRACT(SECOND ...) gives 7.123, which equals no integer, so it is wrapped in FLOOR. Spark's EXTRACT(SECOND ...) keeps the fraction too, and its second() does not; see timestamps/timestamp_getSeconds.
+  cel: created_at.getSeconds() == 7
+  env: default
+  sql:
+    postgresql: FLOOR(EXTRACT(SECOND FROM created_at)) = 7
+    mysql: EXTRACT(SECOND FROM created_at) = 7
+    sqlite: |-
+      CAST(strftime('%S', created_at) AS INTEGER) = 7
+    duckdb: EXTRACT(SECOND FROM created_at) = 7
+    bigquery: EXTRACT(SECOND FROM created_at) = 7
+    spark: second(created_at) = 7
+    opensearch: EXTRACT(SECOND FROM created_at) = 7
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getSeconds_withTimezone_comparison
+  note: No zone moves the seconds; this checks that the form with a zone runs and still drops the fraction. On Spark that is second(), as in timestamps/timestamp_getSeconds.
+  cel: |-
+    created_at.getSeconds("Asia/Tokyo") == 7
+  env: default
+  sql:
+    postgresql: |-
+      FLOOR(EXTRACT(SECOND FROM created_at AT TIME ZONE 'Asia/Tokyo')) = 7
+    mysql: |-
+      EXTRACT(SECOND FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) = 7
+    duckdb: |-
+      EXTRACT(SECOND FROM created_at AT TIME ZONE 'Asia/Tokyo') = 7
+    bigquery: |-
+      EXTRACT(SECOND FROM created_at AT TIME ZONE 'Asia/Tokyo') = 7
+    spark: |-
+      second(created_at AT TIME ZONE 'Asia/Tokyo') = 7
+  params:
+    sql:
+      postgresql: FLOOR(EXTRACT(SECOND FROM created_at AT TIME ZONE $1)) = $2
+      mysql: |-
+        EXTRACT(SECOND FROM CONVERT_TZ(created_at, '+00:00', ?)) = ?
+      duckdb: EXTRACT(SECOND FROM created_at AT TIME ZONE $1) = $2
+      bigquery: EXTRACT(SECOND FROM created_at AT TIME ZONE @p1) = @p2
+      spark: second(created_at AT TIME ZONE ?) = ?
+    values:
+      - string: Asia/Tokyo
+      - {int: 7}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMilliseconds_comparison
+  note: Row 23 is at 07.123 seconds. getMilliseconds is the milliseconds within the second, 0 to 999. EXTRACT(MILLISECONDS ...) on PostgreSQL and DuckDB counts the seconds too and gives 7123.
+  cel: created_at.getMilliseconds() == 123
+  env: default
+  sql:
+    postgresql: FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000 = 123
+    mysql: EXTRACT(MICROSECOND FROM created_at) DIV 1000 = 123
+    sqlite: |-
+      CAST(substr(strftime('%f', created_at), 4) AS INTEGER) = 123
+    duckdb: EXTRACT(MILLISECONDS FROM created_at) % 1000 = 123
+    bigquery: EXTRACT(MILLISECOND FROM created_at) = 123
+    opensearch: FLOOR(MICROSECOND(created_at) / 1000) = 123
+  unsupported:
+    spark: |-
+      Spark's EXTRACT has no millisecond field: the documented fields end at SECOND. The implementations emit MILLISECONDS or MILLISECOND, which Spark does not list. The right form is not settled.
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMilliseconds_withTimezone_comparison
+  note: No zone moves the milliseconds; this checks that the form with a zone runs and is still 0 to 999.
+  cel: |-
+    created_at.getMilliseconds("Asia/Tokyo") == 123
+  env: default
+  sql:
+    postgresql: |-
+      FLOOR(EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE 'Asia/Tokyo')) % 1000 = 123
+    mysql: |-
+      EXTRACT(MICROSECOND FROM CONVERT_TZ(created_at, '+00:00', 'Asia/Tokyo')) DIV 1000 = 123
+    duckdb: |-
+      EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE 'Asia/Tokyo') % 1000 = 123
+    bigquery: |-
+      EXTRACT(MILLISECOND FROM created_at AT TIME ZONE 'Asia/Tokyo') = 123
+  params:
+    sql:
+      postgresql: FLOOR(EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE $1)) % 1000 = $2
+      mysql: |-
+        EXTRACT(MICROSECOND FROM CONVERT_TZ(created_at, '+00:00', ?)) DIV 1000 = ?
+      duckdb: EXTRACT(MILLISECONDS FROM created_at AT TIME ZONE $1) % 1000 = $2
+      bigquery: EXTRACT(MILLISECOND FROM created_at AT TIME ZONE @p1) = @p2
+    values:
+      - string: Asia/Tokyo
+      - {int: 123}
+  error:
+    kind: unsupported-dialect-feature
+    dialects: [sqlite, opensearch]
+  unsupported:
+    spark: |-
+      Spark's EXTRACT has no millisecond field: the documented fields end at SECOND. The implementations emit MILLISECONDS or MILLISECOND, which Spark does not list. The right form is not settled.
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMonth_in_arithmetic
+  note: getMonth() is EXTRACT(MONTH ...) - 1, two terms, so as an operand of arithmetic it needs parentheses. Row 23 is in March, month 2, and 2 * 2 is 4. Without them the SQL is EXTRACT(MONTH ...) - 1 * 2, which is 4 in June and selects the June rows, 4 to 13, 15 to 22, 24 and 26, instead.
+  cel: created_at.getMonth() * 2 == 4
+  env: default
+  sql:
+    postgresql: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+    mysql: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+    sqlite: |-
+      (CAST(strftime('%m', created_at) AS INTEGER) - 1) * 2 = 4
+    duckdb: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+    bigquery: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+    spark: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+    opensearch: (EXTRACT(MONTH FROM created_at) - 1) * 2 = 4
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getMonth_negated
+  note: |-
+    Unary minus on an accessor of two terms. Row 23 is in March, month 2. Without parentheses the SQL is -EXTRACT(MONTH ...) - 1, which is -2 in January and selects rows 1 and 2 instead. On OpenSearch unary minus of anything but a number literal does not parse, so it is 0 - x (SPEC.md, "OpenSearch").
+  cel: -created_at.getMonth() == -2
+  env: default
+  sql:
+    postgresql: -(EXTRACT(MONTH FROM created_at) - 1) = -2
+    mysql: -(EXTRACT(MONTH FROM created_at) - 1) = -2
+    sqlite: |-
+      -(CAST(strftime('%m', created_at) AS INTEGER) - 1) = -2
+    duckdb: -(EXTRACT(MONTH FROM created_at) - 1) = -2
+    bigquery: -(EXTRACT(MONTH FROM created_at) - 1) = -2
+    spark: -(EXTRACT(MONTH FROM created_at) - 1) = -2
+    opensearch: 0 - (EXTRACT(MONTH FROM created_at) - 1) = -2
+  rows:
+    dataset: people
+    ids: [23]
+
+- id: timestamps/timestamp_getDayOfWeek_in_arithmetic
+  note: Rows 1 and 2 are on a Monday, 1, and 1 * 2 is 2. On MySQL and OpenSearch getDayOfWeek() is DAYOFWEEK(...) - 1, which needs parentheses here; without them DAYOFWEEK(...) - 1 * 2 is 2 on a Wednesday and selects row 14 instead. BigQuery and Spark write the accessor in parentheses already, and it gets no second pair. On PostgreSQL, SQLite and DuckDB the accessor is one term and needs none.
+  cel: created_at.getDayOfWeek() * 2 == 2
+  env: default
+  sql:
+    postgresql: EXTRACT(DOW FROM created_at) * 2 = 2
+    mysql: (DAYOFWEEK(created_at) - 1) * 2 = 2
+    sqlite: |-
+      CAST(strftime('%w', created_at) AS INTEGER) * 2 = 2
+    duckdb: EXTRACT(DOW FROM created_at) * 2 = 2
+    bigquery: (EXTRACT(DAYOFWEEK FROM created_at) - 1) * 2 = 2
+    spark: (dayofweek(created_at) - 1) * 2 = 2
+    opensearch: (DAYOFWEEK(created_at) - 1) * 2 = 2
+  rows:
+    dataset: people
+    ids: [1, 2]
+
+- id: timestamps/timestamp_getMilliseconds_in_arithmetic
+  note: |-
+    Row 26 is at 00.2504 seconds, so getMilliseconds() is 250 and 10 times that is 2500. Without parentheses PostgreSQL and DuckDB compute 10 * 250 % 1000, which is 500, and MySQL computes 10 * 250400 DIV 1000, which is 2504; neither selects row 26. Row 23, a whole number of milliseconds, would not tell MySQL's two forms apart.
+  cel: 10 * created_at.getMilliseconds() == 2500
+  env: default
+  sql:
+    postgresql: 10 * (FLOOR(EXTRACT(MILLISECONDS FROM created_at)) % 1000) = 2500
+    mysql: 10 * (EXTRACT(MICROSECOND FROM created_at) DIV 1000) = 2500
+    sqlite: |-
+      10 * CAST(substr(strftime('%f', created_at), 4) AS INTEGER) = 2500
+    duckdb: 10 * (EXTRACT(MILLISECONDS FROM created_at) % 1000) = 2500
+    bigquery: 10 * EXTRACT(MILLISECOND FROM created_at) = 2500
+    opensearch: 10 * FLOOR(MICROSECOND(created_at) / 1000) = 2500
+  unsupported:
+    spark: |-
+      Spark's EXTRACT has no millisecond field: the documented fields end at SECOND. The implementations emit MILLISECONDS or MILLISECOND, which Spark does not list. The right form is not settled.
+  rows:
+    dataset: people
+    ids: [26]
+
+- id: timestamps/timestamp_sub_duration
+  cel: |-
+    created_at - duration("60m") <= timestamp("2021-09-01T18:00:00Z")
+  env: default
+  sql:
+    postgresql: |-
+      created_at - INTERVAL '1 HOUR' <= CAST('2021-09-01T18:00:00Z' AS TIMESTAMP WITH TIME ZONE)
+    mysql: |-
+      created_at - INTERVAL 1 HOUR <= CAST('2021-09-01T18:00:00Z' AS DATETIME)
+    sqlite: |-
+      datetime(created_at, '-1 hours') <= datetime('2021-09-01T18:00:00Z')
+    duckdb: |-
+      created_at - INTERVAL 1 HOUR <= CAST('2021-09-01T18:00:00Z' AS TIMESTAMPTZ)
+    bigquery: |-
+      TIMESTAMP_SUB(created_at, INTERVAL 1 HOUR) <= CAST('2021-09-01T18:00:00Z' AS TIMESTAMP)
+    spark: |-
+      created_at - INTERVAL 1 HOUR <= CAST('2021-09-01T18:00:00Z' AS TIMESTAMP)
+    opensearch: |-
+      DATE_SUB(created_at, INTERVAL 1 HOUR) <= CAST('2021-09-01T18:00:00Z' AS TIMESTAMP)
+  rows:
+    dataset: people
+    ids: [14]
+
+- id: timestamps/interval_month
+  cel: interval(1, MONTH)
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      INTERVAL '1 MONTH'
+    mysql: INTERVAL 1 MONTH
+    sqlite: |-
+      '+'||1||' months'
+    duckdb: INTERVAL 1 MONTH
+    bigquery: INTERVAL 1 MONTH
+    spark: INTERVAL 1 MONTH
+    opensearch: INTERVAL 1 MONTH
+  unexecuted: 'Not a condition: the expression is an interval, so it cannot be a WHERE clause. timestamps/date_plus_interval runs it in arithmetic.'
+
+- id: timestamps/date_plus_interval
+  note: |-
+    On OpenSearch there is no + or - between a DATE and an INTERVAL; it is DATE_ADD or DATE_SUB, as for a timestamp and a duration (SPEC.md, "OpenSearch"). SQLite has no interval type: a date and an interval are date(x, modifier). Before v0.15.0 the case did not assert SQLite, where birthday + '+'||1||' months' is arithmetic on text, a number less than any date, and selects nothing (SPEC.md, "Intervals").
+  cel: |-
+    birthday + interval(1, MONTH) > date("2000-01-01")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      birthday + INTERVAL '1 MONTH' > DATE('2000-01-01')
+    mysql: |-
+      birthday + INTERVAL 1 MONTH > DATE('2000-01-01')
+    sqlite: |-
+      date(birthday, '+'||1||' months') > DATE('2000-01-01')
+    duckdb: |-
+      birthday + INTERVAL 1 MONTH > DATE('2000-01-01')
+    bigquery: |-
+      birthday + INTERVAL 1 MONTH > DATE('2000-01-01')
+    spark: |-
+      birthday + INTERVAL 1 MONTH > DATE('2000-01-01')
+    opensearch: |-
+      DATE_ADD(birthday, INTERVAL 1 MONTH) > DATE('2000-01-01')
+  rows:
+    dataset: people
+    ids: [2]
+
+- id: timestamps/interval_negative
+  note: |-
+    A negative quantity. On SQLite the modifier is the quantity in parentheses followed by the unit, with no sign of its own; '+'||-2||' days' is '+-2 days', which date() and datetime() reject and give NULL for. On DuckDB INTERVAL -2 DAY and INTERVAL $1 DAY are syntax errors. In the parameterized conversion the quantity is a parameter: PostgreSQL and Spark multiply a one-unit interval by it, as an INTERVAL literal must hold a number (SPEC.md, "Intervals").
+  cel: interval(-2, DAY)
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      INTERVAL '-2 DAY'
+    mysql: INTERVAL -2 DAY
+    sqlite: |-
+      (-2)||' days'
+    duckdb: INTERVAL (-2) DAY
+    bigquery: INTERVAL -2 DAY
+    spark: INTERVAL -2 DAY
+    opensearch: INTERVAL -2 DAY
+  params:
+    sql:
+      postgresql: |-
+        ($1) * INTERVAL '1 DAY'
+      mysql: INTERVAL ? DAY
+      sqlite: |-
+        (?)||' days'
+      duckdb: INTERVAL ($1) DAY
+      bigquery: INTERVAL @p1 DAY
+      spark: (?) * INTERVAL 1 DAY
+      opensearch: INTERVAL ? DAY
+    values:
+      - {int: -2}
+  unexecuted: 'Not a condition: the expression is an interval, so it cannot be a WHERE clause. timestamps/date_plus_negative_interval runs it in arithmetic.'
+
+- id: timestamps/date_plus_negative_interval
+  note: |-
+    Row 2's birthday, 2007-03-02, less two days is 2007-02-28; rows 1 and 3 are years earlier. The environment declares only > between two dates, so the date is on the left. Adding two days instead selects rows 1 and 3, and a NULL modifier on SQLite ('+-2 days') nothing. On SQLite a date and an interval are date(x, modifier) (SPEC.md, "Intervals").
+  cel: |-
+    date("2007-03-01") > birthday + interval(-2, DAY)
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      DATE('2007-03-01') > birthday + INTERVAL '-2 DAY'
+    mysql: |-
+      DATE('2007-03-01') > birthday + INTERVAL -2 DAY
+    sqlite: |-
+      DATE('2007-03-01') > date(birthday, (-2)||' days')
+    duckdb: |-
+      DATE('2007-03-01') > birthday + INTERVAL (-2) DAY
+    bigquery: |-
+      DATE('2007-03-01') > birthday + INTERVAL -2 DAY
+    spark: |-
+      DATE('2007-03-01') > birthday + INTERVAL -2 DAY
+    opensearch: |-
+      DATE('2007-03-01') > DATE_ADD(birthday, INTERVAL -2 DAY)
+  params:
+    sql:
+      postgresql: |-
+        DATE($1) > birthday + ($2) * INTERVAL '1 DAY'
+      mysql: DATE(?) > birthday + INTERVAL ? DAY
+      sqlite: |-
+        DATE(?) > date(birthday, (?)||' days')
+      duckdb: DATE($1) > birthday + INTERVAL ($2) DAY
+      bigquery: DATE(@p1) > birthday + INTERVAL @p2 DAY
+      spark: DATE(?) > birthday + (?) * INTERVAL 1 DAY
+      opensearch: DATE(?) > DATE_ADD(birthday, INTERVAL ? DAY)
+    values:
+      - string: '2007-03-01'
+      - {int: -2}
+  rows:
+    dataset: people
+    ids: [1, 2, 3]
+
+- id: timestamps/date_plus_interval_expression
+  note: |-
+    A quantity that is an expression: age - 19 is -2 on row 2, so its birthday becomes 2007-02-28, and positive on rows 1 and 3. On SQLite || binds more tightly than -, so '+'||age - 19||' days' is '+17' - '19 days', a number; the quantity is written in parentheses. MySQL and OpenSearch read INTERVAL age - 19 DAY with the whole expression as the quantity (MySQL 8.0 and 8.4, OpenSearch 3.5.0), as BigQuery's grammar, INTERVAL int64_expression datetime_part, does by its documentation, DuckDB needs the parentheses, and PostgreSQL and Spark multiply a one-unit interval (SPEC.md, "Intervals").
+  cel: |-
+    date("2007-03-01") > birthday + interval(age - 19, DAY)
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      DATE('2007-03-01') > birthday + (age - 19) * INTERVAL '1 DAY'
+    mysql: |-
+      DATE('2007-03-01') > birthday + INTERVAL age - 19 DAY
+    sqlite: |-
+      DATE('2007-03-01') > date(birthday, (age - 19)||' days')
+    duckdb: |-
+      DATE('2007-03-01') > birthday + INTERVAL (age - 19) DAY
+    bigquery: |-
+      DATE('2007-03-01') > birthday + INTERVAL age - 19 DAY
+    spark: |-
+      DATE('2007-03-01') > birthday + (age - 19) * INTERVAL 1 DAY
+    opensearch: |-
+      DATE('2007-03-01') > DATE_ADD(birthday, INTERVAL age - 19 DAY)
+  params:
+    sql:
+      postgresql: |-
+        DATE($1) > birthday + (age - $2) * INTERVAL '1 DAY'
+      mysql: DATE(?) > birthday + INTERVAL age - ? DAY
+      sqlite: |-
+        DATE(?) > date(birthday, (age - ?)||' days')
+      duckdb: DATE($1) > birthday + INTERVAL (age - $2) DAY
+      bigquery: DATE(@p1) > birthday + INTERVAL age - @p2 DAY
+      spark: DATE(?) > birthday + (age - ?) * INTERVAL 1 DAY
+      opensearch: DATE(?) > DATE_ADD(birthday, INTERVAL age - ? DAY)
+    values:
+      - string: '2007-03-01'
+      - {int: 19}
+  rows:
+    dataset: people
+    ids: [1, 2, 3]
+
+- id: timestamps/date_minus_negative_interval
+  note: |-
+    Subtracting a negative interval adds it: row 2's birthday becomes 2007-03-04. On SQLite the modifier of a subtraction is the negated quantity, -(-2)||' days'; flipping the sign that '+'||-2||' days' begins with gives '--2 days', which is NULL (SPEC.md, "Intervals").
+  cel: |-
+    birthday - interval(-2, DAY) > date("2007-03-03")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      birthday - INTERVAL '-2 DAY' > DATE('2007-03-03')
+    mysql: |-
+      birthday - INTERVAL -2 DAY > DATE('2007-03-03')
+    sqlite: |-
+      date(birthday, -(-2)||' days') > DATE('2007-03-03')
+    duckdb: |-
+      birthday - INTERVAL (-2) DAY > DATE('2007-03-03')
+    bigquery: |-
+      birthday - INTERVAL -2 DAY > DATE('2007-03-03')
+    spark: |-
+      birthday - INTERVAL -2 DAY > DATE('2007-03-03')
+    opensearch: |-
+      DATE_SUB(birthday, INTERVAL -2 DAY) > DATE('2007-03-03')
+  params:
+    sql:
+      postgresql: |-
+        birthday - ($1) * INTERVAL '1 DAY' > DATE($2)
+      mysql: birthday - INTERVAL ? DAY > DATE(?)
+      sqlite: |-
+        date(birthday, -(?)||' days') > DATE(?)
+      duckdb: birthday - INTERVAL ($1) DAY > DATE($2)
+      bigquery: birthday - INTERVAL @p1 DAY > DATE(@p2)
+      spark: birthday - (?) * INTERVAL 1 DAY > DATE(?)
+      opensearch: DATE_SUB(birthday, INTERVAL ? DAY) > DATE(?)
+    values:
+      - {int: -2}
+      - string: '2007-03-03'
+  rows:
+    dataset: people
+    ids: [2]
+
+- id: timestamps/date_minus_interval_expression
+  note: |-
+    Subtracting an interval whose quantity is an expression, -2 on row 2. On SQLite the negated quantity is -(age - 19); MySQL subtracts the whole of INTERVAL age - 19 DAY (MySQL 8.0 and 8.4), and so does OpenSearch's DATE_SUB (SPEC.md, "Intervals").
+  cel: |-
+    birthday - interval(age - 19, DAY) > date("2007-03-03")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      birthday - (age - 19) * INTERVAL '1 DAY' > DATE('2007-03-03')
+    mysql: |-
+      birthday - INTERVAL age - 19 DAY > DATE('2007-03-03')
+    sqlite: |-
+      date(birthday, -(age - 19)||' days') > DATE('2007-03-03')
+    duckdb: |-
+      birthday - INTERVAL (age - 19) DAY > DATE('2007-03-03')
+    bigquery: |-
+      birthday - INTERVAL age - 19 DAY > DATE('2007-03-03')
+    spark: |-
+      birthday - (age - 19) * INTERVAL 1 DAY > DATE('2007-03-03')
+    opensearch: |-
+      DATE_SUB(birthday, INTERVAL age - 19 DAY) > DATE('2007-03-03')
+  rows:
+    dataset: people
+    ids: [2]
+
+- id: timestamps/datetime_plus_negative_interval
+  note: |-
+    A datetime and an interval. On SQLite it is datetime(x, modifier), as for a timestamp and a duration (durations/timestamp_minus_duration); scheduled_at + '+'||-2||' days' is arithmetic on text. On OpenSearch, where a datetime is a TIMESTAMP, there is no + between a TIMESTAMP and an INTERVAL ("+ function expected ..., but got [TIMESTAMP,INTERVAL]"), so it is DATE_ADD. Row 2's 2024-03-01T18:00:00 less two days is in February, month 1; adding them stays in March (SPEC.md, "Intervals").
+  cel: (scheduled_at + interval(-2, DAY)).getMonth() == 1
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      EXTRACT(MONTH FROM scheduled_at + INTERVAL '-2 DAY') - 1 = 1
+    mysql: EXTRACT(MONTH FROM scheduled_at + INTERVAL -2 DAY) - 1 = 1
+    sqlite: |-
+      CAST(strftime('%m', datetime(scheduled_at, (-2)||' days')) AS INTEGER) - 1 = 1
+    duckdb: EXTRACT(MONTH FROM scheduled_at + INTERVAL (-2) DAY) - 1 = 1
+    bigquery: EXTRACT(MONTH FROM scheduled_at + INTERVAL -2 DAY) - 1 = 1
+    spark: EXTRACT(MONTH FROM scheduled_at + INTERVAL -2 DAY) - 1 = 1
+    opensearch: EXTRACT(MONTH FROM DATE_ADD(scheduled_at, INTERVAL -2 DAY)) - 1 = 1
+  rows:
+    dataset: people
+    ids: [2]
+
+- id: timestamps/date_getFullYear
+  cel: birthday.getFullYear()
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: EXTRACT(YEAR FROM birthday)
+    mysql: EXTRACT(YEAR FROM birthday)
+    sqlite: |-
+      CAST(strftime('%Y', birthday) AS INTEGER)
+    duckdb: EXTRACT(YEAR FROM birthday)
+    bigquery: EXTRACT(YEAR FROM birthday)
+    spark: EXTRACT(YEAR FROM birthday)
+    opensearch: EXTRACT(YEAR FROM birthday)
+  unexecuted: 'Not a condition: the expression is an int, so it cannot be a WHERE clause. timestamps/date_getFullYear_comparison runs the same SQL inside a comparison.'
+
+- id: timestamps/date_getFullYear_comparison
+  cel: birthday.getFullYear() == 1994
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: EXTRACT(YEAR FROM birthday) = 1994
+    mysql: EXTRACT(YEAR FROM birthday) = 1994
+    sqlite: |-
+      CAST(strftime('%Y', birthday) AS INTEGER) = 1994
+    duckdb: EXTRACT(YEAR FROM birthday) = 1994
+    bigquery: EXTRACT(YEAR FROM birthday) = 1994
+    spark: EXTRACT(YEAR FROM birthday) = 1994
+    opensearch: EXTRACT(YEAR FROM birthday) = 1994
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: timestamps/datetime_getMonth
+  cel: scheduled_at.getMonth()
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: EXTRACT(MONTH FROM scheduled_at) - 1
+    mysql: EXTRACT(MONTH FROM scheduled_at) - 1
+    sqlite: |-
+      CAST(strftime('%m', scheduled_at) AS INTEGER) - 1
+    duckdb: EXTRACT(MONTH FROM scheduled_at) - 1
+    bigquery: EXTRACT(MONTH FROM scheduled_at) - 1
+    spark: EXTRACT(MONTH FROM scheduled_at) - 1
+    opensearch: EXTRACT(MONTH FROM scheduled_at) - 1
+  unexecuted: 'Not a condition: the expression is an int, so it cannot be a WHERE clause. timestamps/datetime_getMonth_comparison runs the same SQL inside a comparison.'
+
+- id: timestamps/datetime_getMonth_comparison
+  note: 'getMonth() counts from 0: January is 0.'
+  cel: scheduled_at.getMonth() == 0
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+    mysql: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+    sqlite: |-
+      CAST(strftime('%m', scheduled_at) AS INTEGER) - 1 = 0
+    duckdb: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+    bigquery: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+    spark: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+    opensearch: EXTRACT(MONTH FROM scheduled_at) - 1 = 0
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: timestamps/timestamp_compare_literal
+  note: A timestamp column compared with a timestamp literal, with no accessor or duration. Rows 1, 2, 3, 14, 23 and 25 are before 1 June 2024.
+  cel: |-
+    created_at > timestamp("2024-06-01T00:00:00Z")
+  env: default
+  sql:
+    postgresql: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS TIMESTAMP WITH TIME ZONE)
+    mysql: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS DATETIME)
+    sqlite: |-
+      created_at > datetime('2024-06-01T00:00:00Z')
+    duckdb: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS TIMESTAMPTZ)
+    bigquery: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS TIMESTAMP)
+    spark: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS TIMESTAMP)
+    opensearch: |-
+      created_at > CAST('2024-06-01T00:00:00Z' AS TIMESTAMP)
+  rows:
+    dataset: people
+    ids: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20, 21, 22, 24, 26, 27, 28, 29]
+
+- id: timestamps/time_constructor
+  note: |-
+    time() of a string is a SQL TIME. Row 1's fixed_time is 08:30:00. TIME('08:30:00') does not parse on PostgreSQL, where TIME(p) is a type with a precision, nor on DuckDB (1.4.5, 1.5.6, 2.0.0), and on OpenSearch fixed_time = TIME('08:30:00') fails ("invalid to get timestampValue from value of type TIME"); BigQuery's TIME() takes a TIMESTAMP, a DATETIME or three numbers, not a string. So time() is CAST(s AS TIME), except on SQLite, which has no TIME type and whose time('08:30:00') is the text 08:30:00 (SPEC.md, "Intervals", Times). Spark has a TIME type from 4.1 only, and the Spark text needs 4.1 or later (SPEC.md, "Intervals", Times).
+  cel: |-
+    fixed_time == time("08:30:00")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+    mysql: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+    sqlite: |-
+      fixed_time = TIME('08:30:00')
+    duckdb: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+    bigquery: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+    spark: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+    opensearch: |-
+      fixed_time = CAST('08:30:00' AS TIME)
+  params:
+    sql:
+      postgresql: fixed_time = CAST($1 AS TIME)
+      mysql: fixed_time = CAST(? AS TIME)
+      sqlite: fixed_time = TIME(?)
+      duckdb: fixed_time = CAST($1 AS TIME)
+      bigquery: fixed_time = CAST(@p1 AS TIME)
+      spark: fixed_time = CAST(? AS TIME)
+      opensearch: fixed_time = CAST(? AS TIME)
+    values:
+      - string: 08:30:00
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: timestamps/time_plus_interval
+  note: |-
+    A time and an interval. Row 1's 08:30:00 plus an hour is 09:30:00. BigQuery has no + between a TIME and an INTERVAL (its interval operators take a DATE, a DATETIME or a TIMESTAMP), and TIMESTAMP_ADD takes only a TIMESTAMP; a time is TIME_ADD there. OpenSearch's DATE_ADD of a TIME is a TIMESTAMP, which equals no TIME, and the sum is cast back: CAST(DATE_ADD(...) AS TIME). On SQLite it is time(x, modifier) (SPEC.md, "Intervals"). Spark has a TIME type from 4.1 only, and the Spark text needs 4.1 or later (SPEC.md, "Intervals", Times).
+  cel: |-
+    fixed_time + interval(1, HOUR) == time("09:30:00")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      fixed_time + INTERVAL '1 HOUR' = CAST('09:30:00' AS TIME)
+    mysql: |-
+      fixed_time + INTERVAL 1 HOUR = CAST('09:30:00' AS TIME)
+    sqlite: |-
+      time(fixed_time, '+'||1||' hours') = TIME('09:30:00')
+    duckdb: |-
+      fixed_time + INTERVAL 1 HOUR = CAST('09:30:00' AS TIME)
+    bigquery: |-
+      TIME_ADD(fixed_time, INTERVAL 1 HOUR) = CAST('09:30:00' AS TIME)
+    spark: |-
+      fixed_time + INTERVAL 1 HOUR = CAST('09:30:00' AS TIME)
+    opensearch: |-
+      CAST(DATE_ADD(fixed_time, INTERVAL 1 HOUR) AS TIME) = CAST('09:30:00' AS TIME)
+  rows:
+    dataset: people
+    ids: [1]
+
+- id: timestamps/time_minus_interval_expression
+  note: |-
+    A time less an interval whose quantity is an expression: age - 29 is 1 on row 1, so 08:30:00 becomes 08:29:00; it is -12 on row 2 and 16 on row 3. BigQuery subtracts with TIME_SUB, and OpenSearch casts DATE_SUB back to a TIME, as in timestamps/time_plus_interval; the quantity is written as in timestamps/date_minus_interval_expression (SPEC.md, "Intervals"). Spark has a TIME type from 4.1 only, and the Spark text needs 4.1 or later (SPEC.md, "Intervals", Times).
+  cel: |-
+    fixed_time - interval(age - 29, MINUTE) == time("08:29:00")
+  env: sql-datetime
+  requires: [sql-date-types]
+  sql:
+    postgresql: |-
+      fixed_time - (age - 29) * INTERVAL '1 MINUTE' = CAST('08:29:00' AS TIME)
+    mysql: |-
+      fixed_time - INTERVAL age - 29 MINUTE = CAST('08:29:00' AS TIME)
+    sqlite: |-
+      time(fixed_time, -(age - 29)||' minutes') = TIME('08:29:00')
+    duckdb: |-
+      fixed_time - INTERVAL (age - 29) MINUTE = CAST('08:29:00' AS TIME)
+    bigquery: |-
+      TIME_SUB(fixed_time, INTERVAL age - 29 MINUTE) = CAST('08:29:00' AS TIME)
+    spark: |-
+      fixed_time - (age - 29) * INTERVAL 1 MINUTE = CAST('08:29:00' AS TIME)
+    opensearch: |-
+      CAST(DATE_SUB(fixed_time, INTERVAL age - 29 MINUTE) AS TIME) = CAST('08:29:00' AS TIME)
+  params:
+    sql:
+      postgresql: |-
+        fixed_time - (age - $1) * INTERVAL '1 MINUTE' = CAST($2 AS TIME)
+      mysql: fixed_time - INTERVAL age - ? MINUTE = CAST(? AS TIME)
+      sqlite: |-
+        time(fixed_time, -(age - ?)||' minutes') = TIME(?)
+      duckdb: fixed_time - INTERVAL (age - $1) MINUTE = CAST($2 AS TIME)
+      bigquery: TIME_SUB(fixed_time, INTERVAL age - @p1 MINUTE) = CAST(@p2 AS TIME)
+      spark: fixed_time - (age - ?) * INTERVAL 1 MINUTE = CAST(? AS TIME)
+      opensearch: CAST(DATE_SUB(fixed_time, INTERVAL age - ? MINUTE) AS TIME) = CAST(? AS TIME)
+    values:
+      - {int: 29}
+      - string: 08:29:00
+  rows:
+    dataset: people
+    ids: [1]
