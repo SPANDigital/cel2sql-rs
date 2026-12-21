@@ -22,7 +22,9 @@
 //! - OpenSearch is opt-in: `CEL2SQL_RS_TEST_OPENSEARCH=1` starts a 3.5.0 node
 //!   (one node, no security plugin, a 512 MB heap), or
 //!   `CEL2SQL_RS_OPENSEARCH_URL` names a running one. A query that runs only
-//!   on the SQL plugin's legacy engine fails.
+//!   on the SQL plugin's legacy engine fails. The run raises the node's
+//!   persistent `script.context.filter.max_compilations_rate` and restores
+//!   its previous value when the engine is closed.
 //!
 //! An engine that is selected but cannot be opened fails the run.
 //! `CEL2SQL_RS_DUCKDB_SCRIPT=<path>` also writes the DuckDB units' inline
@@ -271,7 +273,9 @@ fn duckdb_script(suite: &Suite) -> String {
 fn main() -> ExitCode {
     let suite = suite::load_suite(&suite::suite_dir());
     let verbose = env("CONFORMANCE_VERBOSE").is_some();
-    let mut problems = Vec::new();
+    // gaps.yaml names only real cases and dialects, on which the case runs,
+    // as the text runner requires.
+    let mut problems = suite::check_gaps_file(&suite);
     let mut failures = Vec::new();
     let mut expected = Vec::new();
     let mut tallies: BTreeMap<String, Tally> = BTreeMap::new();
@@ -293,6 +297,13 @@ fn main() -> ExitCode {
     }
 
     let engines = selected_engines();
+    // A selection that names no engine (`CEL2SQL_RS_ROWS_ENGINES=', ,'`)
+    // would run nothing and pass.
+    if engines.is_empty() {
+        problems.push(
+            "CEL2SQL_RS_ROWS_ENGINES selects no engine (expected a comma-separated list)".into(),
+        );
+    }
     for engine in &engines {
         if !suite::ENGINE_NAMES.contains(&engine.as_str()) {
             problems.push(format!("{engine:?} is not an engine of the suite"));

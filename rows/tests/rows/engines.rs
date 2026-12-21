@@ -330,6 +330,31 @@ pub fn open_mysql(url: &str) -> Result<Session, BoxError> {
 struct OpenSearch {
     url: String,
     http: reqwest::blocking::Client,
+    /// The node's persistent script compilation limit before the run raised
+    /// it (`Json::Null` when unset), restored on drop; `None` when the limit
+    /// was not raised.
+    saved_script_limit: Option<Json>,
+}
+
+/// The cluster setting the run raises, see `open_opensearch`.
+const SCRIPT_LIMIT: &str = "script.context.filter.max_compilations_rate";
+
+impl Drop for OpenSearch {
+    /// Puts the node's script compilation limit back as it was, whether the
+    /// run passed, failed or panicked.
+    fn drop(&mut self) {
+        let Some(previous) = self.saved_script_limit.take() else {
+            return;
+        };
+        if let Err(e) = self.json(
+            reqwest::Method::PUT,
+            "/_cluster/settings",
+            &json!({"persistent": {SCRIPT_LIMIT: previous}}),
+            &[200],
+        ) {
+            eprintln!("rows: restoring {SCRIPT_LIMIT} on {}: {e}", self.url);
+        }
+    }
 }
 
 impl OpenSearch {
@@ -446,19 +471,34 @@ impl Engine for OpenSearch {
 /// the suite's datasets are replaced.
 pub fn open_opensearch(url: &str) -> Result<Session, BoxError> {
     use reqwest::Method;
-    let os = OpenSearch {
+    let mut os = OpenSearch {
         url: url.trim_end_matches('/').to_string(),
         http: reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()?,
+        saved_script_limit: None,
     };
     // The plugin runs each condition it cannot turn into a query as a new
     // script; the default limit (75 every 5 minutes) is less than the cases
-    // need.
+    // need. The node may be one the run does not own
+    // (`CEL2SQL_RS_OPENSEARCH_URL`), so the previous persistent value is
+    // saved first and restored when the session is dropped (see `Drop`).
+    let current = os.request(
+        Method::GET,
+        "/_cluster/settings?flat_settings=true",
+        None,
+        &[200],
+    )?;
+    os.saved_script_limit = Some(
+        current["persistent"]
+            .get(SCRIPT_LIMIT)
+            .cloned()
+            .unwrap_or(Json::Null),
+    );
     os.json(
         Method::PUT,
         "/_cluster/settings",
-        &json!({"persistent": {"script.context.filter.max_compilations_rate": "10000/1m"}}),
+        &json!({"persistent": {SCRIPT_LIMIT: "10000/1m"}}),
         &[200],
     )?;
     let dir = suite_dir().join("fixtures").join("opensearch");
