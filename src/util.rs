@@ -198,6 +198,26 @@ pub(crate) fn format_double(value: f64) -> String {
     out
 }
 
+/// A finite double as Python's `repr` writes it: positional for a magnitude
+/// in [1e-4, 1e16), otherwise `d[.ddd]e±XX` (SQLite's fractional seconds,
+/// as the Python library writes them).
+pub(crate) fn python_float_repr(value: f64) -> String {
+    let sign = if value.is_sign_negative() { "-" } else { "" };
+    let magnitude = value.abs();
+    if magnitude == 0.0 || (1e-4..1e16).contains(&magnitude) {
+        let mut s = format!("{magnitude}");
+        if !s.contains('.') {
+            s.push_str(".0");
+        }
+        return format!("{sign}{s}");
+    }
+    let sci = format!("{magnitude:e}");
+    let (mantissa, exponent) = sci.split_once('e').expect("exponent form");
+    let exponent: i32 = exponent.parse().expect("exponent");
+    let exp_sign = if exponent < 0 { '-' } else { '+' };
+    format!("{sign}{mantissa}e{exp_sign}{:02}", exponent.abs())
+}
+
 /// Parses a Go-style duration (`time.ParseDuration`): an optional sign, then
 /// one or more `<decimal><unit>` terms, or a bare `0`. Returns the value in
 /// the largest SQL unit that holds it exactly.
@@ -477,6 +497,15 @@ mod tests {
         assert!(parse_duration("1x").is_err());
         assert!(parse_duration("").is_err());
         assert!(parse_duration("1.5ns").is_err());
+    }
+
+    #[test]
+    fn python_float_repr_matches_python() {
+        assert_eq!(python_float_repr(1.5), "1.5");
+        assert_eq!(python_float_repr(0.001), "0.001");
+        assert_eq!(python_float_repr(1e-9), "1e-09");
+        assert_eq!(python_float_repr(1.5e-7), "1.5e-07");
+        assert_eq!(python_float_repr(2.0), "2.0");
     }
 
     #[test]

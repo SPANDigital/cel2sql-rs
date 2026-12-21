@@ -13,6 +13,7 @@
 
 pub(crate) mod mysql;
 pub(crate) mod postgres;
+pub(crate) mod sqlite;
 
 use crate::converter::Converter;
 use crate::error::Error;

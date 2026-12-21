@@ -51,17 +51,20 @@ pub enum Dialect {
     PostgreSql,
     /// MySQL (8.0 and later), with `?` placeholders. Lists are JSON arrays.
     MySql,
+    /// SQLite (3.38 and later), with `?` placeholders. Lists are JSON text.
+    Sqlite,
 }
 
 impl Dialect {
     /// Every implemented dialect.
-    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql, Dialect::MySql];
+    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql, Dialect::MySql, Dialect::Sqlite];
 
     /// The dialect's name in the conformance suite: `postgresql`.
     pub fn name(self) -> &'static str {
         match self {
             Dialect::PostgreSql => "postgresql",
             Dialect::MySql => "mysql",
+            Dialect::Sqlite => "sqlite",
         }
     }
 
@@ -74,6 +77,7 @@ impl Dialect {
         match self {
             Dialect::PostgreSql => &dialect::postgres::Postgres,
             Dialect::MySql => &dialect::mysql::MySql,
+            Dialect::Sqlite => &dialect::sqlite::Sqlite,
         }
     }
 }
