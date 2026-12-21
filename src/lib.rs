@@ -38,11 +38,11 @@ pub const DEFAULT_MAX_DEPTH: usize = 100;
 /// The default limit on the length of the generated SQL, in bytes.
 pub const DEFAULT_MAX_OUTPUT_LENGTH: usize = 50_000;
 
-/// The SQL dialect to generate.
+/// The SQL dialect to generate: the seven dialects of the cel2sql family.
 ///
-/// Only PostgreSQL is implemented so far; the other dialects of the cel2sql
-/// family (MySQL, SQLite, DuckDB, BigQuery, Spark, OpenSearch) will be added
-/// as variants.
+/// A feature a dialect has no faithful form for fails with
+/// [`Error::UnsupportedDialectFeature`] rather than giving SQL that would
+/// select other rows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Dialect {
@@ -59,6 +59,10 @@ pub enum Dialect {
     BigQuery,
     /// Apache Spark SQL (3.x and 4.x), with `?` placeholders and native arrays.
     Spark,
+    /// OpenSearch SQL (the SQL plugin of OpenSearch 3.x), with `?`
+    /// placeholders. `NOT` is pushed down to the leaves of its operand, and
+    /// `exists()` is a predicate on a multi-valued or nested field.
+    OpenSearch,
 }
 
 impl Dialect {
@@ -70,15 +74,18 @@ impl Dialect {
         Dialect::DuckDb,
         Dialect::BigQuery,
         Dialect::Spark,
+        Dialect::OpenSearch,
     ];
 
-    /// The dialect's name in the conformance suite: `postgresql`.
+    /// The dialect's name in the conformance suite: `postgresql`, `mysql`,
+    /// `sqlite`, `duckdb`, `bigquery`, `spark` or `opensearch`.
     pub fn name(self) -> &'static str {
         match self {
             Dialect::PostgreSql => "postgresql",
             Dialect::MySql => "mysql",
             Dialect::BigQuery => "bigquery",
             Dialect::Spark => "spark",
+            Dialect::OpenSearch => "opensearch",
             Dialect::DuckDb => "duckdb",
             Dialect::Sqlite => "sqlite",
         }
@@ -95,6 +102,7 @@ impl Dialect {
             Dialect::MySql => &dialect::mysql::MySql,
             Dialect::BigQuery => &dialect::bigquery::BigQuery,
             Dialect::Spark => &dialect::spark::Spark,
+            Dialect::OpenSearch => &dialect::opensearch::OpenSearch,
             Dialect::DuckDb => &dialect::duckdb::DuckDb,
             Dialect::Sqlite => &dialect::sqlite::Sqlite,
         }

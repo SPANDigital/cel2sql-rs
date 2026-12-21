@@ -389,3 +389,76 @@ pub(crate) fn walk(e: &IdedExpr, f: &mut dyn FnMut(&IdedExpr)) {
         _ => {}
     }
 }
+
+/// A copy of `e` with every identifier `name` replaced by `replacement`, and
+/// every node of the copy given a fresh id from `next_id`, so that marks on
+/// one copy do not apply to another. Comprehensions are copied unchanged
+/// (their own variables may shadow `name`); callers refuse them first.
+pub(crate) fn substitute_ident(
+    e: &IdedExpr,
+    name: &str,
+    replacement: &IdedExpr,
+    next_id: &mut u64,
+) -> IdedExpr {
+    fn fresh(next_id: &mut u64) -> u64 {
+        *next_id += 1;
+        *next_id
+    }
+    fn renumber(e: &IdedExpr, next_id: &mut u64) -> IdedExpr {
+        substitute(e, None, next_id)
+    }
+    fn substitute(e: &IdedExpr, sub: Option<(&str, &IdedExpr)>, next_id: &mut u64) -> IdedExpr {
+        use cel::common::ast::{CallExpr, EntryExpr, IdedEntryExpr, ListExpr, MapExpr, SelectExpr};
+        let expr = match &e.expr {
+            Expr::Ident(n) => match sub {
+                Some((name, replacement)) if n == name => return renumber(replacement, next_id),
+                _ => e.expr.clone(),
+            },
+            Expr::Call(c) => Expr::Call(CallExpr {
+                func_name: c.func_name.clone(),
+                target: c
+                    .target
+                    .as_ref()
+                    .map(|t| Box::new(substitute(t, sub, next_id))),
+                args: c.args.iter().map(|a| substitute(a, sub, next_id)).collect(),
+            }),
+            Expr::Select(s) => Expr::Select(SelectExpr {
+                operand: Box::new(substitute(&s.operand, sub, next_id)),
+                field: s.field.clone(),
+                test: s.test,
+            }),
+            Expr::List(l) => Expr::List(ListExpr {
+                elements: l
+                    .elements
+                    .iter()
+                    .map(|x| substitute(x, sub, next_id))
+                    .collect(),
+                optional_indices: l.optional_indices.clone(),
+            }),
+            Expr::Map(m) => Expr::Map(MapExpr {
+                entries: m
+                    .entries
+                    .iter()
+                    .map(|entry| IdedEntryExpr {
+                        id: fresh(next_id),
+                        expr: match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                let mut me = me.clone();
+                                me.key = substitute(&me.key, sub, next_id);
+                                me.value = substitute(&me.value, sub, next_id);
+                                EntryExpr::MapEntry(me)
+                            }
+                            other => other.clone(),
+                        },
+                    })
+                    .collect(),
+            }),
+            other => other.clone(),
+        };
+        IdedExpr {
+            id: fresh(next_id),
+            expr,
+        }
+    }
+    substitute(e, Some((name, replacement)), next_id)
+}

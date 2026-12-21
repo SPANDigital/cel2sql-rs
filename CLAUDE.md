@@ -27,7 +27,8 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs`.
 - `src/dialect/mod.rs` — the `SqlDialect` trait; default methods mirror
   Python's `dialect/_base.py` hooks. One module per dialect
-  (`postgres.rs` so far).
+  (`postgres.rs`, `mysql.rs`, `sqlite.rs`, `duckdb.rs`, `bigquery.rs`,
+  `spark.rs`, `opensearch.rs`).
 - `src/util.rs` — identifier validation, double formatting, durations,
   RE2 conversion.
 - `conformance/` — pinned copy of the suite (`VERSION`) plus this repo's

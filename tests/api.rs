@@ -187,8 +187,62 @@ fn odd_input_fails_cleanly_or_converts() {
         "x ? y : z",
         "1.0 / 0.0 == x",
         "x.filter(y, y > 1).map(z, z + 1).exists(w, w == 2)",
+        "!(x in [1, 2]) && !(a || !b)",
+        "!(t.doc.a in [])",
+        r#"!x.exists(e, e == "a") || !t.doc.l.exists(e, e.k > 1)"#,
+        r#"[1, 2].exists(e, e == x && [3].exists(f, f == e))"#,
+        r#"!(name.startsWith(p) && name.matches(q))"#,
+        "!(x == null) ? !y : !(z < 1)",
     ] {
-        let _ = convert(cel, &options);
-        let _ = convert_parameterized(cel, &options);
+        for &dialect in Dialect::ALL {
+            let options = options.clone().dialect(dialect);
+            let _ = convert(cel, &options);
+            let _ = convert_parameterized(cel, &options);
+        }
     }
+}
+
+#[test]
+fn every_dialect_has_a_suite_name() {
+    let names: Vec<&str> = Dialect::ALL.iter().map(|d| d.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "postgresql",
+            "mysql",
+            "sqlite",
+            "duckdb",
+            "bigquery",
+            "spark",
+            "opensearch"
+        ]
+    );
+    for &dialect in Dialect::ALL {
+        assert_eq!(Dialect::from_name(dialect.name()), Some(dialect));
+    }
+}
+
+#[test]
+fn opensearch_pushes_not_down() {
+    let options = Options::new().dialect(Dialect::OpenSearch);
+    assert_eq!(
+        convert(r#"!(age < 18 || name == "x")"#, &options).unwrap(),
+        "age >= 18 AND NOT name = 'x'"
+    );
+    assert_eq!(
+        convert("!(age in [1, 2])", &options).unwrap(),
+        "NOT age = 1 AND NOT age = 2"
+    );
+    assert_eq!(
+        convert(r#"tags.exists(t, t == "a")"#, &options).unwrap(),
+        "tags = 'a'"
+    );
+    assert_eq!(
+        convert("[1, 2].exists(v, age == v)", &options).unwrap(),
+        "(age = 1 OR age = 2)"
+    );
+    assert!(matches!(
+        convert("!(age in [])", &options),
+        Ok(s) if s == "1 = 1"
+    ));
 }

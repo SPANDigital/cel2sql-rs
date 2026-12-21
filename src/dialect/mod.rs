@@ -14,6 +14,7 @@
 pub(crate) mod bigquery;
 pub(crate) mod duckdb;
 pub(crate) mod mysql;
+pub(crate) mod opensearch;
 pub(crate) mod postgres;
 pub(crate) mod spark;
 pub(crate) mod sqlite;
@@ -43,7 +44,6 @@ fn unsupported(what: &str, dialect: &dyn SqlDialect) -> Error {
     ))
 }
 
-#[allow(dead_code)] // Hooks other dialects override; PostgreSQL uses the defaults.
 pub(crate) trait SqlDialect: Sync {
     /// The dialect's name, for messages.
     fn display_name(&self) -> &'static str;
@@ -57,6 +57,11 @@ pub(crate) trait SqlDialect: Sync {
         c.w("'");
         c.w(&value.replace('\'', "''"));
         c.w("'");
+    }
+
+    /// Fails where an inline binary literal cannot be written.
+    fn check_bytes_literal(&self) -> R {
+        Ok(())
     }
 
     /// A binary literal, typed by its context (the other operand of a
@@ -689,6 +694,7 @@ pub(crate) trait SqlDialect: Sync {
 
     // --- Validation ---
 
+    #[allow(dead_code)] // Part of the dialect description; not read by the converter.
     fn max_identifier_length(&self) -> usize;
 
     /// Validates a field name (a JSON key or a nested field).
@@ -703,8 +709,10 @@ pub(crate) trait SqlDialect: Sync {
 
     // --- Capabilities ---
 
+    #[allow(dead_code)] // Part of the dialect description; not read by the converter.
     fn supports_native_arrays(&self) -> bool;
 
+    #[allow(dead_code)] // Part of the dialect description; not read by the converter.
     fn supports_jsonb(&self) -> bool;
 
     /// `self` as a trait object, for the default methods' messages.
