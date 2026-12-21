@@ -10,6 +10,9 @@ keywords = ["cel", "sql", "query", "filter", "postgresql"]
 categories = ["database", "parser-implementations"]
 readme = "README.md"
 
+[workspace]
+members = ["rows"]
+
 [features]
 default = ["opensearch-mapping"]
 ## Schemas from OpenSearch index mappings (`cel2sql::opensearch_mapping`).

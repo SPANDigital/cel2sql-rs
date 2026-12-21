@@ -70,13 +70,21 @@ const KNOWN_KINDS: &[&str] = &[
     "limit-exceeded",
 ];
 
+/// `conformance/` of this repository: next to the manifest of the package
+/// being tested, or of its parent (the rows checks are the `rows/` package).
 pub fn suite_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance")
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .ancestors()
+        .take(2)
+        .map(|d| d.join("conformance"))
+        .find(|d| d.join("VERSION").is_file())
+        .unwrap_or_else(|| manifest.join("conformance"))
 }
 
-/// What a rows runner checks; the text runner only reads whether it applies.
+/// What a rows check asserts: the ids the generated SQL selects from the
+/// dataset's fixtures. The text runner only reads whether it applies.
 #[derive(Debug)]
-#[allow(dead_code)]
 pub struct Rows {
     pub dataset: String,
     pub ids: BTreeSet<i64>,
@@ -435,6 +443,18 @@ pub struct UnitResult {
     pub failures: Vec<String>,
     /// SPEC.md asserts rows for this unit (run by the rows runner).
     pub rows_applies: bool,
+    /// Rows checks executed with the inline SQL.
+    pub rows_inline: usize,
+    /// Rows checks executed with the parameterized SQL and its values.
+    pub rows_params: usize,
+}
+
+/// One database session with the suite's fixtures loaded, as the rows
+/// runner opens it (`rows/`).
+pub trait Engine {
+    /// Runs `query`, with `params` bound to its placeholders when given,
+    /// and returns the ids of the rows it selects.
+    fn query_ids(&mut self, query: &str, params: Option<&[Value]>) -> Result<Vec<i64>, String>;
 }
 
 pub fn skip_reason(suite: &Suite, case: &Case, dialect: &str) -> String {
@@ -470,7 +490,19 @@ fn one_line(s: &str) -> String {
 }
 
 /// Runs every text check SPEC.md defines for one case on one dialect.
+#[allow(dead_code)]
 pub fn run_unit(suite: &Suite, case: &Case, dialect: &str) -> UnitResult {
+    run_unit_on(suite, case, dialect, None)
+}
+
+/// Runs every check SPEC.md defines for one case on one dialect: text,
+/// parameters and errors, and, given an engine, rows.
+pub fn run_unit_on(
+    suite: &Suite,
+    case: &Case,
+    dialect: &str,
+    engine: Option<&mut dyn Engine>,
+) -> UnitResult {
     let mut unit = UnitResult {
         skip: skip_reason(suite, case, dialect),
         ..UnitResult::default()
@@ -500,16 +532,22 @@ pub fn run_unit(suite: &Suite, case: &Case, dialect: &str) -> UnitResult {
         check_error(&mut unit, case, &options);
         return unit;
     }
+    let mut got_sql = None;
+    let mut got_params = None;
     if let Some(want) = want_sql {
         match cel2sql::convert(&case.cel, &options) {
             Err(e) => unit.failures.push(format!(
                 "sql: conversion failed: {}",
                 one_line(&e.to_string())
             )),
-            Ok(got) if &got != want => unit.failures.push(format!(
-                "sql: text differs\n    want: {want}\n    got:  {got}"
-            )),
-            Ok(_) => {}
+            Ok(got) => {
+                if &got != want {
+                    unit.failures.push(format!(
+                        "sql: text differs\n    want: {want}\n    got:  {got}"
+                    ));
+                }
+                got_sql = Some(got);
+            }
         }
     }
     if let Some(want) = want_params_sql {
@@ -536,11 +574,83 @@ pub fn run_unit(suite: &Suite, case: &Case, dialect: &str) -> UnitResult {
                         "params: values differ\n    want: {want_values:?}\n    got:  {got_values:?}"
                     ));
                 }
+                got_params = Some(got);
             }
         }
     }
+    // rows: asserted on each engine listed under sql and not under
+    // rows.except, with the SQL this library generated, and again with the
+    // parameterized SQL and its values when the case has params there.
     unit.rows_applies = rows_apply(suite, case, dialect);
+    let (Some(engine), Some(rows)) = (engine, case.rows.as_ref()) else {
+        return unit;
+    };
+    if !unit.rows_applies {
+        return unit;
+    }
+    if !suite.datasets.contains_key(&rows.dataset) {
+        unit.failures.push(format!(
+            "rows: dataset {:?} is not in fixtures/datasets.yaml",
+            rows.dataset
+        ));
+        return unit;
+    }
+    if let Some(sql) = &got_sql {
+        unit.rows_inline += 1;
+        check_rows(&mut unit, engine, dialect, "rows", rows, sql, None);
+    }
+    if let Some(got) = &got_params {
+        unit.rows_params += 1;
+        check_rows(
+            &mut unit,
+            engine,
+            dialect,
+            "rows (parameterized)",
+            rows,
+            &got.sql,
+            Some(&got.params),
+        );
+    }
     unit
+}
+
+/// The query a rows check runs: the generated condition, exactly as
+/// generated, under `SELECT id FROM <dataset>`. On OpenSearch the index is
+/// aliased to its own name, as the suite's own runner does, so that
+/// `product.metadata.brand` reads field `metadata.brand`.
+pub fn rows_query(dialect: &str, dataset: &str, condition: &str) -> String {
+    if dialect == "opensearch" {
+        format!("SELECT id FROM {dataset} AS {dataset} WHERE {condition}")
+    } else {
+        format!("SELECT id FROM {dataset} WHERE {condition}")
+    }
+}
+
+fn check_rows(
+    unit: &mut UnitResult,
+    engine: &mut dyn Engine,
+    dialect: &str,
+    label: &str,
+    rows: &Rows,
+    condition: &str,
+    params: Option<&[Value]>,
+) {
+    let query = rows_query(dialect, &rows.dataset, condition);
+    match engine.query_ids(&query, params) {
+        Err(e) => unit.failures.push(format!(
+            "{label}: query failed: {}\n    query: {query}",
+            one_line(&e)
+        )),
+        Ok(ids) => {
+            let got: BTreeSet<i64> = ids.into_iter().collect();
+            if got != rows.ids {
+                unit.failures.push(format!(
+                    "{label}: selected ids {got:?}, want {:?}\n    query: {query}",
+                    rows.ids
+                ));
+            }
+        }
+    }
 }
 
 /// Conversion must fail, in both APIs, with the kind the case names. A parse
@@ -625,8 +735,8 @@ pub enum Outcome {
 /// Applies the gaps rule to one unit: a failure that is not listed fails; a
 /// listed gap that passes fails ("stale gap"); a listed gap that fails is an
 /// expected failure. A listed gap whose text passes and whose rows check
-/// applies is neither confirmed nor stale without the rows runner, and is
-/// skipped. Returns the outcome and, for a skip or failure, why.
+/// applies, but did not run, is neither confirmed nor stale, and is skipped.
+/// Returns the outcome and, for a skip or failure, why.
 pub fn finish(suite: &Suite, case: &Case, dialect: &str, unit: &UnitResult) -> (Outcome, String) {
     if !unit.skip.is_empty() {
         return (Outcome::Skipped, unit.skip.clone());
@@ -642,7 +752,7 @@ pub fn finish(suite: &Suite, case: &Case, dialect: &str, unit: &UnitResult) -> (
                 unit.failures.join("\n  ")
             ),
         ),
-        (true, Some(_)) if unit.rows_applies => (
+        (true, Some(_)) if unit.rows_applies && unit.rows_inline + unit.rows_params == 0 => (
             Outcome::Skipped,
             "listed in gaps.yaml; not verifiable without the rows check".into(),
         ),
