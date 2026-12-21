@@ -1,0 +1,1103 @@
+//! The converter: a walk over the parsed CEL expression that writes SQL.
+//!
+//! The structure follows the Go library (`cel2sql.go`): one visit method per
+//! kind of expression, operators dispatched by name, comprehensions
+//! recognised by the shape the macros expand to, and parentheses written
+//! where operator precedence needs them. Without a type checker, what a
+//! column is (JSON, a list, a boolean) is decided from the schemas and JSON
+//! variables of [`Options`], as the Python library decides it.
+//!
+//! Three properties of the place an expression is written decide its form
+//! (conformance SPEC.md):
+//!
+//! - **top**: nothing but `AND` and `OR` stands between a condition and the
+//!   top of the `WHERE` clause, or of a comprehension subquery's `WHERE`.
+//!   There FALSE and NULL select the same rows, and a condition keeps its
+//!   plain form; elsewhere it must be NULL exactly where CEL fails ("Missing
+//!   keys and JSON null", "NULL columns").
+//! - **whole**: nothing in the same SQL expression precedes it: the whole
+//!   condition, or the whole of a parenthesized group (DuckDB's JSON access).
+//! - **value**: it is a value rather than a condition: a conditional, or an
+//!   operand of a comparison.
+
+mod comprehensions;
+mod json;
+mod strings;
+mod timestamps;
+mod types;
+
+use std::collections::{HashMap, HashSet};
+
+use cel::IdedExpr;
+use cel::common::ast::{EntryExpr, Expr, LiteralValue};
+
+use crate::ast::{self, op};
+use crate::dialect::{F, R, SqlDialect};
+use crate::error::Error;
+use crate::schema::FieldSchema;
+use crate::util;
+use crate::{Options, Value};
+
+/// The deepest comprehensions may nest.
+const MAX_COMPREHENSION_DEPTH: usize = 3;
+/// The longest byte literal written inline.
+const MAX_BYTE_ARRAY_LENGTH: usize = 10_000;
+
+/// The operator of the negation of a comparison.
+fn inverse_relation(op: &str) -> Option<&'static str> {
+    Some(match op {
+        op::EQUALS => op::NOT_EQUALS,
+        op::NOT_EQUALS => op::EQUALS,
+        op::LESS => op::GREATER_EQUALS,
+        op::GREATER_EQUALS => op::LESS,
+        op::GREATER => op::LESS_EQUALS,
+        op::LESS_EQUALS => op::GREATER,
+        _ => return None,
+    })
+}
+
+/// The SQL of a comparison operator.
+fn sql_comparison(op: &str) -> Option<&'static str> {
+    Some(match op {
+        op::EQUALS => "=",
+        op::NOT_EQUALS => "!=",
+        op::LESS => "<",
+        op::LESS_EQUALS => "<=",
+        op::GREATER => ">",
+        op::GREATER_EQUALS => ">=",
+        _ => return None,
+    })
+}
+
+fn is_comparison(f: &str) -> bool {
+    sql_comparison(f).is_some()
+}
+
+pub(crate) struct Converter {
+    out: String,
+    d: &'static dyn SqlDialect,
+    opts: Options,
+    parameterize: bool,
+    params: Vec<Value>,
+    param_count: usize,
+    depth: usize,
+    comprehension_depth: usize,
+    /// Iteration variables in scope, with how many comprehensions bind each.
+    comprehension_vars: HashMap<String, usize>,
+    /// Iteration variables bound to the elements of a JSON array of objects,
+    /// each a JSON value, and whether the array is jsonb.
+    json_element_vars: HashMap<String, bool>,
+    /// Iteration variables over a repeated field whose schema describes one
+    /// element, and those fields.
+    iter_var_fields: HashMap<String, Vec<FieldSchema>>,
+    /// Nodes (by id) that nothing precedes in the SQL.
+    whole: HashSet<u64>,
+    /// Nodes (by id) that are an operand of AND.
+    and_operands: HashSet<u64>,
+    /// Conditions (by id) at the top.
+    top: HashSet<u64>,
+    /// Nodes (by id) that are the operand of NOT.
+    not_operands: HashSet<u64>,
+    /// Nodes (by id) that are the operand of a NOT that is at the top.
+    top_not_operands: HashSet<u64>,
+    /// Conditions (by id) of a conditional's CASE.
+    case_conditions: HashSet<u64>,
+    /// Above zero while writing a value rather than a condition.
+    value_depth: usize,
+}
+
+impl Converter {
+    pub(crate) fn new(opts: &Options, parameterize: bool) -> Result<Self, Error> {
+        if opts.validate_schema && opts.schemas.is_empty() {
+            return Err(Error::InvalidSchema(
+                "schema validation requires at least one schema".into(),
+            ));
+        }
+        Ok(Self {
+            out: String::new(),
+            d: opts.dialect.sql(),
+            opts: opts.clone(),
+            parameterize,
+            params: Vec::new(),
+            param_count: opts.param_start_index.max(1) - 1,
+            depth: 0,
+            comprehension_depth: 0,
+            comprehension_vars: HashMap::new(),
+            json_element_vars: HashMap::new(),
+            iter_var_fields: HashMap::new(),
+            whole: HashSet::new(),
+            and_operands: HashSet::new(),
+            top: HashSet::new(),
+            not_operands: HashSet::new(),
+            top_not_operands: HashSet::new(),
+            case_conditions: HashSet::new(),
+            value_depth: 0,
+        })
+    }
+
+    /// Converts `root`, the whole condition.
+    pub(crate) fn run(&mut self, root: &IdedExpr) -> Result<String, Error> {
+        self.mark_whole(root);
+        self.mark_top(root);
+        self.visit_predicate(root)?;
+        self.check_limits()?;
+        Ok(std::mem::take(&mut self.out))
+    }
+
+    pub(crate) fn into_params(self) -> Vec<Value> {
+        self.params
+    }
+
+    // ---- Output ----
+
+    /// Writes `s`.
+    pub(crate) fn w(&mut self, s: &str) {
+        self.out.push_str(s);
+    }
+
+    /// The length of the SQL written so far.
+    pub(crate) fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    /// Removes and returns what was written from `start` on.
+    pub(crate) fn take_from(&mut self, start: usize) -> String {
+        self.out.split_off(start)
+    }
+
+    fn check_limits(&self) -> R {
+        if self.depth > self.opts.max_depth {
+            return Err(Error::LimitExceeded(format!(
+                "depth {} exceeds limit {}",
+                self.depth, self.opts.max_depth
+            )));
+        }
+        if self.out.len() > self.opts.max_output_length {
+            return Err(Error::LimitExceeded(format!(
+                "output length exceeds limit {}",
+                self.opts.max_output_length
+            )));
+        }
+        Ok(())
+    }
+
+    fn add_param(&mut self, value: Value) -> usize {
+        self.param_count += 1;
+        self.params.push(value);
+        self.param_count
+    }
+
+    fn write_param(&mut self, value: Value) {
+        let index = self.add_param(value);
+        let d = self.d;
+        d.write_param_placeholder(self, index);
+    }
+
+    // ---- Position marks ----
+
+    fn mark_top(&mut self, e: &IdedExpr) {
+        self.top.insert(e.id);
+    }
+
+    fn is_top(&self, e: &IdedExpr) -> bool {
+        self.top.contains(&e.id)
+    }
+
+    fn mark_whole(&mut self, e: &IdedExpr) {
+        self.whole.insert(e.id);
+    }
+
+    // ---- Dispatch ----
+
+    /// Writes the expression `e`, one level deeper.
+    pub(crate) fn visit(&mut self, e: &IdedExpr) -> R {
+        self.depth += 1;
+        self.check_limits()?;
+        let result = self.visit_inner(e);
+        self.depth -= 1;
+        result
+    }
+
+    /// Runs `f` one level deeper, as [`Converter::visit`] does.
+    fn deeper(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.depth += 1;
+        self.check_limits()?;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn visit_inner(&mut self, e: &IdedExpr) -> R {
+        match &e.expr {
+            Expr::Literal(l) => self.literal(l, true),
+            Expr::Ident(name) => self.ident(name),
+            Expr::Select(s) if s.test => self.visit_has(e, &s.operand, &s.field),
+            Expr::Select(s) => self.member_dot(e, &s.operand, &s.field),
+            Expr::List(l) => {
+                let d = self.d;
+                d.write_array_literal_open(self);
+                for (i, x) in l.elements.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    self.visit(x)?;
+                }
+                d.write_array_literal_close(self);
+                Ok(())
+            }
+            Expr::Map(m) => {
+                let d = self.d;
+                d.write_struct_open(self);
+                for (i, entry) in m.entries.iter().enumerate() {
+                    if i > 0 {
+                        self.w(", ");
+                    }
+                    if let EntryExpr::MapEntry(me) = &entry.expr {
+                        self.visit(&me.value)?;
+                    }
+                }
+                d.write_struct_close(self);
+                Ok(())
+            }
+            Expr::Struct(_) => Err(Error::UnsupportedExpression(
+                "object construction is not supported".into(),
+            )),
+            Expr::Comprehension(_) => self.visit_comprehension(e),
+            Expr::Call(c) => {
+                let args = c.args.as_slice();
+                match (c.func_name.as_str(), c.target.as_deref(), args) {
+                    (op::CONDITIONAL, None, [cond, a, b]) => self.conditional(cond, a, b),
+                    (f @ (op::LOGICAL_AND | op::LOGICAL_OR), None, [l, r]) => {
+                        self.logical(e, f, l, r)
+                    }
+                    (op::LOGICAL_NOT, None, [x]) => self.not(e, x),
+                    (op::NEGATE, None, [x]) => self.unary_minus(x),
+                    (f, None, [_, _]) if is_comparison(f) || f == op::IN => self.relation(e, false),
+                    (f @ (op::ADD | op::SUBTRACT), None, [l, r]) => self.addition(f, l, r),
+                    (f @ (op::MULTIPLY | op::DIVIDE | op::MODULO), None, [l, r]) => {
+                        self.multiplication(f, l, r)
+                    }
+                    (op::INDEX, None, [obj, index]) => self.member_index(e, obj, index),
+                    (name, Some(target), args) => self.method_call(e, name, target, args),
+                    (name, None, args) if ast::precedence(name) == 0 => {
+                        self.function_call(name, args)
+                    }
+                    (name, _, _) => Err(Error::UnsupportedExpression(format!(
+                        "unsupported operator {name}"
+                    ))),
+                }
+            }
+            Expr::Unspecified => Err(Error::UnsupportedExpression(
+                "unspecified expression".into(),
+            )),
+        }
+    }
+
+    // ---- Conditions ----
+
+    /// Writes `e` used as a condition: an operand of `AND`/`OR`/`NOT`, a
+    /// `CASE WHEN` condition, a comprehension's condition or the whole
+    /// condition. A constant goes through the dialect's constant condition,
+    /// a boolean column through its boolean field predicate.
+    fn visit_predicate(&mut self, e: &IdedExpr) -> R {
+        if let Some(value) = self.constant_condition(e) {
+            if !(self.is_json_value_in_empty_list(e) && !self.is_top(e)) {
+                let d = self.d;
+                d.write_constant_condition(self, value);
+                return Ok(());
+            }
+        }
+        if !self.is_boolean_field(e) {
+            return self.visit(e);
+        }
+        let d = self.d;
+        d.write_boolean_field_predicate(self, &mut |c: &mut Converter| c.visit(e))
+    }
+
+    /// Writes the condition of a comprehension subquery, after `WHERE`
+    /// (`top`) or inside `NOT (...)`: a whole condition.
+    fn visit_condition(&mut self, pred: &IdedExpr, top: bool) -> R {
+        self.mark_whole(pred);
+        if top {
+            self.mark_top(pred);
+        }
+        self.visit_predicate(pred)
+    }
+
+    /// `c ? a : b` is `CASE c WHEN TRUE THEN a WHEN FALSE THEN b END`: NULL
+    /// where `c` is, as CEL fails there (SPEC.md, "Conditionals").
+    fn conditional(&mut self, cond: &IdedExpr, a: &IdedExpr, b: &IdedExpr) -> R {
+        self.value_depth += 1;
+        self.case_conditions.insert(cond.id);
+        self.w("CASE ");
+        self.visit_predicate(cond)?;
+        self.w(" WHEN TRUE THEN ");
+        self.conditional_branch(a, b)?;
+        self.w(" WHEN FALSE THEN ");
+        self.conditional_branch(b, a)?;
+        self.w(" END");
+        self.value_depth -= 1;
+        Ok(())
+    }
+
+    fn conditional_branch(&mut self, branch: &IdedExpr, other: &IdedExpr) -> R {
+        if ast::int_literal(branch).is_some() && ast::int_literal(other).is_none() {
+            let d = self.d;
+            return d.write_conditional_int_literal(self, &mut |c: &mut Converter| c.visit(branch));
+        }
+        self.visit(branch)
+    }
+
+    fn logical(&mut self, e: &IdedExpr, f: &str, l: &IdedExpr, r: &IdedExpr) -> R {
+        if f == op::LOGICAL_AND {
+            self.and_operands.insert(l.id);
+            self.and_operands.insert(r.id);
+        }
+        let top = self.is_top(e);
+        for (i, x) in [l, r].into_iter().enumerate() {
+            if i == 1 {
+                self.w(if f == op::LOGICAL_AND {
+                    " AND "
+                } else {
+                    " OR "
+                });
+            }
+            if top {
+                self.mark_top(x);
+            }
+            if ast::operand_needs_parens(f, x, i == 1) {
+                self.w("(");
+                self.mark_whole(x);
+                self.visit_predicate(x)?;
+                self.w(")");
+            } else {
+                self.visit_predicate(x)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn not(&mut self, e: &IdedExpr, x: &IdedExpr) -> R {
+        if self.d.pushes_negation_down() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "negation pushed down to its leaves is not implemented for {}",
+                self.d.display_name()
+            )));
+        }
+        self.not_operands.insert(x.id);
+        if self.is_top(e) {
+            self.top_not_operands.insert(x.id);
+        }
+        self.w("NOT ");
+        let constant = self.constant_condition(x).is_some() && !self.is_json_value_in_empty_list(x);
+        if ast::is_complex_operator(x) && !constant {
+            self.w("(");
+            self.mark_whole(x);
+            self.visit_predicate(x)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.visit_predicate(x)
+    }
+
+    // ---- Comparisons ----
+
+    /// A comparison or `in`; with `negated`, its negation written with the
+    /// inverse operator.
+    fn relation(&mut self, e: &IdedExpr, negated: bool) -> R {
+        self.value_depth += 1;
+        let result = self.relation_operands(e, negated);
+        self.value_depth -= 1;
+        result
+    }
+
+    fn relation_operands(&mut self, e: &IdedExpr, negated: bool) -> R {
+        let Some((f, None, [lhs, rhs])) = ast::call(e) else {
+            return Err(Error::UnsupportedExpression("malformed comparison".into()));
+        };
+        let whole = self.whole.contains(&e.id);
+        let top = !negated && self.is_top(e);
+
+        if f == op::IN {
+            if self.is_json_text_access(lhs) && !top {
+                // x in list is false for a JSON null x.
+                return self.write_json_null_guarded(lhs, false, &mut |c: &mut Converter| {
+                    c.relation_in(lhs, rhs, negated, whole, top)
+                });
+            }
+            return self.relation_in(lhs, rhs, negated, whole, top);
+        }
+        let mut f = f;
+        if negated {
+            f = inverse_relation(f).ok_or_else(|| {
+                Error::UnsupportedExpression(format!("unsupported comparison operator {f}"))
+            })?;
+        }
+
+        if f == op::EQUALS || f == op::NOT_EQUALS {
+            let is_not = f == op::NOT_EQUALS;
+            // NULL comparisons.
+            for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+                if ast::is_null_literal(other) {
+                    self.write_comparison_operand(operand, other, whole, Some(f), false)?;
+                    self.w(if is_not { " IS NOT NULL" } else { " IS NULL" });
+                    return Ok(());
+                }
+            }
+            // Boolean comparisons.
+            for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
+                let Some(value) = ast::bool_literal(other) else {
+                    continue;
+                };
+                let d = self.d;
+                if self.is_condition_expression(operand) && (is_not || !top) {
+                    // A condition that is not a column is NULL only where CEL
+                    // fails, and so must the comparison be (SPEC.md,
+                    // "Comparisons with true and false").
+                    self.mark_whole(operand);
+                    return d.write_condition_bool_comparison(
+                        self,
+                        &mut |c: &mut Converter| {
+                            c.write_comparison_operand(operand, other, true, None, false)
+                        },
+                        value,
+                        is_not,
+                    );
+                }
+                return d.write_bool_comparison(
+                    self,
+                    &mut |c: &mut Converter| {
+                        c.write_comparison_operand(operand, other, whole, Some(f), false)
+                    },
+                    value,
+                    is_not,
+                );
+            }
+            // A column whose NULL is CEL's null compared with a literal or
+            // another column: != everywhere, == below the top, null-safe
+            // (SPEC.md, "NULL columns").
+            if self.null_safe_operands(lhs, rhs) {
+                let d = self.d;
+                let mut write_lhs =
+                    |c: &mut Converter| c.write_comparison_operand(lhs, rhs, whole, Some(f), false);
+                let mut write_rhs =
+                    |c: &mut Converter| c.write_comparison_operand(rhs, lhs, false, Some(f), true);
+                if is_not {
+                    return d.write_null_safe_ne(self, &mut write_lhs, &mut write_rhs);
+                }
+                let below = if d.null_safe_eq_in_case_condition_only() {
+                    self.case_conditions.contains(&e.id)
+                } else {
+                    !top
+                };
+                if below {
+                    return d.write_null_safe_eq(self, &mut write_lhs, &mut write_rhs);
+                }
+            }
+        }
+
+        let sql_op = sql_comparison(f)
+            .ok_or_else(|| Error::UnsupportedExpression(format!("unsupported operator {f}")))?;
+        // == of a dyn JSON value below the top, and its != everywhere, test
+        // for JSON null first (SPEC.md, "Missing keys and JSON null").
+        if let Some(dyn_value) = self.json_null_operand(lhs, rhs) {
+            if f == op::EQUALS || f == op::NOT_EQUALS {
+                let is_ne = f == op::NOT_EQUALS;
+                if is_ne || !top {
+                    return self.write_json_null_guarded(
+                        dyn_value,
+                        is_ne,
+                        &mut |c: &mut Converter| c.write_comparison(f, lhs, rhs, sql_op, false),
+                    );
+                }
+            }
+        }
+        self.write_comparison(f, lhs, rhs, sql_op, whole)
+    }
+
+    fn relation_in(
+        &mut self,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+        negated: bool,
+        whole: bool,
+        top: bool,
+    ) -> R {
+        if negated {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "a negated membership test pushed down is not implemented for {}",
+                self.d.display_name()
+            )));
+        }
+        self.visit_in(lhs, rhs, whole, top)
+    }
+
+    /// `CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison> END`.
+    fn write_json_null_guarded(&mut self, value: &IdedExpr, if_null: bool, comparison: F) -> R {
+        let (base, keys, is_jsonb) = self.json_value_path(value);
+        self.w("CASE WHEN ");
+        let d = self.d;
+        d.write_json_null_test(
+            self,
+            &mut |c: &mut Converter| c.write_json_base(&base),
+            &keys,
+            is_jsonb,
+        )?;
+        self.w(if if_null {
+            " THEN TRUE ELSE "
+        } else {
+            " THEN FALSE ELSE "
+        });
+        comparison(self)?;
+        self.w(" END");
+        Ok(())
+    }
+
+    /// `lhs <sql_op> rhs`. A JSON value read as text compared with a number
+    /// is a JSON number (SPEC.md, "JSON numbers").
+    fn write_comparison(
+        &mut self,
+        f: &str,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+        sql_op: &str,
+        whole: bool,
+    ) -> R {
+        let lhs_number = self.is_json_text_access(lhs) && self.says_number(rhs);
+        let rhs_number = self.is_json_text_access(rhs) && self.says_number(lhs);
+        if lhs_number {
+            self.write_as_json_number(lhs)?;
+        } else {
+            self.write_comparison_operand(lhs, rhs, whole, Some(f), false)?;
+        }
+        self.w(" ");
+        self.w(sql_op);
+        self.w(" ");
+        if rhs_number {
+            self.write_as_json_number(rhs)
+        } else {
+            self.write_comparison_operand(rhs, lhs, false, Some(f), true)
+        }
+    }
+
+    /// One operand of a comparison whose other operand is `other`; in
+    /// parentheses where it binds more loosely than `op`. A one-step JSON
+    /// access is parenthesized where the dialect needs it unless `bare_json`.
+    fn write_comparison_operand(
+        &mut self,
+        e: &IdedExpr,
+        other: &IdedExpr,
+        bare_json: bool,
+        op: Option<&str>,
+        right: bool,
+    ) -> R {
+        if let Some(op) = op {
+            if ast::operand_needs_parens(op, e, right) {
+                self.w("(");
+                self.mark_whole(e);
+                self.visit_comparison_operand(e, other)?;
+                self.w(")");
+                return Ok(());
+            }
+        }
+        self.write_json_safe_operand(
+            e,
+            &mut |c: &mut Converter| c.visit_comparison_operand(e, other),
+            bare_json,
+        )
+    }
+
+    /// Writes the operand `e` with `write`, in parentheses where the dialect
+    /// needs a one-step JSON access to be (DuckDB), unless `bare_json`.
+    fn write_json_safe_operand(&mut self, e: &IdedExpr, write: F, bare_json: bool) -> R {
+        if !bare_json
+            && self.d.json_comparison_operand_needs_parentheses()
+            && self.json_access_steps(e) == 1
+        {
+            self.w("(");
+            write(self)?;
+            self.w(")");
+            return Ok(());
+        }
+        write(self)
+    }
+
+    /// A bytes literal compared with anything but a bytes literal is written
+    /// untyped: the other operand types it.
+    fn visit_comparison_operand(&mut self, e: &IdedExpr, other: &IdedExpr) -> R {
+        if let Some(l @ LiteralValue::Bytes(_)) = ast::literal(e) {
+            if !ast::is_bytes_literal(other) {
+                return self.deeper(|c| c.literal(l, false));
+            }
+        }
+        self.visit(e)
+    }
+
+    // ---- Membership ----
+
+    /// `x in [1, 2]`, `x in list_column`, `x in t.json_array`.
+    fn visit_in(&mut self, lhs: &IdedExpr, rhs: &IdedExpr, _whole: bool, top: bool) -> R {
+        let d = self.d;
+        // x in [] is false whatever x is (SPEC.md, "Empty lists"); a JSON
+        // value that may be missing is not, below the top.
+        if ast::is_empty_list(rhs) {
+            if !top && self.is_json_value(lhs) {
+                self.w("CASE WHEN ");
+                self.write_comparison_operand(lhs, rhs, false, Some(op::IN), false)?;
+                self.w(" IS NOT NULL THEN FALSE END");
+                return Ok(());
+            }
+            self.w("FALSE");
+            return Ok(());
+        }
+        let is_list_literal = ast::list(rhs).is_some();
+        if !is_list_literal && self.visit_in_json_array(lhs, rhs, top)? {
+            return Ok(());
+        }
+        let mut write_elem =
+            |c: &mut Converter| c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false);
+        // A column in a literal list below the top: CEL's null in [...] is
+        // false (SPEC.md, "NULL columns").
+        if !top
+            && is_list_literal
+            && self.is_null_column(lhs)
+            && !d.literal_list_membership_is_null_safe()
+        {
+            self.w("CASE WHEN ");
+            self.write_comparison_operand(lhs, rhs, false, Some(op::IN), false)?;
+            self.w(" IS NULL THEN FALSE ELSE ");
+            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))?;
+            self.w(" END");
+            return Ok(());
+        }
+        // Membership in a native list column below the top, where the
+        // dialect's form is false for a NULL list (SPEC.md, "NULL list
+        // columns").
+        if !top && d.list_column_membership_needs_guard() && self.is_native_list_column(rhs) {
+            self.w("CASE WHEN ");
+            self.visit(rhs)?;
+            self.w(" IS NOT NULL THEN ");
+            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))?;
+            self.w(" END");
+            return Ok(());
+        }
+        if self.is_json_value(lhs) {
+            d.write_json_value_membership(self, &mut write_elem, &mut |c: &mut Converter| {
+                c.visit(rhs)
+            })
+        } else {
+            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))
+        }
+    }
+
+    // ---- Arithmetic ----
+
+    fn addition(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+        let d = self.d;
+        if f == op::ADD {
+            // Timestamps and durations first: a timestamp("...") holds a
+            // string literal.
+            if self.is_timestamp_or_duration_context(lhs, rhs) {
+                return if self.is_duration_expression(lhs) && !self.is_duration_expression(rhs) {
+                    self.write_temporal_arithmetic("+", rhs, lhs)
+                } else {
+                    self.write_temporal_arithmetic("+", lhs, rhs)
+                };
+            }
+            // Lists, before strings: a list literal may hold strings.
+            if self.is_array_expression(lhs) || self.is_array_expression(rhs) {
+                return d.write_list_concat(
+                    self,
+                    &mut |c: &mut Converter| c.visit_maybe_nested(f, lhs, false),
+                    &mut |c: &mut Converter| c.visit_maybe_nested(f, rhs, true),
+                );
+            }
+            if contains_string_literal(lhs) || contains_string_literal(rhs) {
+                return d.write_string_concat(
+                    self,
+                    &mut |c: &mut Converter| {
+                        if ast::operand_needs_parens(f, lhs, false) {
+                            return c.visit_maybe_nested(f, lhs, false);
+                        }
+                        c.write_json_safe_operand(lhs, &mut |c: &mut Converter| c.visit(lhs), false)
+                    },
+                    &mut |c: &mut Converter| c.write_concat_right_operand(f, rhs),
+                );
+            }
+            self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
+            self.w(" + ");
+            return self.visit_arith_operand(f, rhs, true, false, Some(lhs));
+        }
+        if self.is_timestamp_or_duration_context(lhs, rhs) {
+            return self.write_temporal_arithmetic("-", lhs, rhs);
+        }
+        self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
+        self.w(" - ");
+        self.visit_arith_operand(f, rhs, true, false, Some(lhs))
+    }
+
+    /// The right operand of string concatenation; a JSON access there is
+    /// parenthesized where the dialect reads `a || j->>'k'` as `(a || j)->>'k'`.
+    fn write_concat_right_operand(&mut self, f: &str, rhs: &IdedExpr) -> R {
+        if ast::operand_needs_parens(f, rhs, true) {
+            return self.visit_maybe_nested(f, rhs, true);
+        }
+        if self.d.json_concat_right_operand_needs_parentheses() && self.json_access_steps(rhs) > 0 {
+            self.w("(");
+            self.visit(rhs)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.write_json_safe_operand(rhs, &mut |c: &mut Converter| c.visit(rhs), false)
+    }
+
+    /// Writes the operand `e` of `f`, in parentheses where it binds more
+    /// loosely.
+    fn visit_maybe_nested(&mut self, f: &str, e: &IdedExpr, right: bool) -> R {
+        if ast::operand_needs_parens(f, e, right) {
+            self.w("(");
+            self.mark_whole(e);
+            self.visit(e)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.visit(e)
+    }
+
+    fn multiplication(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+        if f == op::MODULO {
+            self.w("MOD(");
+            self.visit(lhs)?;
+            self.w(", ");
+            self.visit(rhs)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.visit_arith_operand(f, lhs, false, true, None)?;
+        self.w(if f == op::MULTIPLY { " * " } else { " / " });
+        self.visit_arith_operand(f, rhs, true, true, None)
+    }
+
+    fn unary_minus(&mut self, x: &IdedExpr) -> R {
+        let d = self.d;
+        d.write_unary_minus(self, &mut |c: &mut Converter| {
+            c.visit_arith_operand(op::NEGATE, x, false, true, None)
+        })
+    }
+
+    /// An operand of `+ - * /` or unary minus (`f`). `tight` for `* /` and
+    /// unary minus; `other` is the other operand of `+ -`.
+    ///
+    /// A JSON value read as text is a JSON number as an operand of `* /` or
+    /// unary minus, and of `+ -` whose other operand says it is a number; it
+    /// is parenthesized as an operand of `* /` and unary minus (SPEC.md,
+    /// "JSON numbers"). A timestamp accessor of more than one term is
+    /// parenthesized ("Timestamp accessors").
+    fn visit_arith_operand(
+        &mut self,
+        f: &str,
+        e: &IdedExpr,
+        right: bool,
+        tight: bool,
+        other: Option<&IdedExpr>,
+    ) -> R {
+        let as_number =
+            self.is_json_text_access(e) && (tight || other.is_some_and(|o| self.says_number(o)));
+        if as_number || self.is_json_number_access(e) {
+            if tight {
+                self.w("(");
+            }
+            if as_number {
+                self.write_as_json_number(e)?;
+            } else {
+                self.visit(e)?;
+            }
+            if tight {
+                self.w(")");
+            }
+            return Ok(());
+        }
+        if ast::unary(e, op::NEGATE).is_some() && self.unary_minus_is_compound() {
+            self.w("(");
+            self.visit(e)?;
+            self.w(")");
+            return Ok(());
+        }
+        if let Some((method, obj, args)) = ast::method(e) {
+            if timestamps::accessor_part(method).is_some() {
+                return self.deeper(|c| c.visit_timestamp_extract(obj, method, args, true));
+            }
+        }
+        if ast::operand_needs_parens(f, e, right) {
+            return self.visit_maybe_nested(f, e, right);
+        }
+        self.write_json_safe_operand(e, &mut |c: &mut Converter| c.visit(e), false)
+    }
+
+    // ---- Fields, indexes, identifiers ----
+
+    fn member_dot(&mut self, e: &IdedExpr, obj: &IdedExpr, field: &str) -> R {
+        let table = self.root_ident(obj);
+        if self.is_json_variable_root(table) {
+            return self.build_json_path(e);
+        }
+        if let Some(table) = table {
+            if !self.is_comprehension_var(table) {
+                let first = first_field(obj, field);
+                self.validate_field_in_schema(table, first)?;
+                if self.is_field_json(table, first) {
+                    return self.build_json_path(e);
+                }
+            }
+        }
+        if ast::is_binary_or_ternary(obj) {
+            self.w("(");
+            self.visit(obj)?;
+            self.w(")");
+        } else {
+            self.visit(obj)?;
+        }
+        self.w(".");
+        self.d.validate_column_name(field)?;
+        self.w(field);
+        Ok(())
+    }
+
+    fn member_index(&mut self, e: &IdedExpr, obj: &IdedExpr, index: &IdedExpr) -> R {
+        let d = self.d;
+        if let Some(key) = ast::string_literal(index) {
+            util::validate_field_name(key)?;
+            if self.is_json_variable_root(self.root_ident(obj)) {
+                return self.build_json_path(e);
+            }
+            self.visit(obj)?;
+            self.w(".");
+            self.w(key);
+            return Ok(());
+        }
+        if let Some(i) = ast::int_literal(index) {
+            if i < 0 {
+                return Err(Error::InvalidArguments(format!(
+                    "negative list index {i} is not supported"
+                )));
+            }
+            if i > i64::from(i32::MAX) {
+                return Err(Error::InvalidArguments(format!(
+                    "list index {i} is too large"
+                )));
+            }
+            return d.write_list_index_const(
+                self,
+                &mut |c: &mut Converter| c.visit_subscript_operand(obj),
+                i,
+            );
+        }
+        d.write_list_index(
+            self,
+            &mut |c: &mut Converter| c.visit_subscript_operand(obj),
+            &mut |c: &mut Converter| c.visit(index),
+        )
+    }
+
+    /// The list being subscripted, parenthesized where the dialect subscripts
+    /// only a column without them, and where it is a `CASE` expression.
+    fn visit_subscript_operand(&mut self, obj: &IdedExpr) -> R {
+        if (self.d.subscript_needs_parentheses() && !self.is_column_reference(obj))
+            || ast::is_binary_or_ternary(obj)
+            || self.split_with_case_limit(obj)
+        {
+            self.w("(");
+            self.visit(obj)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.visit(obj)
+    }
+
+    /// A plain `name` or `table.field` (not JSON), or a subscript of one.
+    fn is_column_reference(&self, e: &IdedExpr) -> bool {
+        if ast::ident(e).is_some() {
+            return true;
+        }
+        if let Some((op::INDEX, None, [obj, _])) = ast::call(e) {
+            return self.is_column_reference(obj);
+        }
+        if let Some((obj, field)) = ast::select(e) {
+            let Some(root) = self.root_ident(obj) else {
+                return false;
+            };
+            if self.is_json_variable_root(Some(root)) {
+                return false;
+            }
+            if !self.is_comprehension_var(root) && self.is_field_json(root, first_field(obj, field))
+            {
+                return false;
+            }
+            return self.is_column_reference(obj);
+        }
+        false
+    }
+
+    fn ident(&mut self, name: &str) -> R {
+        if self.is_comprehension_var(name) {
+            let d = self.d;
+            d.write_comprehension_element(self, name);
+            return Ok(());
+        }
+        let resolved = self
+            .opts
+            .column_aliases
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(name, |(_, column)| column.as_str())
+            .to_string();
+        self.d.validate_column_name(&resolved)?;
+        self.w(&resolved);
+        Ok(())
+    }
+
+    // ---- Literals ----
+
+    /// A literal; `typed` writes a bytes literal in a form that is binary on
+    /// its own.
+    fn literal(&mut self, l: &LiteralValue, typed: bool) -> R {
+        match l {
+            LiteralValue::Null => self.w("NULL"),
+            LiteralValue::Boolean(b) => self.w(if *b.inner() { "TRUE" } else { "FALSE" }),
+            LiteralValue::Int(i) => {
+                if self.parameterize {
+                    self.write_param(Value::Int(*i.inner()));
+                } else {
+                    self.w(&i.inner().to_string());
+                }
+            }
+            LiteralValue::UInt(u) => {
+                if self.parameterize {
+                    self.write_param(Value::Uint(*u.inner()));
+                } else {
+                    self.w(&u.inner().to_string());
+                }
+            }
+            LiteralValue::Double(x) => {
+                let x = *x.inner();
+                if self.parameterize {
+                    self.write_param(Value::Double(x));
+                } else if x.is_finite() {
+                    self.w(&util::format_double(x));
+                } else {
+                    return Err(Error::UnsupportedExpression(
+                        "a double literal beyond the range of a double".into(),
+                    ));
+                }
+            }
+            LiteralValue::String(s) => {
+                let s = s.inner();
+                util::validate_no_null_bytes(s, "string literals")?;
+                if self.parameterize {
+                    self.write_param(Value::String(s.to_string()));
+                } else {
+                    let d = self.d;
+                    d.write_string_literal(self, s);
+                }
+            }
+            LiteralValue::Bytes(b) => {
+                let b = b.inner();
+                if !self.parameterize && b.len() > MAX_BYTE_ARRAY_LENGTH {
+                    return Err(Error::InvalidArguments(format!(
+                        "byte literal of {} bytes exceeds limit {MAX_BYTE_ARRAY_LENGTH}",
+                        b.len()
+                    )));
+                }
+                let d = self.d;
+                if self.parameterize {
+                    self.write_param(Value::Bytes(b.to_vec()));
+                } else if typed {
+                    d.write_typed_bytes_literal(self, b);
+                } else {
+                    d.write_bytes_literal(self, b);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // ---- Schema helpers ----
+
+    fn schema(&self, table: &str) -> Option<&crate::Schema> {
+        self.opts
+            .schemas
+            .iter()
+            .find(|(n, _)| n == table)
+            .map(|(_, s)| s)
+    }
+
+    /// The field `name` of the first schema that declares one.
+    fn find_any_field(&self, name: &str) -> Option<&FieldSchema> {
+        self.opts
+            .schemas
+            .iter()
+            .find_map(|(_, s)| s.find_field(name))
+    }
+
+    fn validate_field_in_schema(&self, table: &str, field: &str) -> R {
+        if !self.opts.validate_schema {
+            return Ok(());
+        }
+        let Some(schema) = self.schema(table) else {
+            return Err(Error::InvalidSchema(format!(
+                "table '{table}' not found in schemas"
+            )));
+        };
+        if schema.find_field(field).is_none() {
+            return Err(Error::InvalidSchema(format!(
+                "field '{field}' not found in schema for '{table}'"
+            )));
+        }
+        Ok(())
+    }
+
+    fn is_comprehension_var(&self, name: &str) -> bool {
+        self.comprehension_vars.get(name).is_some_and(|n| *n > 0)
+    }
+
+    /// The root identifier of a chain of fields, indexes and method calls.
+    fn root_ident<'e>(&self, e: &'e IdedExpr) -> Option<&'e str> {
+        let mut e = e;
+        loop {
+            match &e.expr {
+                Expr::Ident(n) => return Some(n),
+                Expr::Select(s) => e = &s.operand,
+                Expr::Call(c) => match (c.target.as_deref(), c.func_name.as_str(), &c.args[..]) {
+                    (Some(t), _, _) => e = t,
+                    (None, op::INDEX, [obj, _]) => e = obj,
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// The field that `obj.field` reads of the table its chain starts from: the
+/// field selected directly on the root identifier, or `fallback`.
+fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
+    let mut e = obj;
+    while let Some((operand, field)) = ast::select(e) {
+        if ast::ident(operand).is_some() {
+            return field;
+        }
+        e = operand;
+    }
+    fallback
+}
+
+/// Whether a string literal appears anywhere in `e`.
+fn contains_string_literal(e: &IdedExpr) -> bool {
+    let mut found = false;
+    ast::walk(e, &mut |x| {
+        if ast::string_literal(x).is_some() {
+            found = true;
+        }
+    });
+    found
+}

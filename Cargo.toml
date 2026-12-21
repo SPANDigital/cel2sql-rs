@@ -1,0 +1,22 @@
+[package]
+name = "cel2sql"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.86"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/SPANDigital/cel2sql-rs"
+description = "Convert CEL (Common Expression Language) expressions to SQL WHERE clauses for PostgreSQL, MySQL, SQLite, DuckDB, BigQuery, Spark and OpenSearch"
+keywords = ["cel", "sql", "query", "filter", "postgresql"]
+categories = ["database", "parser-implementations"]
+readme = "README.md"
+
+[dependencies]
+cel = { version = "0.16", default-features = false }
+
+[dev-dependencies]
+serde_norway = "0.9"
+
+[[test]]
+name = "conformance"
+path = "tests/conformance/main.rs"
+harness = false

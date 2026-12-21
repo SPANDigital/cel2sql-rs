@@ -1,0 +1,707 @@
+//! The SQL dialects.
+//!
+//! Everything that differs between SQL engines is a method of [`SqlDialect`].
+//! The converter decides what an expression means; the dialect decides how it
+//! is spelled. A method that writes a compound form takes its sub-expressions
+//! as callbacks ([`F`]), each of which writes one sub-expression through the
+//! converter; a callback may be called more than once, and each call binds its
+//! parameters again.
+//!
+//! The default methods are the most common SQL. They mirror the hooks of the
+//! other cel2sql libraries (Python's `dialect/_base.py`), so that each dialect
+//! overrides only where it differs.
+
+pub(crate) mod postgres;
+
+use crate::converter::Converter;
+use crate::error::Error;
+use crate::util;
+
+pub(crate) type R = Result<(), Error>;
+/// A callback that writes one sub-expression.
+pub(crate) type F<'f> = &'f mut dyn FnMut(&mut Converter) -> R;
+
+/// What a value of the `sql-datetime` environment (or a timestamp) is, for
+/// arithmetic with an interval or a duration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DateKind {
+    Date,
+    DateTime,
+    Time,
+    Timestamp,
+}
+
+fn unsupported(what: &str, dialect: &dyn SqlDialect) -> Error {
+    Error::UnsupportedDialectFeature(format!(
+        "{what} is not supported by {}",
+        dialect.display_name()
+    ))
+}
+
+#[allow(dead_code)] // Hooks other dialects override; PostgreSQL uses the defaults.
+pub(crate) trait SqlDialect: Sync {
+    /// The dialect's name, for messages.
+    fn display_name(&self) -> &'static str;
+
+    // --- Literals ---
+
+    /// A string literal. Every inlined string goes through this method.
+    /// Default: single quotes, a `'` doubled; correct only where a backslash
+    /// is an ordinary character in a string literal.
+    fn write_string_literal(&self, c: &mut Converter, value: &str) {
+        c.w("'");
+        c.w(&value.replace('\'', "''"));
+        c.w("'");
+    }
+
+    /// A binary literal, typed by its context (the other operand of a
+    /// comparison).
+    fn write_bytes_literal(&self, c: &mut Converter, value: &[u8]);
+
+    /// A binary literal that is binary without context. Default: as
+    /// [`SqlDialect::write_bytes_literal`].
+    fn write_typed_bytes_literal(&self, c: &mut Converter, value: &[u8]) {
+        self.write_bytes_literal(c, value);
+    }
+
+    /// The placeholder of parameter `index` (from 1).
+    fn write_param_placeholder(&self, c: &mut Converter, index: usize);
+
+    // --- Operators ---
+
+    fn write_string_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" || ");
+        rhs(c)
+    }
+
+    fn write_list_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" || ");
+        rhs(c)
+    }
+
+    /// Whether a JSON access on the right of `||` is parenthesized
+    /// (PostgreSQL reads `'x' || j->>'k'` as `('x' || j)->>'k'`).
+    fn json_concat_right_operand_needs_parentheses(&self) -> bool {
+        false
+    }
+
+    /// The parts of a `LIKE` pattern built from an expression, joined.
+    fn write_like_pattern_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" || ");
+        rhs(c)
+    }
+
+    /// `target` matches the literal `pattern`, already converted by
+    /// [`SqlDialect::convert_regex`].
+    fn write_regex_match(
+        &self,
+        c: &mut Converter,
+        target: F,
+        pattern: &str,
+        case_insensitive: bool,
+    ) -> R;
+
+    /// `target` matches a pattern that is not a literal, passed to the engine
+    /// unchanged.
+    fn write_regex_match_expr(&self, _c: &mut Converter, _target: F, _pattern: F) -> R {
+        Err(unsupported(
+            "matches() with a non-literal pattern",
+            self.as_dyn(),
+        ))
+    }
+
+    /// A boolean column used as a predicate. Default: the column.
+    fn write_boolean_field_predicate(&self, c: &mut Converter, field: F) -> R {
+        field(c)
+    }
+
+    /// `x == true/false`, or `!=` with `is_not`: `x IS [NOT] TRUE`.
+    fn write_bool_comparison(&self, c: &mut Converter, x: F, value: bool, is_not: bool) -> R {
+        x(c)?;
+        c.w(if is_not { " IS NOT " } else { " IS " });
+        c.w(if value { "TRUE" } else { "FALSE" });
+        Ok(())
+    }
+
+    /// An integer literal branch of a conditional whose other branch is not
+    /// one. Default: the literal.
+    fn write_conditional_int_literal(&self, c: &mut Converter, literal: F) -> R {
+        literal(c)
+    }
+
+    /// A condition that is not a column compared with `true`/`false`, which
+    /// must be NULL where the condition is: `(x) = TRUE`, `(x) != FALSE`.
+    fn write_condition_bool_comparison(
+        &self,
+        c: &mut Converter,
+        x: F,
+        value: bool,
+        is_not: bool,
+    ) -> R {
+        c.w("(");
+        x(c)?;
+        c.w(if is_not { ") != " } else { ") = " });
+        c.w(if value { "TRUE" } else { "FALSE" });
+        Ok(())
+    }
+
+    /// `x != v` for a column `x` whose NULL is CEL's null.
+    fn write_null_safe_ne(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" IS DISTINCT FROM ");
+        rhs(c)
+    }
+
+    /// `x == v` below the top of the condition, for a column `x`.
+    fn write_null_safe_eq(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        lhs(c)?;
+        c.w(" IS NOT DISTINCT FROM ");
+        rhs(c)
+    }
+
+    /// Whether [`SqlDialect::write_null_safe_eq`] is used only in the
+    /// condition of a conditional.
+    fn null_safe_eq_in_case_condition_only(&self) -> bool {
+        false
+    }
+
+    /// Whether membership of a NULL column in a literal list is false already.
+    fn literal_list_membership_is_null_safe(&self) -> bool {
+        false
+    }
+
+    /// A constant condition. Default: `TRUE`/`FALSE`.
+    fn write_constant_condition(&self, c: &mut Converter, value: bool) {
+        c.w(if value { "TRUE" } else { "FALSE" });
+    }
+
+    fn write_negated_regex_match(
+        &self,
+        c: &mut Converter,
+        target: F,
+        pattern: &str,
+        case_insensitive: bool,
+    ) -> R {
+        c.w("NOT ");
+        self.write_regex_match(c, target, pattern, case_insensitive)
+    }
+
+    fn write_negated_regex_match_expr(&self, c: &mut Converter, target: F, pattern: F) -> R {
+        c.w("NOT ");
+        self.write_regex_match_expr(c, target, pattern)
+    }
+
+    /// Whether `!` is written by pushing the negation down to the leaves of
+    /// its operand (OpenSearch) rather than as `NOT`.
+    fn pushes_negation_down(&self) -> bool {
+        false
+    }
+
+    /// The `ESCAPE` clause of a `LIKE`.
+    fn write_like_escape(&self, c: &mut Converter);
+
+    /// `elem` is in the list `array`.
+    fn write_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R;
+
+    /// A JSON value is in a list not held in JSON; NULL where the value is.
+    fn write_json_value_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
+        self.write_array_membership(c, elem, array)
+    }
+
+    /// A JSON value is in a list held in JSON. `json_func` is `None` for a
+    /// list in a JSON variable.
+    fn write_json_value_in_json_array(
+        &self,
+        c: &mut Converter,
+        json_func: Option<&str>,
+        elem: F,
+        array: F,
+    ) -> R {
+        match json_func {
+            None => self.write_nested_json_array_membership(c, elem, array),
+            Some(func) => self.write_json_array_membership(c, func, elem, array),
+        }
+    }
+
+    // --- Casts ---
+
+    fn write_cast_to_numeric(&self, c: &mut Converter, x: F) -> R;
+
+    /// A JSON value whose CEL type is a number, extracted as text, made a
+    /// number: the access in parentheses, then
+    /// [`SqlDialect::write_cast_to_numeric`].
+    fn write_json_number(&self, c: &mut Converter, access: F) -> R {
+        self.write_cast_to_numeric(c, &mut |c: &mut Converter| {
+            c.w("(");
+            access(c)?;
+            c.w(")");
+            Ok(())
+        })
+    }
+
+    /// The SQL type of a CEL type name, for `CAST`.
+    fn type_name(&self, cel_type: &str) -> String {
+        cel_type.to_ascii_uppercase()
+    }
+
+    /// `int(x)`/`uint(x)` of a boolean `x`.
+    fn write_bool_to_int_cast(&self, c: &mut Converter, cel_type: &str, x: F) -> R {
+        c.w("CAST(");
+        x(c)?;
+        c.w(" AS ");
+        let t = self.type_name(cel_type);
+        c.w(&t);
+        c.w(")");
+        Ok(())
+    }
+
+    /// `string(x)` of a boolean `x`; `negated` writes `NOT x`; `nullable` is
+    /// false for a literal.
+    fn write_bool_to_string_cast(
+        &self,
+        c: &mut Converter,
+        x: F,
+        _negated: F,
+        _nullable: bool,
+    ) -> R {
+        c.w("CAST(");
+        x(c)?;
+        c.w(" AS ");
+        let t = self.type_name("string");
+        c.w(&t);
+        c.w(")");
+        Ok(())
+    }
+
+    /// The length of a string in characters.
+    fn write_string_length(&self, c: &mut Converter, x: F) -> R {
+        c.w("LENGTH(");
+        x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    /// The length of a bytes value in bytes.
+    fn write_bytes_length(&self, c: &mut Converter, x: F) -> R {
+        c.w("LENGTH(");
+        x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_epoch_extract(&self, c: &mut Converter, x: F) -> R;
+
+    fn write_timestamp_cast(&self, c: &mut Converter, x: F) -> R;
+
+    // --- Arrays ---
+
+    fn write_array_literal_open(&self, c: &mut Converter);
+
+    fn write_array_literal_close(&self, c: &mut Converter);
+
+    fn write_array_length(&self, c: &mut Converter, dimension: u32, x: F) -> R;
+
+    /// The length of the array a `split()` gives, NULL for a NULL string.
+    fn write_split_length(&self, c: &mut Converter, split: F) -> R {
+        self.write_array_length(c, 1, split)
+    }
+
+    fn write_list_index(&self, c: &mut Converter, array: F, index: F) -> R;
+
+    fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R;
+
+    /// Whether a subscripted list that is not a column is parenthesized.
+    fn subscript_needs_parentheses(&self) -> bool {
+        false
+    }
+
+    fn write_empty_typed_array(&self, c: &mut Converter, type_name: &str);
+
+    // --- JSON ---
+
+    /// One step into a JSON value: as text where `is_final`, else as JSON.
+    fn write_json_field_access(&self, c: &mut Converter, base: F, field: &str, is_final: bool)
+    -> R;
+
+    /// `keys` (at least one) in turn inside `base`; the last as text.
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        self.json_path_steps(c, base, keys, true)
+    }
+
+    /// `keys` (at least one) in turn inside `base`; the last kept as JSON.
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        self.json_path_steps(c, base, keys, false)
+    }
+
+    /// One [`SqlDialect::write_json_field_access`] per key.
+    fn json_path_steps(&self, c: &mut Converter, base: F, keys: &[String], text: bool) -> R {
+        let (last, init) = keys.split_last().expect("at least one key");
+        if init.is_empty() {
+            return self.write_json_field_access(c, base, last, text);
+        }
+        self.write_json_field_access(
+            c,
+            &mut |c: &mut Converter| self.json_path_steps(c, &mut *base, init, false),
+            last,
+            text,
+        )
+    }
+
+    /// Whether a one-step JSON access is parenthesized as an operand (DuckDB).
+    fn json_comparison_operand_needs_parentheses(&self) -> bool {
+        false
+    }
+
+    /// `has()` of one key of the JSON value `base`.
+    fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R;
+
+    /// `has()` of a path of two or more keys.
+    fn write_json_path_existence(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        base: F,
+        keys: &[String],
+    ) -> R {
+        self.write_json_path(c, base, keys)?;
+        c.w(" IS NOT NULL");
+        Ok(())
+    }
+
+    /// True where the value at `keys` in `base` is JSON null, NULL where the
+    /// key is missing.
+    fn write_json_null_test(
+        &self,
+        _c: &mut Converter,
+        _base: F,
+        _keys: &[String],
+        _is_jsonb: bool,
+    ) -> R {
+        Err(unsupported(
+            "comparing a JSON value that may be null",
+            self.as_dyn(),
+        ))
+    }
+
+    /// Whether `TRUE IN (...)`/`FALSE NOT IN (...)` need `(...) = TRUE` (MySQL).
+    fn any_of_subquery_needs_truth_test(&self) -> bool {
+        false
+    }
+
+    /// Whether guarded membership in a JSON list is wrapped in `COALESCE(..., FALSE)`.
+    fn json_array_membership_needs_coalesce(&self) -> bool {
+        false
+    }
+
+    /// Whether a native list column can be NULL.
+    fn list_columns_can_be_null(&self) -> bool {
+        true
+    }
+
+    /// Whether membership in a native list column below the top is guarded.
+    fn list_column_membership_needs_guard(&self) -> bool {
+        false
+    }
+
+    /// `size()` of a native list column, NULL for a NULL list.
+    fn write_list_column_length(&self, c: &mut Converter, list: F) -> R {
+        self.write_split_length(c, list)
+    }
+
+    /// Whether membership in a JSON list is NULL for a NULL list or value.
+    fn json_array_membership_is_null_safe(&self) -> bool {
+        false
+    }
+
+    fn write_json_array_elements(
+        &self,
+        c: &mut Converter,
+        is_jsonb: bool,
+        as_text: bool,
+        x: F,
+    ) -> R;
+
+    fn write_json_array_length(&self, c: &mut Converter, x: F, is_jsonb: bool) -> R;
+
+    fn write_json_array_membership(
+        &self,
+        c: &mut Converter,
+        json_func: &str,
+        elem: F,
+        array: F,
+    ) -> R;
+
+    fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R;
+
+    // --- Dates and times ---
+
+    fn write_duration(&self, c: &mut Converter, value: i128, unit: &str) {
+        c.w(&format!("INTERVAL {value} {unit}"));
+    }
+
+    fn write_interval(&self, c: &mut Converter, value: F, unit: &str) -> R {
+        c.w("INTERVAL ");
+        value(c)?;
+        c.w(" ");
+        c.w(unit);
+        Ok(())
+    }
+
+    /// An interval whose quantity is a non-negative integer literal.
+    fn write_interval_literal(&self, c: &mut Converter, value: &str, unit: &str) -> R {
+        let value = value.to_string();
+        self.write_interval(
+            c,
+            &mut |c: &mut Converter| {
+                c.w(&value);
+                Ok(())
+            },
+            unit,
+        )
+    }
+
+    /// A timestamp accessor's field, `part` such as `MONTH` or `DOW`.
+    fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R;
+
+    fn write_timestamp_arithmetic(&self, c: &mut Converter, op: &str, ts: F, dur: F) -> R {
+        ts(c)?;
+        c.w(" ");
+        c.w(op);
+        c.w(" ");
+        dur(c)
+    }
+
+    fn write_date_arithmetic(&self, c: &mut Converter, op: &str, date: F, dur: F) -> R {
+        self.write_timestamp_arithmetic(c, op, date, dur)
+    }
+
+    /// `time(s)`: `CAST(s AS TIME)`.
+    fn write_time_constructor(&self, c: &mut Converter, value: F) -> R {
+        c.w("CAST(");
+        value(c)?;
+        c.w(" AS TIME)");
+        Ok(())
+    }
+
+    fn write_temporal_arithmetic(
+        &self,
+        c: &mut Converter,
+        op: &str,
+        kind: DateKind,
+        value: F,
+        dur: F,
+    ) -> R {
+        match kind {
+            DateKind::Date | DateKind::DateTime => self.write_date_arithmetic(c, op, value, dur),
+            _ => self.write_timestamp_arithmetic(c, op, value, dur),
+        }
+    }
+
+    // --- Strings ---
+
+    fn write_contains(&self, c: &mut Converter, haystack: F, needle: F) -> R;
+
+    /// Whether `startsWith`/`endsWith` are written with `LIKE`.
+    fn affix_match_uses_like(&self) -> bool {
+        true
+    }
+
+    fn write_starts_with(&self, _c: &mut Converter, _s: F, _prefix: F, _negated: bool) -> R {
+        Err(unsupported("startsWith()", self.as_dyn()))
+    }
+
+    fn write_ends_with(&self, _c: &mut Converter, _s: F, _suffix: F, _negated: bool) -> R {
+        Err(unsupported("endsWith()", self.as_dyn()))
+    }
+
+    fn write_negated_contains(&self, c: &mut Converter, haystack: F, needle: F) -> R {
+        c.w("NOT ");
+        self.write_contains(c, haystack, needle)
+    }
+
+    /// The 1-based position of `needle` in `haystack`, 0 if absent.
+    fn write_string_position(&self, c: &mut Converter, needle: F, haystack: F) -> R {
+        c.w("POSITION(");
+        needle(c)?;
+        c.w(" IN ");
+        haystack(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    /// An int argument of `SUBSTRING` that is not an integer literal;
+    /// `grouped` where it is subtracted.
+    fn write_substring_int(&self, c: &mut Converter, x: F, grouped: bool) -> R {
+        if grouped {
+            c.w("(");
+        }
+        x(c)?;
+        if grouped {
+            c.w(")");
+        }
+        Ok(())
+    }
+
+    /// Whether a non-literal `indexOf` offset is cast where it is added back.
+    fn casts_index_of_offset_sum(&self) -> bool {
+        false
+    }
+
+    fn write_unary_minus(&self, c: &mut Converter, x: F) -> R {
+        c.w("-");
+        x(c)
+    }
+
+    fn write_reverse(&self, c: &mut Converter, x: F) -> R {
+        c.w("REVERSE(");
+        x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_split(&self, c: &mut Converter, s: F, delim: F) -> R;
+
+    /// `s.split(d, n)` for a literal `n` of 2 or more.
+    fn write_split_with_limit(&self, c: &mut Converter, s: F, delim: F, limit: i64) -> R;
+
+    /// `s.split(d, 0)` or `s.split(d, 1)`, NULL for a NULL `s`.
+    fn write_split_short(&self, c: &mut Converter, s: F, limit: i64) -> R {
+        c.w("CASE WHEN ");
+        s(c)?;
+        c.w(" IS NOT NULL THEN ");
+        if limit == 0 {
+            self.write_empty_typed_array(c, "text");
+        } else {
+            self.write_array_literal_open(c);
+            s(c)?;
+            self.write_array_literal_close(c);
+        }
+        c.w(" END");
+        Ok(())
+    }
+
+    /// Whether `s.split(d, limit)` is a `CASE` expression here.
+    fn split_with_limit_is_case(&self, limit: i64) -> bool {
+        limit >= 0
+    }
+
+    fn write_join(&self, c: &mut Converter, array: F, delim: F) -> R;
+
+    /// `format()`, with its format string already normalised to `%s`.
+    /// `arg(c, i)` writes argument `i` of `n_args`.
+    fn write_format(
+        &self,
+        c: &mut Converter,
+        fmt: &str,
+        n_args: usize,
+        arg: &mut dyn FnMut(&mut Converter, usize) -> R,
+    ) -> R;
+
+    // --- Comprehensions ---
+
+    fn write_unnest(&self, c: &mut Converter, source: F) -> R;
+
+    /// The `FROM` source of a comprehension subquery, binding `iter_var`.
+    fn write_comprehension_source(&self, c: &mut Converter, source: F, iter_var: &str) -> R {
+        self.write_unnest(c, source)?;
+        c.w(" AS ");
+        c.w(iter_var);
+        Ok(())
+    }
+
+    /// The source of a comprehension over a JSON array; `array(c, as_json)`
+    /// writes the array.
+    fn write_json_array_comprehension_source(
+        &self,
+        c: &mut Converter,
+        array: &mut dyn FnMut(&mut Converter, bool) -> R,
+        iter_var: &str,
+        _is_jsonb: bool,
+        _elements_as_json: bool,
+    ) -> R {
+        self.write_comprehension_source(c, &mut |c: &mut Converter| array(c, true), iter_var)
+    }
+
+    /// A reference to the current element of a comprehension.
+    fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
+        c.w(iter_var);
+    }
+
+    /// Whether the result of `map()`/`filter()` is read as a derived table
+    /// when another comprehension iterates over it (MySQL).
+    fn comprehension_result_as_derived_table(&self) -> bool {
+        false
+    }
+
+    fn write_comprehension_exists(&self, c: &mut Converter, body: F) -> R {
+        c.w("EXISTS (SELECT 1 FROM ");
+        body(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_comprehension_not_exists(&self, c: &mut Converter, body: F) -> R {
+        c.w("NOT EXISTS (SELECT 1 FROM ");
+        body(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    /// Whether `exists()` is a predicate on the list itself (OpenSearch).
+    fn exists_as_field_predicate(&self) -> bool {
+        false
+    }
+
+    /// A field of the elements of a list of objects (OpenSearch `nested()`).
+    fn write_nested_field(&self, _c: &mut Converter, _field: F, _list: F) -> R {
+        Err(unsupported("a field of a list of objects", self.as_dyn()))
+    }
+
+    /// Whether a subquery can be a value (`exists_one`, `map`, `filter`).
+    fn supports_subquery_expressions(&self) -> bool {
+        true
+    }
+
+    fn write_array_subquery_open(&self, c: &mut Converter);
+
+    fn write_array_subquery_expr_close(&self, c: &mut Converter);
+
+    // --- Regular expressions ---
+
+    /// An RE2 pattern in the dialect's syntax, and whether it ignores case.
+    fn convert_regex(&self, re2: &str) -> Result<(String, bool), Error>;
+
+    // --- Structs ---
+
+    fn write_struct_open(&self, c: &mut Converter);
+
+    fn write_struct_close(&self, c: &mut Converter) {
+        c.w(")");
+    }
+
+    // --- Validation ---
+
+    fn max_identifier_length(&self) -> usize;
+
+    /// Validates a field name (a JSON key or a nested field).
+    fn validate_field_name(&self, name: &str) -> R {
+        util::validate_field_name(name)
+    }
+
+    /// Validates a name written as a column.
+    fn validate_column_name(&self, name: &str) -> R {
+        util::validate_field_name(name)
+    }
+
+    // --- Capabilities ---
+
+    fn supports_native_arrays(&self) -> bool;
+
+    fn supports_jsonb(&self) -> bool;
+
+    /// `self` as a trait object, for the default methods' messages.
+    fn as_dyn(&self) -> &dyn SqlDialect;
+}

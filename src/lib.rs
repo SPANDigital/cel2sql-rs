@@ -1,0 +1,262 @@
+//! Convert [CEL](https://cel.dev) (Common Expression Language) expressions to
+//! SQL `WHERE` conditions.
+//!
+//! ```
+//! use cel2sql::{convert, convert_parameterized, Options, Value};
+//!
+//! let sql = convert(r#"name == "Alice" && age >= 18"#, &Options::new()).unwrap();
+//! assert_eq!(sql, "name = 'Alice' AND age >= 18");
+//!
+//! let converted = convert_parameterized(r#"name == "Alice""#, &Options::new()).unwrap();
+//! assert_eq!(converted.sql, "name = $1");
+//! assert_eq!(converted.params, vec![Value::String("Alice".into())]);
+//! ```
+//!
+//! cel2sql parses CEL and does not type-check it. What a type checker would
+//! say about a column (that it holds JSON, is an array, is a boolean) comes
+//! from the [`Schema`]s and JSON variables given in [`Options`].
+//!
+//! This is the Rust implementation of cel2sql; the Go library is the
+//! original. Every implementation is held to the shared conformance suite,
+//! <https://github.com/SPANDigital/cel2sql-conformance>.
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+mod ast;
+mod converter;
+mod dialect;
+mod error;
+mod schema;
+mod util;
+
+pub use error::Error;
+pub use schema::{FieldSchema, Schema};
+
+/// The default limit on how deeply the expression may nest.
+pub const DEFAULT_MAX_DEPTH: usize = 100;
+/// The default limit on the length of the generated SQL, in bytes.
+pub const DEFAULT_MAX_OUTPUT_LENGTH: usize = 50_000;
+
+/// The SQL dialect to generate.
+///
+/// Only PostgreSQL is implemented so far; the other dialects of the cel2sql
+/// family (MySQL, SQLite, DuckDB, BigQuery, Spark, OpenSearch) will be added
+/// as variants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Dialect {
+    /// PostgreSQL (16 and later), with `$1` placeholders.
+    #[default]
+    PostgreSql,
+}
+
+impl Dialect {
+    /// Every implemented dialect.
+    pub const ALL: &'static [Dialect] = &[Dialect::PostgreSql];
+
+    /// The dialect's name in the conformance suite: `postgresql`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Dialect::PostgreSql => "postgresql",
+        }
+    }
+
+    /// The dialect of this suite name, if it is implemented.
+    pub fn from_name(name: &str) -> Option<Dialect> {
+        Dialect::ALL.iter().copied().find(|d| d.name() == name)
+    }
+
+    pub(crate) fn sql(self) -> &'static dyn dialect::SqlDialect {
+        match self {
+            Dialect::PostgreSql => &dialect::postgres::Postgres,
+        }
+    }
+}
+
+/// A value bound to a placeholder of a parameterized conversion.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    /// A boolean.
+    Bool(bool),
+    /// A signed integer (CEL `int`).
+    Int(i64),
+    /// An unsigned integer (CEL `uint`).
+    Uint(u64),
+    /// A double.
+    Double(f64),
+    /// A string.
+    String(String),
+    /// A byte string.
+    Bytes(Vec<u8>),
+}
+
+/// The result of [`convert_parameterized`]: SQL with placeholders, and the
+/// values to bind to them, in order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Converted {
+    /// The SQL condition, with the dialect's placeholders.
+    pub sql: String,
+    /// The value of each placeholder, the first one first.
+    pub params: Vec<Value>,
+}
+
+/// How to convert: the dialect, what is known about the columns, and limits.
+///
+/// ```
+/// use cel2sql::{Dialect, FieldSchema, Options, Schema};
+///
+/// let options = Options::new()
+///     .dialect(Dialect::PostgreSql)
+///     .schema("product", Schema::new(vec![FieldSchema::new("metadata", "jsonb").json(true)]))
+///     .json_variable("page", Some("string"));
+/// assert_eq!(
+///     cel2sql::convert(r#"product.metadata.brand == "Acme""#, &options).unwrap(),
+///     "product.metadata->>'brand' = 'Acme'"
+/// );
+/// ```
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub(crate) dialect: Dialect,
+    pub(crate) schemas: Vec<(String, Schema)>,
+    pub(crate) json_variables: Vec<(String, Option<String>)>,
+    pub(crate) column_aliases: Vec<(String, String)>,
+    pub(crate) max_depth: usize,
+    pub(crate) max_output_length: usize,
+    pub(crate) param_start_index: usize,
+    pub(crate) validate_schema: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            dialect: Dialect::default(),
+            schemas: Vec::new(),
+            json_variables: Vec::new(),
+            column_aliases: Vec::new(),
+            max_depth: DEFAULT_MAX_DEPTH,
+            max_output_length: DEFAULT_MAX_OUTPUT_LENGTH,
+            param_start_index: 1,
+            validate_schema: false,
+        }
+    }
+}
+
+impl Options {
+    /// The default options: PostgreSQL, no schemas, the default limits.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The SQL dialect to generate.
+    pub fn dialect(mut self, dialect: Dialect) -> Self {
+        self.dialect = dialect;
+        self
+    }
+
+    /// The schema of the table `name`. In `name.field`, `name` is looked up
+    /// here; a bare identifier is looked up as a field of every schema.
+    pub fn schema(mut self, name: impl Into<String>, schema: Schema) -> Self {
+        let name = name.into();
+        self.schemas.retain(|(n, _)| *n != name);
+        self.schemas.push((name, schema));
+        self
+    }
+
+    /// Several schemas at once, as [`Options::schema`].
+    pub fn schemas<N: Into<String>>(
+        mut self,
+        schemas: impl IntoIterator<Item = (N, Schema)>,
+    ) -> Self {
+        for (name, schema) in schemas {
+            self = self.schema(name, schema);
+        }
+        self
+    }
+
+    /// A CEL variable held in one JSON (PostgreSQL `jsonb`) column: field
+    /// access on it reads JSON keys. `value_type` is the CEL type of its
+    /// values (`map<string, V>` gives `V`), where known: a number type
+    /// (`int`, `uint`, `double`) makes a value a number in SQL, and a list
+    /// type (`list<string>`) makes `size()` count its elements.
+    pub fn json_variable(mut self, name: impl Into<String>, value_type: Option<&str>) -> Self {
+        let name = name.into();
+        self.json_variables.retain(|(n, _)| *n != name);
+        self.json_variables
+            .push((name, value_type.map(|t| t.trim().to_string())));
+        self
+    }
+
+    /// Writes the column `column` wherever the CEL identifier `name` appears.
+    pub fn column_alias(mut self, name: impl Into<String>, column: impl Into<String>) -> Self {
+        let name = name.into();
+        self.column_aliases.retain(|(n, _)| *n != name);
+        self.column_aliases.push((name, column.into()));
+        self
+    }
+
+    /// The deepest the expression may nest; 100 by default.
+    pub fn max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// The longest the generated SQL may be, in bytes; 50,000 by default.
+    pub fn max_output_length(mut self, max_output_length: usize) -> Self {
+        self.max_output_length = max_output_length;
+        self
+    }
+
+    /// The number of the first placeholder of a parameterized conversion; 1
+    /// by default, and never less than 1. Useful to embed the condition in a
+    /// larger query that has placeholders of its own.
+    pub fn param_start_index(mut self, index: usize) -> Self {
+        self.param_start_index = index.max(1);
+        self
+    }
+
+    /// Fails with [`Error::InvalidSchema`] when `table.field` names a table
+    /// or field no schema declares.
+    pub fn validate_schema(mut self, validate: bool) -> Self {
+        self.validate_schema = validate;
+        self
+    }
+}
+
+/// Parses `expr` as CEL, mapping a syntax error to [`Error::Parse`].
+fn parse(expr: &str) -> Result<cel::IdedExpr, Error> {
+    cel::parser::Parser::new()
+        .max_recursion_depth(250)
+        .parse(expr)
+        .map_err(|e| Error::Parse(e.to_string()))
+}
+
+/// Converts a CEL expression to an SQL condition with every literal inline.
+///
+/// String literals are escaped by the dialect. Use [`convert_parameterized`]
+/// to bind values to placeholders instead.
+pub fn convert(expr: &str, options: &Options) -> Result<String, Error> {
+    let ast = parse(expr)?;
+    converter::Converter::new(options, false)?.run(&ast)
+}
+
+/// Converts a CEL expression to an SQL condition whose string, number and
+/// bytes literals are bound to placeholders.
+///
+/// Literals the SQL text needs as literals stay inline: a regular
+/// expression, the prefix or suffix of `startsWith()`/`endsWith()`, a format
+/// string, a duration, a `split()` limit, and `true`, `false` and `null`.
+pub fn convert_parameterized(expr: &str, options: &Options) -> Result<Converted, Error> {
+    let ast = parse(expr)?;
+    let mut converter = converter::Converter::new(options, true)?;
+    let sql = converter.run(&ast)?;
+    Ok(Converted {
+        sql,
+        params: converter.into_params(),
+    })
+}
+
+/// The examples of README.md, run as doc tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+pub struct ReadmeDoctests;

@@ -1,0 +1,492 @@
+//! JSON: JSON variables, JSON columns declared in a schema, and the elements
+//! of JSON arrays of objects.
+//!
+//! A path such as `page.title`, `doc["k"]` or `product.metadata.specs.color`
+//! is collected into its root and its keys. On a JSON variable (or an
+//! iteration variable over JSON objects) every key is a JSON key; on a table
+//! the first key is the JSON column and the rest are JSON keys.
+
+use cel::IdedExpr;
+use cel::common::ast::Expr;
+
+use super::{Converter, first_field};
+use crate::ast::{self, op};
+use crate::dialect::R;
+use crate::util;
+
+/// The JSON value a path reads its keys from: a root expression, and the
+/// JSON column of the table it names, if it is a table.
+pub(super) struct JsonBase<'e> {
+    root: &'e IdedExpr,
+    column: Option<String>,
+}
+
+/// A list held in JSON: the path to it, and whether it is jsonb on
+/// PostgreSQL.
+pub(super) struct JsonArraySource<'e> {
+    root: &'e IdedExpr,
+    parts: Vec<String>,
+    root_is_column: bool,
+    pub is_jsonb: bool,
+}
+
+/// Splits `root.a["b"].c` into its root and the keys `[a, b, c]`. A field
+/// (a `has()` test included) and an index by a string literal are each one
+/// key.
+pub(super) fn collect_json_chain(e: &IdedExpr) -> (&IdedExpr, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut cur = e;
+    loop {
+        match &cur.expr {
+            Expr::Select(s) => {
+                parts.push(s.field.clone());
+                cur = &s.operand;
+            }
+            Expr::Call(c)
+                if c.func_name == op::INDEX && c.target.is_none() && c.args.len() == 2 =>
+            {
+                match ast::string_literal(&c.args[1]) {
+                    Some(key) => {
+                        parts.push(key.to_string());
+                        cur = &c.args[0];
+                    }
+                    None => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    parts.reverse();
+    (cur, parts)
+}
+
+/// Whether `e` is a field or an index by a string literal.
+fn is_json_step(e: &IdedExpr) -> bool {
+    if ast::select(e).is_some() {
+        return true;
+    }
+    matches!(ast::binary(e, op::INDEX), Some((_, key)) if ast::string_literal(key).is_some())
+}
+
+impl Converter {
+    /// Whether `name` was given as a JSON variable.
+    pub(super) fn is_json_variable_name(&self, name: &str) -> bool {
+        self.opts.json_variables.iter().any(|(n, _)| n == name)
+    }
+
+    /// Whether `name` is the root of a JSON path: a JSON variable, or an
+    /// iteration variable over a JSON array of objects. Any other iteration
+    /// variable shadows a JSON variable of its name.
+    pub(super) fn is_json_variable_root(&self, name: Option<&str>) -> bool {
+        let Some(name) = name else {
+            return false;
+        };
+        if self.is_comprehension_var(name) {
+            return self.json_element_vars.contains_key(name);
+        }
+        self.is_json_variable_name(name)
+    }
+
+    pub(super) fn is_field_json(&self, table: &str, field: &str) -> bool {
+        self.schema(table)
+            .and_then(|s| s.find_field(field))
+            .is_some_and(|f| f.is_json || f.is_jsonb)
+    }
+
+    pub(super) fn is_field_jsonb(&self, table: &str, field: &str) -> bool {
+        self.schema(table)
+            .and_then(|s| s.find_field(field))
+            .is_some_and(|f| f.is_jsonb)
+    }
+
+    /// Whether `table.json_column...` reads a JSON column.
+    pub(super) fn is_nested_json_field(&self, obj: &IdedExpr, field: &str) -> bool {
+        match self.root_ident(obj) {
+            Some(table) => self.is_field_json(table, first_field(obj, field)),
+            None => false,
+        }
+    }
+
+    /// Whether the root of a JSON path is jsonb on PostgreSQL: JSON variables
+    /// are; an iteration variable over JSON objects is as its array is.
+    pub(super) fn json_root_is_jsonb(&self, name: Option<&str>) -> bool {
+        match name {
+            Some(n) => self.json_element_vars.get(n).copied().unwrap_or(true),
+            None => true,
+        }
+    }
+
+    /// The declared CEL type of the values of the JSON variable `root`, for a
+    /// path of one key.
+    fn json_value_type(&self, root: &str, parts: &[String]) -> Option<&str> {
+        if parts.len() != 1 {
+            return None;
+        }
+        self.opts
+            .json_variables
+            .iter()
+            .find(|(n, _)| n == root)
+            .and_then(|(_, t)| t.as_deref())
+    }
+
+    fn is_json_number(&self, root: &str, parts: &[String]) -> bool {
+        matches!(
+            self.json_value_type(root, parts),
+            Some("int" | "uint" | "double")
+        )
+    }
+
+    /// The number of JSON keys `e` reads as text, or 0 if it is not a JSON
+    /// access written as text.
+    pub(super) fn json_access_steps(&self, e: &IdedExpr) -> usize {
+        if !is_json_step(e) {
+            return 0;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        let root = ast::ident(root_node);
+        if self.is_json_variable_root(root) {
+            return if self.is_json_number(root.unwrap_or_default(), &parts) {
+                0
+            } else {
+                parts.len()
+            };
+        }
+        let (Some((obj, field)), Some(root)) = (ast::select(e), root) else {
+            return 0;
+        };
+        if !self.is_field_json(root, first_field(obj, field)) {
+            return 0;
+        }
+        parts.len().saturating_sub(1)
+    }
+
+    /// Whether `e` is a value of a JSON variable written as a number.
+    pub(super) fn is_json_number_access(&self, e: &IdedExpr) -> bool {
+        if !is_json_step(e) {
+            return false;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        match ast::ident(root_node) {
+            Some(root) => {
+                self.is_json_variable_root(Some(root)) && self.is_json_number(root, &parts)
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `e` is a JSON value of CEL type `dyn` read as text: a field of
+    /// a JSON column, or of an iteration variable over JSON objects; not a
+    /// value of a JSON variable.
+    pub(super) fn is_json_text_access(&self, e: &IdedExpr) -> bool {
+        if self.json_access_steps(e) == 0 {
+            return false;
+        }
+        let root = ast::ident(collect_json_chain(e).0);
+        !matches!(root, Some(r) if !self.is_comprehension_var(r) && self.is_json_variable_root(Some(r)))
+    }
+
+    /// Whether `e` is read from a JSON key, which may be missing.
+    pub(super) fn is_json_value(&self, e: &IdedExpr) -> bool {
+        self.json_access_steps(e) > 0 || self.is_json_number_access(e)
+    }
+
+    /// The operand of a comparison that is a `dyn` JSON value, if exactly one is.
+    pub(super) fn json_null_operand<'e>(
+        &self,
+        lhs: &'e IdedExpr,
+        rhs: &'e IdedExpr,
+    ) -> Option<&'e IdedExpr> {
+        match (self.is_json_text_access(lhs), self.is_json_text_access(rhs)) {
+            (true, false) => Some(lhs),
+            (false, true) => Some(rhs),
+            _ => None,
+        }
+    }
+
+    /// Whether `e` is a number to CEL whatever its operands (SPEC.md, "JSON
+    /// numbers").
+    pub(super) fn says_number(&self, e: &IdedExpr) -> bool {
+        if ast::is_numeric_literal(e) || self.is_json_number_access(e) {
+            return true;
+        }
+        match ast::call(e) {
+            Some((op::MULTIPLY | op::DIVIDE | op::MODULO, None, [_, _])) => true,
+            Some((op::NEGATE, None, [_])) => true,
+            Some((op::ADD | op::SUBTRACT, None, [l, r])) => {
+                self.says_number(l) || self.says_number(r)
+            }
+            _ => false,
+        }
+    }
+
+    /// Writes the JSON value `e` read as text as a number.
+    pub(super) fn write_as_json_number(&mut self, e: &IdedExpr) -> R {
+        let d = self.d;
+        d.write_json_number(self, &mut |c: &mut Converter| c.visit(e))
+    }
+
+    /// Writes the path `e` as a JSON access; a value of a JSON variable whose
+    /// values are numbers as a number.
+    pub(super) fn build_json_path(&mut self, e: &IdedExpr) -> R {
+        let (root_node, parts) = collect_json_chain(e);
+        let root = ast::ident(root_node);
+        let root_is_column = self.is_json_variable_root(root);
+        if root_is_column && self.is_json_number(root.unwrap_or_default(), &parts) {
+            let d = self.d;
+            return d.write_json_number(self, &mut |c: &mut Converter| {
+                c.emit_json_path(root_node, &parts, true, false)
+            });
+        }
+        self.emit_json_path(root_node, &parts, root_is_column, false)
+    }
+
+    /// The base and keys of a `(root, parts)` chain.
+    fn json_path_base<'e>(
+        &self,
+        root: &'e IdedExpr,
+        parts: &[String],
+        root_is_column: bool,
+    ) -> (JsonBase<'e>, Vec<String>) {
+        if root_is_column {
+            return (JsonBase { root, column: None }, parts.to_vec());
+        }
+        (
+            JsonBase {
+                root,
+                column: Some(parts[0].clone()),
+            },
+            parts[1..].to_vec(),
+        )
+    }
+
+    pub(super) fn write_json_base(&mut self, base: &JsonBase<'_>) -> R {
+        self.visit(base.root)?;
+        if let Some(column) = &base.column {
+            self.w(".");
+            self.w(column);
+        }
+        Ok(())
+    }
+
+    /// Writes a `(root, parts)` chain: the last key as text, or as JSON with
+    /// `as_json`.
+    pub(super) fn emit_json_path(
+        &mut self,
+        root: &IdedExpr,
+        parts: &[String],
+        root_is_column: bool,
+        as_json: bool,
+    ) -> R {
+        for part in parts {
+            util::validate_field_name(part)?;
+        }
+        if parts.is_empty() {
+            return self.visit(root);
+        }
+        let (base, keys) = self.json_path_base(root, parts, root_is_column);
+        if keys.is_empty() {
+            return self.write_json_base(&base);
+        }
+        let d = self.d;
+        let mut write_base = |c: &mut Converter| c.write_json_base(&base);
+        if as_json {
+            d.write_json_path_as_json(self, &mut write_base, &keys)
+        } else {
+            d.write_json_path(self, &mut write_base, &keys)
+        }
+    }
+
+    /// For a `dyn` JSON value: the JSON value its keys are read from, the
+    /// keys, and whether it is jsonb.
+    pub(super) fn json_value_path<'e>(&self, e: &'e IdedExpr) -> (JsonBase<'e>, Vec<String>, bool) {
+        let (root_node, parts) = collect_json_chain(e);
+        let root = ast::ident(root_node);
+        if self.is_json_variable_root(root) {
+            let (base, keys) = self.json_path_base(root_node, &parts, true);
+            return (base, keys, self.json_root_is_jsonb(root));
+        }
+        let is_jsonb = root.is_some_and(|r| self.is_field_jsonb(r, &parts[0]));
+        let (base, keys) = self.json_path_base(root_node, &parts, false);
+        (base, keys, is_jsonb)
+    }
+
+    /// A list held in JSON: `doc.labels` on a JSON variable, or a JSON column
+    /// `table.col` or a path inside one. With `require_list`, only a value
+    /// that is a list: a JSON variable whose values are lists or `dyn`, a
+    /// JSON column declared repeated, or a value below a JSON column.
+    pub(super) fn json_array_source<'e>(
+        &self,
+        e: &'e IdedExpr,
+        require_list: bool,
+    ) -> Option<JsonArraySource<'e>> {
+        if !is_json_step(e) {
+            return None;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        let root = ast::ident(root_node)?;
+        if parts.is_empty() {
+            return None;
+        }
+        if self.is_json_variable_root(Some(root)) {
+            let value_type = self.json_value_type(root, &parts).unwrap_or("");
+            if require_list && !(value_type.starts_with("list") || value_type == "dyn") {
+                return None;
+            }
+            return Some(JsonArraySource {
+                root: root_node,
+                parts,
+                root_is_column: true,
+                is_jsonb: self.json_root_is_jsonb(Some(root)),
+            });
+        }
+        if !self.is_comprehension_var(root) && self.is_field_json(root, &parts[0]) {
+            if require_list && parts.len() == 1 && !self.is_field_array(root, &parts[0]) {
+                return None;
+            }
+            let is_jsonb = self.is_field_jsonb(root, &parts[0]);
+            return Some(JsonArraySource {
+                root: root_node,
+                parts,
+                root_is_column: false,
+                is_jsonb,
+            });
+        }
+        None
+    }
+
+    /// Writes a JSON array: as JSON with `as_json`, as text otherwise.
+    pub(super) fn write_json_array(&mut self, src: &JsonArraySource<'_>, as_json: bool) -> R {
+        if !src.root_is_column {
+            self.validate_field_in_schema(ast::ident(src.root).unwrap_or_default(), &src.parts[0])?;
+        }
+        self.deeper(|c| c.emit_json_path(src.root, &src.parts, src.root_is_column, as_json))
+    }
+
+    /// A list read from a JSON key, NULL where the key is missing; not a JSON
+    /// column itself. Returns it and the number of keys read.
+    pub(super) fn json_key_list<'e>(
+        &self,
+        e: &'e IdedExpr,
+    ) -> Option<(JsonArraySource<'e>, usize)> {
+        let src = self.json_array_source(e, false)?;
+        let steps = if src.root_is_column {
+            src.parts.len()
+        } else {
+            src.parts.len() - 1
+        };
+        (steps >= 1).then_some((src, steps))
+    }
+
+    /// `<list> IS NOT NULL` for a list from [`Converter::json_key_list`]; a
+    /// single step in parentheses where the dialect needs it (DuckDB).
+    pub(super) fn write_json_key_list_guard(
+        &mut self,
+        src: &JsonArraySource<'_>,
+        steps: usize,
+    ) -> R {
+        let parens = steps == 1 && self.d.json_comparison_operand_needs_parentheses();
+        if parens {
+            self.w("(");
+        }
+        self.write_json_array(src, true)?;
+        if parens {
+            self.w(")");
+        }
+        self.w(" IS NOT NULL");
+        Ok(())
+    }
+
+    /// For `x in <JSON array>`: writes the dialect's JSON membership and
+    /// returns true, or returns false if `rhs` is not a JSON array.
+    ///
+    /// Below the top a list read from a JSON key is NULL where the key is
+    /// missing, and the membership is guarded (SPEC.md, "Missing keys and
+    /// JSON null"), unless the dialect's form is NULL-safe already.
+    pub(super) fn visit_in_json_array(
+        &mut self,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+        top: bool,
+    ) -> Result<bool, crate::Error> {
+        let Some((obj, field)) = ast::select(rhs) else {
+            return Ok(false);
+        };
+        let Some(table) = self.root_ident(obj) else {
+            return Ok(false);
+        };
+        let d = self.d;
+        let json_elem = self.is_json_value(lhs);
+        let json_variable = self.is_json_variable_root(Some(table));
+        let json_func = if json_variable {
+            None
+        } else {
+            if self.is_comprehension_var(table) {
+                return Ok(false);
+            }
+            let first = first_field(obj, field);
+            if !self.is_field_json(table, first) {
+                return Ok(false);
+            }
+            Some(if self.is_field_jsonb(table, first) {
+                "jsonb_array_elements_text"
+            } else {
+                "json_array_elements_text"
+            })
+        };
+        let bare_root = ast::ident(obj).is_some();
+        let mut write_elem =
+            |c: &mut Converter| c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false);
+        // A list inside a JSON value is extracted as JSON, not text.
+        let mut write_array = |c: &mut Converter| {
+            if !json_variable && bare_root {
+                return c.visit(rhs);
+            }
+            c.deeper(|c| {
+                let (root_node, parts) = collect_json_chain(rhs);
+                let root_is_column = c.is_json_variable_root(ast::ident(root_node));
+                c.emit_json_path(root_node, &parts, root_is_column, true)
+            })
+        };
+        let mut write_form = |c: &mut Converter| -> R {
+            match (json_variable, json_elem) {
+                (_, true) => d.write_json_value_in_json_array(
+                    c,
+                    json_func,
+                    &mut write_elem,
+                    &mut write_array,
+                ),
+                (true, false) => {
+                    d.write_nested_json_array_membership(c, &mut write_elem, &mut write_array)
+                }
+                (false, false) => d.write_json_array_membership(
+                    c,
+                    json_func.unwrap_or_default(),
+                    &mut write_elem,
+                    &mut write_array,
+                ),
+            }
+        };
+        let key_list = self.json_key_list(rhs);
+        match key_list {
+            Some((src, steps)) if !top && !d.json_array_membership_is_null_safe() => {
+                self.w("CASE WHEN ");
+                if json_elem {
+                    self.write_comparison_operand(lhs, rhs, false, Some(op::IN), false)?;
+                    self.w(" IS NOT NULL AND ");
+                }
+                self.write_json_key_list_guard(&src, steps)?;
+                self.w(" THEN ");
+                if d.json_array_membership_needs_coalesce() {
+                    self.w("COALESCE(");
+                    write_form(self)?;
+                    self.w(", FALSE)");
+                } else {
+                    write_form(self)?;
+                }
+                self.w(" END");
+            }
+            _ => write_form(self)?,
+        }
+        Ok(true)
+    }
+}
