@@ -9,6 +9,9 @@ description = "Convert CEL (Common Expression Language) expressions to SQL WHERE
 keywords = ["cel", "sql", "query", "filter", "postgresql"]
 categories = ["database", "parser-implementations"]
 readme = "README.md"
+# The library and what describes it; the conformance suite, the tests and the
+# rows package stay in the repository.
+include = ["/src/**/*.rs", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
 [workspace]
 members = ["rows"]
