@@ -42,6 +42,16 @@ follows [Semantic Versioning](https://semver.org/).
   before its `)`, so `(a+a)+b`, `(a*b)*c` and `(?:a+b)+` are refused; and a
   quantified alternation, `(a|b)*` or `(a|b)+`, is refused, as on Spark and
   in the other libraries of the family.
+- The quantified-alternation check (common and Spark) follows nested
+  groups. It saw a `|` only in a group with no `)` between the `|` and the
+  quantified `)`, so `(a|(aa))+b`, `((aa)|a)+b`, `(x(a|aa))+b`,
+  `(a|(?:aa))+b`, `(?:a|(?:aa))*b`, `(?:(?:aa)|a)+b`, `(a|(?:aa)){1,}b`,
+  `(a|aa){2,}b` and `(a|aa){2,5}b` converted, though each tries every split
+  of a run of `a`; they are now `InvalidRegex` on every dialect. A group
+  holding a `|` at its own level or in a nested group is refused when
+  followed by `*`, `+`, `{n,}` or `{n,m}`; an exact `{n}` and `?` are
+  bounded, so `(a|b){3}` and `(a|b)?` still convert, as do `a|b+`,
+  `(?:a|b)c+`, `((a)(b))+`, `([|]a)+` and `(\|a)+`.
 - SQLite: arithmetic on a timestamp literal with a fraction of a second
   keeps the fraction: `timestamp("2024-03-08T15:25:07.500Z") +
   duration("1s")` is `strftime('%Y-%m-%d %H:%M:%f',
