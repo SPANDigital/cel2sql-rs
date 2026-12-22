@@ -44,6 +44,22 @@ fn unsupported(what: &str, dialect: &dyn SqlDialect) -> Error {
     ))
 }
 
+/// The digits after the `.` of the seconds of a timestamp literal, empty for
+/// a whole second.
+pub(crate) fn timestamp_literal_fraction(text: &str) -> &str {
+    let rest = text.split_once('.').map_or("", |(_, rest)| rest);
+    let end = rest
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// Whether a timestamp literal has a fraction of a second that is not all
+/// zeros (SPEC.md "Timestamp literals": trailing zeros do not count).
+pub(crate) fn timestamp_literal_has_fraction(text: &str) -> bool {
+    timestamp_literal_fraction(text).bytes().any(|b| b != b'0')
+}
+
 pub(crate) trait SqlDialect: Sync {
     /// The dialect's name, for messages.
     fn display_name(&self) -> &'static str;

@@ -400,14 +400,13 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
     Ok((pattern.to_string(), case_insensitive))
 }
 
-/// Rewrites the group openings and class escapes of an RE2 pattern: each
-/// non-capturing group opening `(?:` becomes a plain `(`, and with `posix`
-/// each Perl class escape outside a bracket expression (`\d`, `\w`, `\s`,
-/// their negations, `\b`, `\B`) becomes its POSIX form. Escaped characters
-/// (`\(?:` is an optional `(` and then `:`), bracket expressions (`[(?:]`
-/// matches `(`, `?` or `:`) and `\Q...\E` are copied as they are; a class
-/// escape inside a bracket expression is read by the engine itself.
-fn rewrite_re2(pattern: &str, posix: bool) -> String {
+/// Rewrites the Perl class escapes of an RE2 pattern for PostgreSQL: each
+/// one outside a bracket expression (`\d`, `\w`, `\s`, their negations,
+/// `\b`, `\B`) becomes its POSIX form. Everything else reaches the engine as
+/// written (SPEC.md "Rewriting regular expressions"): other escapes, group
+/// openings such as `(?:`, bracket expressions (a `]` first and `[:name:]`
+/// included; `[\d-]` is read by the engine itself) and `\Q...\E`.
+fn rewrite_class_escapes(pattern: &str) -> String {
     let chars: Vec<char> = pattern.chars().collect();
     let mut out = String::with_capacity(pattern.len());
     let mut i = 0;
@@ -425,14 +424,14 @@ fn rewrite_re2(pattern: &str, posix: bool) -> String {
                     continue;
                 }
                 let posix_form = match next {
-                    'd' if posix => Some("[[:digit:]]"),
-                    'D' if posix => Some("[^[:digit:]]"),
-                    'w' if posix => Some("[[:alnum:]_]"),
-                    'W' if posix => Some("[^[:alnum:]_]"),
-                    's' if posix => Some("[[:space:]]"),
-                    'S' if posix => Some("[^[:space:]]"),
-                    'b' if posix => Some("\\y"),
-                    'B' if posix => Some("\\Y"),
+                    'd' => Some("[[:digit:]]"),
+                    'D' => Some("[^[:digit:]]"),
+                    'w' => Some("[[:alnum:]_]"),
+                    'W' => Some("[^[:alnum:]_]"),
+                    's' => Some("[[:space:]]"),
+                    'S' => Some("[^[:space:]]"),
+                    'b' => Some("\\y"),
+                    'B' => Some("\\Y"),
                     _ => None,
                 };
                 match posix_form {
@@ -467,10 +466,6 @@ fn rewrite_re2(pattern: &str, posix: bool) -> String {
                 out.extend(&chars[i..end]);
                 i = end;
             }
-            '(' if chars.get(i + 1) == Some(&'?') && chars.get(i + 2) == Some(&':') => {
-                out.push('(');
-                i += 3;
-            }
             ch => {
                 out.push(ch);
                 i += 1;
@@ -483,15 +478,14 @@ fn rewrite_re2(pattern: &str, posix: bool) -> String {
 /// An RE2 pattern as a PostgreSQL POSIX ERE.
 pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
     let (pattern, ci) = validate_regex_common(re2)?;
-    Ok((rewrite_re2(&pattern, true), ci))
+    Ok((rewrite_class_escapes(&pattern), ci))
 }
 
 /// An RE2 pattern for an engine that reads RE2-like syntax itself (MySQL's
-/// ICU, DuckDB and BigQuery's RE2): validated, `(?i)` taken off, and
-/// non-capturing groups made plain groups.
+/// ICU, DuckDB and BigQuery's RE2): validated and `(?i)` taken off; the
+/// rest is passed through as written.
 pub(crate) fn convert_re2_to_native(re2: &str) -> Result<(String, bool), Error> {
-    let (pattern, ci) = validate_regex_common(re2)?;
-    Ok((rewrite_re2(&pattern, false), ci))
+    validate_regex_common(re2)
 }
 
 /// `text` as a Java regular expression that matches it literally: each
@@ -592,31 +586,38 @@ mod tests {
     }
 
     #[test]
-    fn only_group_openings_are_rewritten() {
+    fn patterns_pass_through_but_postgresql_class_escapes() {
         let native = |p: &str| convert_re2_to_native(p).unwrap().0;
         let posix = |p: &str| convert_re2_to_posix(p).unwrap().0;
-        assert_eq!(native("(?:ab)+c"), "(ab)+c");
-        // A bracket expression holds `(`, `?` and `:` as members.
-        assert_eq!(native("[(?:]"), "[(?:]");
-        assert_eq!(native("[]()?:]x(?:y)"), "[]()?:]x(y)");
-        assert_eq!(native("[^]?:(]"), "[^]?:(]");
-        assert_eq!(native("[[:alpha:](?:]"), "[[:alpha:](?:]");
-        assert_eq!(native("[\\](?:]"), "[\\](?:]");
-        // `\(?:` is an optional `(`, then `:`.
-        assert_eq!(native("^\\(?:$"), "^\\(?:$");
-        assert_eq!(native("\\\\(?:a)"), "\\\\(a)");
-        assert_eq!(native("\\Q(?:\\E(?:a)"), "\\Q(?:\\E(a)");
+        // Group openings are never rewritten.
+        assert_eq!(native("(?:ab)+c"), "(?:ab)+c");
+        assert_eq!(native("^(?:[(?:])"), "^(?:[(?:])");
+        assert_eq!(native("\\d\\b"), "\\d\\b");
+        assert_eq!(posix("(?:ab)+"), "(?:ab)+");
         // On PostgreSQL the class escapes outside a bracket expression take
         // their POSIX forms; inside one the engine reads them itself.
-        assert_eq!(posix("^\\d{3}\\b(?:x)"), "^[[:digit:]]{3}\\y(x)");
-        assert_eq!(posix("[\\d.](?:\\W)"), "[\\d.]([^[:alnum:]_])");
+        assert_eq!(posix("^\\d{3}\\b(?:x)"), "^[[:digit:]]{3}\\y(?:x)");
+        assert_eq!(posix("\\Ba\\B"), "\\Ya\\Y");
+        assert_eq!(
+            posix("\\D\\w\\s\\S"),
+            "[^[:digit:]][[:alnum:]_][[:space:]][^[:space:]]"
+        );
+        assert_eq!(posix("[\\d.](?:\\W)"), "[\\d.](?:[^[:alnum:]_])");
+        assert_eq!(posix("[\\d-]"), "[\\d-]");
+        assert_eq!(posix("[]\\d]\\d"), "[]\\d][[:digit:]]");
+        assert_eq!(posix("[^]\\d]"), "[^]\\d]");
+        assert_eq!(posix("[[:alpha:]\\d]\\d"), "[[:alpha:]\\d][[:digit:]]");
+        // Escaped backslashes and \Q...\E are copied.
         assert_eq!(posix("\\\\d"), "\\\\d");
+        assert_eq!(posix("\\Q\\d\\E\\d"), "\\Q\\d\\E[[:digit:]]");
     }
 
     #[test]
     fn nested_quantifiers_are_refused() {
         assert!(validate_regex_common("(a+)+").is_err());
         assert!(validate_regex_common("(ab)+").is_ok());
+        assert!(validate_regex_common("(?:ab)+").is_ok());
+        assert!(validate_regex_common("(?:a+)+").is_err());
         assert!(validate_regex_common("a+").is_ok());
     }
 }

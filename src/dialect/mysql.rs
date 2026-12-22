@@ -474,6 +474,19 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
+        // CAST(s AS DATETIME) is DATETIME(0), which rounds a fraction of a
+        // second away; a literal with one keeps microseconds (SPEC.md
+        // "Timestamp literals").
+        if !super::timestamp_literal_has_fraction(text) {
+            return self.write_timestamp_cast(c, x);
+        }
+        c.w("CAST(");
+        x(c)?;
+        c.w(" AS DATETIME(6))");
+        Ok(())
+    }
+
     fn write_array_literal_open(&self, c: &mut Converter) {
         c.w("JSON_ARRAY(");
     }

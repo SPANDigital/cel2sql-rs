@@ -310,18 +310,14 @@ impl SqlDialect for Sqlite {
         // datetime() drops the fraction of a second, so getMilliseconds() of
         // timestamp("...T10:00:00.500Z") was 0. strftime's %f keeps
         // milliseconds; a whole second keeps the datetime() form.
-        let fraction = text
-            .split_once('.')
-            .map(|(_, rest)| {
-                rest.chars()
-                    .take_while(char::is_ascii_digit)
-                    .collect::<String>()
-            })
-            .unwrap_or_default();
-        if fraction.bytes().all(|b| b == b'0') {
+        if !super::timestamp_literal_has_fraction(text) {
             return self.write_timestamp_cast(c, x);
         }
-        if fraction.bytes().skip(3).any(|b| b != b'0') {
+        if super::timestamp_literal_fraction(text)
+            .bytes()
+            .skip(3)
+            .any(|b| b != b'0')
+        {
             return Err(unsupported(
                 "a timestamp with a fraction of a second finer than a millisecond",
             ));
