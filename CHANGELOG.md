@@ -27,6 +27,31 @@ follows [Semantic Versioning](https://semver.org/).
   and `array_contains(json_object_keys(...), 'k')`, in place of
   `JSON_VALUE(...)` and `get_json_object(...) IS NOT NULL`, also under a
   comprehension.
+- The ReDoS guard reads each bracket expression (a `]` first in the set or
+  after `[^` is a member, as is `[:alpha:]`), escape (with the braces of
+  `\p{..}` and `\x{..}`) and `\Q...\E` as one character. It read a `)`,
+  `|` or quantifier inside `[...]` as syntax, so `([)*a]+)+b`,
+  `(?:[)*a]+)+b`, `([^)]+)+b`, `([]a)]+)+b`, `([^])a]+)+b`,
+  `([[:alpha:])]+)+b`, `([\])a]+)+b` and `(a|[)a])*b` converted, though
+  they repeat a quantified group (catastrophic on a backtracking engine);
+  they are now `InvalidRegex` on every dialect. A `+`, `(` or `{` that is a
+  member of a set or part of an escape is no longer refused either:
+  `([+])+`, `(\p{L})+`, `\++` and `[(?=]x` convert.
+- PostgreSQL, MySQL, DuckDB, BigQuery and OpenSearch: the nested-quantifier
+  check sees a quantifier anywhere in a repeated group, not only right
+  before its `)`, so `(a+a)+b`, `(a*b)*c` and `(?:a+b)+` are refused; and a
+  quantified alternation, `(a|b)*` or `(a|b)+`, is refused, as on Spark and
+  in the other libraries of the family.
+- SQLite: arithmetic on a timestamp literal with a fraction of a second
+  keeps the fraction: `timestamp("2024-03-08T15:25:07.500Z") +
+  duration("1s")` is `strftime('%Y-%m-%d %H:%M:%f',
+  strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
+  for an interval on a timestamp too, where `datetime(x, m)` dropped the
+  fraction and the sum equalled no literal with one. Where the modifier
+  may land on a whole second (a duration of milliseconds, `'+0.5 seconds'`,
+  or an interval whose quantity is not an integer literal) the sum is
+  `replace(strftime(...), '.000', '')`, which equals a whole-second literal.
+  Arithmetic on anything else keeps `datetime(x, m)`.
 
 ## [0.1.0] - 2026-12-21
 

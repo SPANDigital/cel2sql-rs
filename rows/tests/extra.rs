@@ -137,3 +137,55 @@ fn a_timestamp_literal_keeps_its_milliseconds() {
         &[23],
     );
 }
+
+#[test]
+fn arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
+    // On SQLite datetime(x, m) dropped the fraction of the literal: the sum
+    // equalled no stored value and no literal with that fraction.
+    let options = people().schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("id", "int"),
+            FieldSchema::new("created_at", "timestamp"),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"created_at == timestamp("2024-03-08T15:25:06.123Z") + duration("1s")"#,
+            &[23][..],
+        ),
+        (
+            r#"created_at == timestamp("2024-03-08T16:25:07.123Z") - duration("1h")"#,
+            &[23],
+        ),
+        (
+            r#"created_at == timestamp("2024-03-09T15:25:07.123Z") - interval(1, DAY)"#,
+            &[23],
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z") && id == 23"#,
+            &[23],
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:09.500Z") - duration("1s") == timestamp("2024-03-08T15:25:08.500Z") && id == 23"#,
+            &[23],
+        ),
+        // A duration of milliseconds (SQLite '+0.5 seconds') keeps the
+        // fraction, and a sum on a whole second equals a whole-second literal
+        // and a stored whole second.
+        (
+            r#"created_at == timestamp("2024-03-08T15:25:06.623Z") + duration("500ms")"#,
+            &[23],
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") == timestamp("2024-03-08T15:25:08Z") && id == 23"#,
+            &[23],
+        ),
+        (
+            r#"created_at == timestamp("2024-06-01T11:59:59.500Z") + duration("500ms") + duration("1h") - duration("1h") && id > 26"#,
+            &[27, 28, 29],
+        ),
+    ] {
+        check(cel, options.clone(), want);
+    }
+}

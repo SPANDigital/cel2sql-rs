@@ -145,63 +145,6 @@ fn element_type(type_name: &str) -> String {
     .to_string()
 }
 
-/// Whether the character at `i` follows a backslash.
-fn escaped(chars: &[char], i: usize) -> bool {
-    i > 0 && chars[i - 1] == '\\'
-}
-
-/// A quantifier on a group that holds one, such as `(a+)+` (ReDoS).
-fn has_nested_quantifier(chars: &[char]) -> bool {
-    let mut stack: Vec<bool> = Vec::new();
-    for (i, &ch) in chars.iter().enumerate() {
-        if escaped(chars, i) {
-            continue;
-        }
-        match ch {
-            '(' => stack.push(false),
-            ')' => {
-                let Some(inner) = stack.pop() else { continue };
-                let next = chars.get(i + 1).copied();
-                if inner && matches!(next, Some('*' | '+' | '?' | '{')) {
-                    return true;
-                }
-                if inner {
-                    if let Some(top) = stack.last_mut() {
-                        *top = true;
-                    }
-                }
-            }
-            // The `?` of `(?:` or `(?i)` opens a group; it is not a quantifier.
-            '?' if i > 0 && chars[i - 1] == '(' && !escaped(chars, i - 1) => {}
-            '*' | '+' | '?' | '{' => {
-                if let Some(top) = stack.last_mut() {
-                    *top = true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-/// `\([^)]*\|[^)]*\)[*+]`: a quantified alternation.
-fn has_quantified_alternation(pattern: &str) -> bool {
-    let b = pattern.as_bytes();
-    for start in 0..b.len() {
-        if b[start] != b'(' {
-            continue;
-        }
-        let Some(len) = b[start + 1..].iter().position(|&c| c == b')') else {
-            continue;
-        };
-        let close = start + 1 + len;
-        if b[start + 1..close].contains(&b'|') && matches!(b.get(close + 1), Some(b'*' | b'+')) {
-            return true;
-        }
-    }
-    false
-}
-
 /// The flag letters of each `(?flags)` or `(?flags:` group.
 fn inline_flag_groups(pattern: &str) -> Vec<&str> {
     let mut groups = Vec::new();
@@ -220,24 +163,29 @@ fn inline_flag_groups(pattern: &str) -> Vec<&str> {
 }
 
 /// A structural check standing in for compiling the pattern (the Python
-/// library compiles it with `re`): balanced parentheses and brackets, and no
-/// trailing backslash.
-fn compiles(chars: &[char]) -> bool {
-    let mut depth = 0i32;
-    let mut in_class = false;
+/// library compiles it with `re`): no trailing backslash, every bracket
+/// expression closed, and balanced parentheses outside them (read on
+/// `masked`, the pattern masked by `util::mask_regex_literals`).
+fn compiles(chars: &[char], masked: &str) -> bool {
     let mut i = 0;
     while i < chars.len() {
-        match chars[i] {
-            '\\' => {
-                if i + 1 == chars.len() {
-                    return false;
-                }
-                i += 1;
+        if chars[i] == '\\' {
+            if i + 1 == chars.len() {
+                return false;
             }
-            '[' if !in_class => in_class = true,
-            ']' if in_class => in_class = false,
-            '(' if !in_class => depth += 1,
-            ')' if !in_class => {
+            i += 1;
+        }
+        i += 1;
+    }
+    // The mask leaves only an unterminated bracket expression's `[`.
+    if masked.contains('[') {
+        return false;
+    }
+    let mut depth = 0i32;
+    for ch in masked.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
                 depth -= 1;
                 if depth < 0 {
                     return false;
@@ -245,9 +193,8 @@ fn compiles(chars: &[char]) -> bool {
             }
             _ => {}
         }
-        i += 1;
     }
-    depth == 0 && !in_class
+    depth == 0
 }
 
 /// Validates an RE2 pattern and passes it to Spark unchanged: Java's regex
@@ -260,52 +207,51 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
             chars.len()
         )));
     }
-    if !compiles(&chars) {
+    // The structural checks read the pattern with each bracket expression,
+    // escape and quoted text as one ordinary character: a `)` inside `[...]`
+    // does not close a group, and `([)*a]+)+b` is `([...]+)+b`.
+    let masked = util::mask_regex_literals(pattern);
+    if !compiles(&chars, &masked) {
         return Err(invalid("regex pattern does not compile"));
     }
-    if pattern.contains("(?=") || pattern.contains("(?!") {
+    if masked.contains("(?=") || masked.contains("(?!") {
         return Err(invalid(
             "lookahead assertions are not supported in Spark regex",
         ));
     }
-    if pattern.contains("(?<=") || pattern.contains("(?<!") {
+    if masked.contains("(?<=") || masked.contains("(?<!") {
         return Err(invalid(
             "lookbehind assertions are not supported in Spark regex",
         ));
     }
-    if pattern.contains("(?P<") {
+    if masked.contains("(?P<") {
         return Err(invalid(
             "named capture groups are not supported in Spark regex",
         ));
     }
-    if chars
+    let masked_chars: Vec<char> = masked.chars().collect();
+    if masked_chars
         .windows(2)
         .any(|w| matches!(w[0], '*' | '+') && matches!(w[1], '*' | '+'))
-        || has_nested_quantifier(&chars)
+        || util::has_nested_quantifier(&masked)
     {
         return Err(invalid(
             "regex contains catastrophic nested quantifiers that could cause ReDoS",
         ));
     }
-    let groups = (0..chars.len())
-        .filter(|&i| chars[i] == '(' && !escaped(&chars, i))
-        .count();
-    if groups > MAX_GROUPS {
+    if masked.matches('(').count() > MAX_GROUPS {
         return Err(invalid(&format!(
             "regex contains more than {MAX_GROUPS} capture groups"
         )));
     }
-    if has_quantified_alternation(pattern) {
+    if util::has_quantified_alternation(&masked) {
         return Err(invalid(
             "regex contains quantified alternation that could cause ReDoS",
         ));
     }
     let (mut depth, mut max_depth) = (0i32, 0i32);
-    for i in 0..chars.len() {
-        if escaped(&chars, i) {
-            continue;
-        }
-        match chars[i] {
+    for ch in masked.chars() {
+        match ch {
             '(' => {
                 depth += 1;
                 max_depth = max_depth.max(depth);
@@ -319,10 +265,10 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
             "nesting depth exceeds limit of {MAX_NESTING_DEPTH}"
         )));
     }
-    if inline_flag_groups(pattern)
+    if inline_flag_groups(&masked)
         .iter()
         .any(|flags| flags.chars().any(|f| f != 'i'))
-        || pattern.contains("(?-")
+        || masked.contains("(?-")
     {
         return Err(invalid(
             "inline flags other than (?i) are not supported in Spark regex",
@@ -792,6 +738,27 @@ mod tests {
         // A quantifier inside the group is still seen, and so is `\(?`.
         for bad in ["(?:a+)+", "(?:a?)*", "(?:\\(?)+"] {
             assert!(convert_re2_to_spark(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_bracket_expression_is_one_character() {
+        for bad in [
+            r"([)*a]+)+b",
+            r"([]a)]+)+b",
+            r"(a|[)a])*b",
+            r"(a+a)+b",
+            "([a",
+            "a)",
+        ] {
+            assert!(convert_re2_to_spark(bad).is_err(), "{bad}");
+        }
+        for good in [r"([+])+", r"\++", r"[(?=]x", r"[]a)]x", r"(\p{L})+"] {
+            assert_eq!(
+                convert_re2_to_spark(good).unwrap(),
+                (good.to_string(), false),
+                "{good}"
+            );
         }
     }
 }

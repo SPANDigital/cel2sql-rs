@@ -328,6 +328,119 @@ fn sqlite_timestamp_literals_keep_milliseconds() {
 }
 
 #[test]
+fn sqlite_arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
+    const F: &str = "'%Y-%m-%d %H:%M:%f'";
+    let sqlite = Options::new().dialect(Dialect::Sqlite).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("age", "int"),
+            FieldSchema::new("created_at", "timestamp"),
+        ]),
+    );
+    let cases: &[(&str, String)] = &[
+        // datetime() would drop the fraction of the literal.
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
+            format!(
+                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds') = strftime({F}, '2024-03-08T15:25:08.500Z')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") - duration("-1h")"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, strftime({F}, '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '+'||1||' days')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '-'||1||' days')"
+            ),
+        ),
+        // A duration of milliseconds ('+0.5 seconds') or an interval whose
+        // quantity may have a fraction can land on a whole second, which
+        // strftime writes as .000: it is taken off, so the sum equals a
+        // whole-second literal, datetime(s).
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") == timestamp("2024-03-08T15:25:08Z")"#,
+            format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '') = datetime('2024-03-08T15:25:08Z')"
+            ),
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s") > created_at"#,
+            format!(
+                "replace(strftime({F}, replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), '.000', '') > created_at"
+            ),
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND) > created_at"#,
+            format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds'), '.000', '') > created_at"
+            ),
+        ),
+        // Arithmetic on anything else keeps datetime() (SPEC.md, "Intervals").
+        (
+            r#"created_at + duration("1s") < timestamp("2024-01-01T00:20:00.600Z")"#,
+            format!(
+                "datetime(created_at, '+1 seconds') < strftime({F}, '2024-01-01T00:20:00.600Z')"
+            ),
+        ),
+        (
+            r#"timestamp("2024-01-01T00:20:00Z") + duration("1s") > created_at"#,
+            "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at".to_string(),
+        ),
+        (
+            r#"timestamp(name) + duration("1s") > created_at"#,
+            "datetime(datetime(name), '+1 seconds') > created_at".to_string(),
+        ),
+    ];
+    for (cel, want) in cases {
+        assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
+    }
+    let bound = convert_parameterized(
+        r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        bound.sql,
+        format!("strftime({F}, strftime({F}, ?), '+1 seconds') = strftime({F}, ?)")
+    );
+    assert_eq!(
+        bound.params,
+        vec![
+            Value::String("2024-03-08T15:25:07.500Z".into()),
+            Value::String("2024-03-08T15:25:08.500Z".into()),
+        ]
+    );
+    // A bound interval quantity may have a fraction.
+    let bound = convert_parameterized(
+        r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        bound.sql,
+        format!("created_at < replace(strftime({F}, strftime({F}, ?), (?)||' days'), '.000', '')")
+    );
+    assert_eq!(
+        bound.params,
+        vec![
+            Value::String("2023-12-31T00:20:00.600Z".into()),
+            Value::Int(1),
+        ]
+    );
+}
+
+#[test]
 fn sqlite_computed_list_indexes_are_parenthesized() {
     // || binds more tightly than + on SQLite.
     assert_eq!(
@@ -361,6 +474,68 @@ fn regex_patterns_pass_through_but_postgresql_class_escapes() {
         convert(r#"name.matches("a\\B[\\d-]\\d")"#, &on(Dialect::PostgreSql)).unwrap(),
         r"name ~ 'a\Y[\d-][[:digit:]]'"
     );
+}
+
+/// The dialects that convert `matches()`.
+const REGEX_DIALECTS: [Dialect; 6] = [
+    Dialect::PostgreSql,
+    Dialect::MySql,
+    Dialect::DuckDb,
+    Dialect::BigQuery,
+    Dialect::Spark,
+    Dialect::OpenSearch,
+];
+
+#[test]
+fn the_regex_guard_reads_a_bracket_expression_as_one_character() {
+    // Each of these repeats a group that holds a quantifier, or an
+    // alternation: a ( ) | or quantifier inside [...] is a member of the set,
+    // not syntax, and read as syntax the ) of ([)*a]+)+b closed its group.
+    let refused = [
+        r"([)*a]+)+b",
+        r"(?:[)*a]+)+b",
+        r"([^)]+)+b",
+        r"([]a)]+)+b",
+        r"([^])a]+)+b",
+        r"([[:alpha:])]+)+b",
+        r"([\])a]+)+b",
+        // \Q[\E is one literal [, and opens no bracket expression.
+        r"\Q[\E(a+)+]",
+        // Quantified alternations.
+        r"(a|[)a])*b",
+        r"(a|a)*b",
+        // A quantifier that is not right before the ) of the group.
+        r"(a+a)+b",
+        r"(a*b)*c",
+        r"(?:a+b)+",
+        r"(a{2}b)+",
+    ];
+    let accepted = [
+        r"([+])+",    // a + in a bracket expression is a member
+        r"\++",       // one or more literal +
+        r"[(?=]x",    // a set of (, ? and =, not a lookahead
+        r"[(?:]",     // a set of (, ? and :, not a group
+        r"[(?P<]x",   // not a named group
+        r"(\+a)+",    // an escaped + is no quantifier
+        r"(\p{L})+",  // the braces of an escape are no quantifier
+        r"(\x{41})+", // nor are these
+        r"(a|b)?c",   // an optional alternation does not repeat
+        r"(abc)+",
+        r"a+b+c+",
+    ];
+    for dialect in REGEX_DIALECTS {
+        for pattern in refused {
+            let err = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidRegex(_)),
+                "{dialect:?} {pattern}: {err}"
+            );
+        }
+        for pattern in accepted {
+            let got = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect));
+            assert!(got.is_ok(), "{dialect:?} {pattern}: {got:?}");
+        }
+    }
 }
 
 #[test]

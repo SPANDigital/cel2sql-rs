@@ -311,25 +311,143 @@ const MAX_REGEX_LENGTH: usize = 500;
 const MAX_REGEX_GROUPS: usize = 20;
 const MAX_REGEX_NESTING: usize = 10;
 
-/// Whether `pattern` has a group holding a quantifier that is itself
-/// quantified, such as `(a+)+`: `\([^)]*[+*?]\)[+*?]`.
-fn has_nested_quantifier(pattern: &str) -> bool {
-    let b = pattern.as_bytes();
+/// The index just past the escape whose backslash is at `chars[i]`, a braced
+/// argument included: `\p{Greek}`, `\x{41}`.
+fn skip_regex_escape(chars: &[char], i: usize) -> usize {
+    if matches!(chars.get(i + 1), Some('p' | 'P' | 'x')) && chars.get(i + 2) == Some(&'{') {
+        if let Some(k) = (i + 3..chars.len()).find(|&k| chars[k] == '}') {
+            return k + 1;
+        }
+    }
+    (i + 2).min(chars.len())
+}
+
+/// The index of the `]` that closes the bracket expression opening at
+/// `chars[start]`, or `None` if none does. A `]` right after `[` or `[^` is
+/// a member, and so are a class such as `[:alpha:]` and an escaped character.
+fn regex_bracket_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'^') {
+        i += 1;
+    }
+    if chars.get(i) == Some(&']') {
+        i += 1;
+    }
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i = skip_regex_escape(chars, i),
+            ']' => return Some(i),
+            '[' if chars.get(i + 1) == Some(&':') => {
+                i = (i + 2..chars.len().saturating_sub(1))
+                    .find(|&k| chars[k] == ':' && chars[k + 1] == ']')
+                    .map_or(i + 1, |k| k + 2);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// `pattern` with each piece that matches a character, and holds no group,
+/// alternation or quantifier, replaced by the single character `x`.
+///
+/// The pieces are a bracket expression, from `[` to the `]` that closes it
+/// (see `regex_bracket_end`); an escape such as `\(` or `\d`, with its braces
+/// for `\p{Greek}` and `\x{41}`; and quoted text, from `\Q` to `\E` or the
+/// end. The structural ReDoS checks read the result: a `(`, `)`, `|` or
+/// quantifier inside `[...]` is a member of the set, not syntax, and read as
+/// syntax it could close a group early and hide a nested quantifier
+/// (`([)*a]+)+b` is `([...]+)+b`). An unterminated bracket expression is left
+/// as it stands.
+pub(crate) fn mask_regex_literals(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len());
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => {
+                i = if chars.get(i + 1) == Some(&'Q') {
+                    (i + 2..chars.len().saturating_sub(1))
+                        .find(|&j| chars[j] == '\\' && chars[j + 1] == 'E')
+                        .map_or(chars.len(), |j| j + 2)
+                } else {
+                    skip_regex_escape(&chars, i)
+                };
+                out.push('x');
+            }
+            '[' => match regex_bracket_end(&chars, i) {
+                Some(end) => {
+                    out.push('x');
+                    i = end + 1;
+                }
+                None => {
+                    out.extend(&chars[i..]);
+                    break;
+                }
+            },
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a quantified group of `masked` (a pattern masked by
+/// `mask_regex_literals`) holds a quantifier anywhere in it, the `(a+)+`
+/// shape that backtracks catastrophically: `(a+a)+b` too. The `?` of `(?:`
+/// and `(?i)` opens a group and is no quantifier.
+pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
+    let chars: Vec<char> = masked.chars().collect();
+    // Per open group: whether it has seen a quantifier.
+    let mut stack: Vec<bool> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => {
+                stack.push(false);
+                if chars.get(i + 1) == Some(&'?') {
+                    i += 1;
+                }
+            }
+            ')' => {
+                if let Some(inner) = stack.pop() {
+                    if inner && matches!(chars.get(i + 1), Some('*' | '+' | '?' | '{')) {
+                        return true;
+                    }
+                    if inner {
+                        if let Some(top) = stack.last_mut() {
+                            *top = true;
+                        }
+                    }
+                }
+            }
+            '*' | '+' | '?' | '{' => {
+                if let Some(top) = stack.last_mut() {
+                    *top = true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether `masked` (a pattern masked by `mask_regex_literals`) repeats a
+/// group holding an alternation, `(a|a)*b`: `\([^)]*\|[^)]*\)[*+]`.
+pub(crate) fn has_quantified_alternation(masked: &str) -> bool {
+    let b = masked.as_bytes();
     for start in 0..b.len() {
         if b[start] != b'(' {
             continue;
         }
-        let mut i = start + 1;
-        while i < b.len() && b[i] != b')' {
-            i += 1;
-        }
-        // b[start+1..i] has no ')'; the regex needs a quantifier just before ')'.
-        if i < b.len()
-            && i > start + 1
-            && matches!(b[i - 1], b'+' | b'*' | b'?')
-            && i + 1 < b.len()
-            && matches!(b[i + 1], b'+' | b'*' | b'?')
-        {
+        let Some(len) = b[start + 1..].iter().position(|&c| c == b')') else {
+            continue;
+        };
+        let close = start + 1 + len;
+        if b[start + 1..close].contains(&b'|') && matches!(b.get(close + 1), Some(b'*' | b'+')) {
             return true;
         }
     }
@@ -353,30 +471,38 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
         Some(rest) => (rest, true),
         None => (re2, false),
     };
-    if pattern.contains("(?=")
-        || pattern.contains("(?!")
-        || pattern.contains("(?<")
-        || pattern.contains("(?P<")
+    // The structural checks read the pattern with each bracket expression,
+    // escape and quoted text as one ordinary character (mask_regex_literals).
+    let masked = mask_regex_literals(pattern);
+    if masked.contains("(?=")
+        || masked.contains("(?!")
+        || masked.contains("(?<")
+        || masked.contains("(?P<")
     {
         return Err(Error::InvalidRegex(format!(
             "pattern contains lookaround or named captures: {re2}"
         )));
     }
     for flag in ["(?i", "(?m", "(?s", "(?x"] {
-        if pattern.contains(flag) {
+        if masked.contains(flag) {
             return Err(Error::InvalidRegex(format!(
                 "pattern contains inline flags: {re2}"
             )));
         }
     }
-    if has_nested_quantifier(pattern) {
+    if has_nested_quantifier(&masked) {
         return Err(Error::InvalidRegex(format!(
             "potential ReDoS: nested quantifiers in {re2}"
         )));
     }
+    if has_quantified_alternation(&masked) {
+        return Err(Error::InvalidRegex(format!(
+            "potential ReDoS: quantified alternation in {re2}"
+        )));
+    }
     let mut depth = 0usize;
     let mut max_depth = 0usize;
-    for c in pattern.chars() {
+    for c in masked.chars() {
         match c {
             '(' => {
                 depth += 1;
@@ -391,7 +517,7 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
             "pattern nesting depth {max_depth} exceeds limit {MAX_REGEX_NESTING}"
         )));
     }
-    let groups = pattern.matches('(').count() - pattern.matches("(?:").count();
+    let groups = masked.matches('(').count() - masked.matches("(?:").count();
     if groups > MAX_REGEX_GROUPS {
         return Err(Error::InvalidRegex(format!(
             "pattern has {groups} groups, limit is {MAX_REGEX_GROUPS}"
@@ -619,5 +745,29 @@ mod tests {
         assert!(validate_regex_common("(?:ab)+").is_ok());
         assert!(validate_regex_common("(?:a+)+").is_err());
         assert!(validate_regex_common("a+").is_ok());
+        // A quantifier anywhere in the group, not only before its `)`.
+        assert!(validate_regex_common("(a+a)+b").is_err());
+        assert!(validate_regex_common("(a*b)*c").is_err());
+        // A quantified alternation.
+        assert!(validate_regex_common("(a|b)+").is_err());
+        assert!(validate_regex_common("(a|b)?c").is_ok());
+    }
+
+    #[test]
+    fn the_mask_reads_bracket_expressions_escapes_and_quotes_as_one_character() {
+        for (pattern, want) in [
+            (r"([)*a]+)+b", "(x+)+b"),
+            (r"([^])a]+)+b", "(x+)+b"),
+            (r"([]a)]+)+b", "(x+)+b"),
+            (r"([[:alpha:])]+)+b", "(x+)+b"),
+            (r"([\])a]+)+b", "(x+)+b"),
+            (r"\Q[\E(a+)+]", "x(a+)+]"),
+            (r"(\p{L})+", "(x)+"),
+            (r"\x{41}\++", "xx+"),
+            (r"\Q(a+)+", "x"),
+            (r"([a", "([a"), // unterminated: left as it stands
+        ] {
+            assert_eq!(mask_regex_literals(pattern), want, "{pattern}");
+        }
     }
 }
