@@ -539,6 +539,50 @@ fn the_regex_guard_reads_a_bracket_expression_as_one_character() {
 }
 
 #[test]
+fn a_quantified_alternation_in_nested_groups_is_refused() {
+    // A group that holds an alternation, at its own level or in a group
+    // nested in it, and repeats without bound (*, +, {n,}, {n,m}). The check
+    // saw a | only in a group with no ) between it and the quantified ).
+    let refused = [
+        r"(a|(aa))+b",
+        r"((aa)|a)+b",
+        r"(x(a|aa))+b",
+        r"(a|(?:aa))+b",
+        r"(?:a|(?:aa))*b",
+        r"(?:(?:aa)|a)+b",
+        r"(a|(?:aa)){1,}b",
+        r"(a|aa){2,}b",
+        r"(a|aa){2,5}b",
+        r"(a|a)*b",
+    ];
+    let accepted = [
+        r"(?:ab)+",
+        r"(abc)+",
+        r"a+b+c+",
+        r"(a|b){3}",  // a bounded repetition of an alternation
+        r"(a|b)?",    // an optional alternation
+        r"(?:a|b)c+", // an alternation that does not repeat
+        r"a|b+",      // a | outside every group
+        r"((a)(b))+", // nested groups without an alternation
+        r"([|]a)+",   // a | in a bracket expression
+        r"(\|a)+",    // an escaped |
+    ];
+    for dialect in REGEX_DIALECTS {
+        for pattern in refused {
+            let err = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect)).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRegex(m) if m.contains("quantified alternation")),
+                "{dialect:?} {pattern}: {err}"
+            );
+        }
+        for pattern in accepted {
+            let got = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect));
+            assert!(got.is_ok(), "{dialect:?} {pattern}: {got:?}");
+        }
+    }
+}
+
+#[test]
 fn spark_accepts_a_quantified_non_capturing_group() {
     assert_eq!(
         convert(r#"name.matches("(?:ab)+")"#, &on(Dialect::Spark)).unwrap(),

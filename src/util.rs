@@ -435,23 +435,59 @@ pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
     false
 }
 
-/// Whether `masked` (a pattern masked by `mask_regex_literals`) repeats a
-/// group holding an alternation, `(a|a)*b`: `\([^)]*\|[^)]*\)[*+]`.
+/// Whether a group of `masked` (a pattern masked by `mask_regex_literals`)
+/// that holds an alternation, at its own level or in a group nested in it,
+/// repeats without bound: it is followed by `*`, `+` or a `{n,}` / `{n,m}`
+/// repetition.
+///
+/// `(a|aa)+b`, `(a|(?:aa))+b` and `(x(a|aa))+b` each try every way of
+/// splitting a run of `a` among the alternatives. A `|` outside every group
+/// (`a|b+`), an alternation in a group that does not repeat (`(?:a|b)c+`)
+/// and a bounded repetition (`(a|b){3}`, `(a|b)?`) are not refused. The
+/// masking makes a `|` in a bracket expression or after a backslash an
+/// ordinary character.
 pub(crate) fn has_quantified_alternation(masked: &str) -> bool {
-    let b = masked.as_bytes();
-    for start in 0..b.len() {
-        if b[start] != b'(' {
-            continue;
+    let chars: Vec<char> = masked.chars().collect();
+    // Per open group: whether it holds an alternation.
+    let mut stack: Vec<bool> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '(' => stack.push(false),
+            '|' => {
+                if let Some(top) = stack.last_mut() {
+                    *top = true;
+                }
+            }
+            ')' => {
+                let alternates = stack.pop() == Some(true);
+                if alternates && unbounded_repeat_at(&chars, i + 1) {
+                    return true;
+                }
+                // The enclosing group holds the alternation too.
+                if let (true, Some(top)) = (alternates, stack.last_mut()) {
+                    *top = true;
+                }
+            }
+            _ => {}
         }
-        let Some(len) = b[start + 1..].iter().position(|&c| c == b')') else {
-            continue;
-        };
-        let close = start + 1 + len;
-        if b[start + 1..close].contains(&b'|') && matches!(b.get(close + 1), Some(b'*' | b'+')) {
-            return true;
-        }
+        i += 1;
     }
     false
+}
+
+/// Whether `chars[i..]` opens with `*`, `+` or a counted repetition with a
+/// comma, `{n,}` or `{n,m}`.
+fn unbounded_repeat_at(chars: &[char], i: usize) -> bool {
+    match chars.get(i) {
+        Some('*' | '+') => true,
+        Some('{') => chars[i..]
+            .iter()
+            .position(|&c| c == '}')
+            .is_some_and(|end| chars[i..i + end].contains(&',')),
+        _ => false,
+    }
 }
 
 /// The checks every dialect applies to a literal RE2 pattern, and its leading
@@ -751,6 +787,44 @@ mod tests {
         // A quantified alternation.
         assert!(validate_regex_common("(a|b)+").is_err());
         assert!(validate_regex_common("(a|b)?c").is_ok());
+    }
+
+    #[test]
+    fn the_quantified_alternation_check_follows_nested_groups() {
+        for pattern in [
+            r"(a|(aa))+b",
+            r"((aa)|a)+b",
+            r"(x(a|aa))+b",
+            r"(a|(?:aa))+b",
+            r"(?:a|(?:aa))*b",
+            r"(?:(?:aa)|a)+b",
+            r"(a|(?:aa)){1,}b",
+            r"(a|aa){2,}b",
+            r"(a|aa){2,5}b",
+            r"(a|a)*b",
+        ] {
+            assert!(
+                has_quantified_alternation(&mask_regex_literals(pattern)),
+                "{pattern}"
+            );
+        }
+        for pattern in [
+            r"(?:ab)+",
+            r"(abc)+",
+            r"a+b+c+",
+            r"(a|b){3}",
+            r"(a|b)?",
+            r"(?:a|b)c+",
+            r"a|b+",
+            r"((a)(b))+",
+            r"([|]a)+",
+            r"(\|a)+",
+        ] {
+            assert!(
+                !has_quantified_alternation(&mask_regex_literals(pattern)),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]
