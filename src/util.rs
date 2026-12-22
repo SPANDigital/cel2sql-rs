@@ -413,7 +413,7 @@ pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
             }
             ')' => {
                 if let Some(inner) = stack.pop() {
-                    if inner && matches!(chars.get(i + 1), Some('*' | '+' | '?' | '{')) {
+                    if inner && quantifier_at(&chars, i + 1) {
                         return true;
                     }
                     if inner {
@@ -423,7 +423,7 @@ pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
                     }
                 }
             }
-            '*' | '+' | '?' | '{' => {
+            '*' | '+' | '?' | '{' if quantifier_at(&chars, i) => {
                 if let Some(top) = stack.last_mut() {
                     *top = true;
                 }
@@ -442,9 +442,10 @@ pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
 ///
 /// `(a|aa)+b`, `(a|(?:aa))+b` and `(x(a|aa))+b` each try every way of
 /// splitting a run of `a` among the alternatives. A `|` outside every group
-/// (`a|b+`), an alternation in a group that does not repeat (`(?:a|b)c+`)
-/// and a bounded repetition (`(a|b){3}`, `(a|b)?`) are not refused. The
-/// masking makes a `|` in a bracket expression or after a backslash an
+/// (`a|b+`), an alternation in a group that does not repeat (`(?:a|b)c+`),
+/// a bounded repetition (`(a|b){3}`, `(a|b)?`) and a brace that opens no
+/// counted repetition (`(a|b){red,blue}`, which RE2 reads as literal text)
+/// are not refused. The masking makes a `|` in a bracket expression or after a backslash an
 /// ordinary character.
 pub(crate) fn has_quantified_alternation(masked: &str) -> bool {
     let chars: Vec<char> = masked.chars().collect();
@@ -482,12 +483,41 @@ pub(crate) fn has_quantified_alternation(masked: &str) -> bool {
 fn unbounded_repeat_at(chars: &[char], i: usize) -> bool {
     match chars.get(i) {
         Some('*' | '+') => true,
-        Some('{') => chars[i..]
-            .iter()
-            .position(|&c| c == '}')
-            .is_some_and(|end| chars[i..i + end].contains(&',')),
-        _ => false,
+        _ => counted_repeat_at(chars, i) == Some(true),
     }
+}
+
+/// Whether `chars[i..]` opens with a quantifier: `*`, `+`, `?` or a counted
+/// repetition, `{n}`, `{n,}` or `{n,m}`.
+fn quantifier_at(chars: &[char], i: usize) -> bool {
+    matches!(chars.get(i), Some('*' | '+' | '?')) || counted_repeat_at(chars, i).is_some()
+}
+
+/// When `chars[i..]` opens with a counted repetition, `{n}`, `{n,}` or
+/// `{n,m}`, whether it has a comma. RE2 reads any other brace, such as
+/// `{red,blue}`, `{,3}` or `{2,x}`, as literal text: `None`.
+fn counted_repeat_at(chars: &[char], i: usize) -> Option<bool> {
+    if chars.get(i) != Some(&'{') {
+        return None;
+    }
+    let digits = |from: usize| {
+        chars[from..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
+    let mut j = i + 1;
+    let n = digits(j);
+    if n == 0 {
+        return None;
+    }
+    j += n;
+    let comma = chars.get(j) == Some(&',');
+    if comma {
+        j += 1;
+        j += digits(j);
+    }
+    (chars.get(j) == Some(&'}')).then_some(comma)
 }
 
 /// The checks every dialect applies to a literal RE2 pattern, and its leading
@@ -787,6 +817,11 @@ mod tests {
         // A quantified alternation.
         assert!(validate_regex_common("(a|b)+").is_err());
         assert!(validate_regex_common("(a|b)?c").is_ok());
+        // A brace that opens no counted repetition is literal text in RE2,
+        // not a quantifier.
+        assert!(validate_regex_common("(a{2}b)+").is_err());
+        assert!(validate_regex_common("(a{x}b)+").is_ok());
+        assert!(validate_regex_common("(a+){x}").is_ok());
     }
 
     #[test]
@@ -799,6 +834,7 @@ mod tests {
             r"(?:a|(?:aa))*b",
             r"(?:(?:aa)|a)+b",
             r"(a|(?:aa)){1,}b",
+            r"(a|(aa)){1,}b",
             r"(a|aa){2,}b",
             r"(a|aa){2,5}b",
             r"(a|a)*b",
@@ -819,7 +855,13 @@ mod tests {
             r"((a)(b))+",
             r"([|]a)+",
             r"(\|a)+",
+            // A brace that opens no counted repetition is literal text in RE2.
+            r"(a|b){red,blue}",
+            r"(a|b){,3}x",
+            r"(a|b){x}",
+            r"(a|b){2,x}",
         ] {
+            assert!(validate_regex_common(pattern).is_ok(), "{pattern}");
             assert!(
                 !has_quantified_alternation(&mask_regex_literals(pattern)),
                 "{pattern}"
