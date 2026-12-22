@@ -297,10 +297,29 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
-    fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
-        c.w("JSON_VALUE(");
+    fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
+        self.write_json_path_existence(c, is_jsonb, base, &[field.to_string()])
+    }
+
+    /// `JSON_QUERY(x, '$.a.b') IS NOT NULL`: on a JSON value JSON_QUERY gives
+    /// the JSON value null for a key whose value is JSON null, and SQL NULL
+    /// only for a missing key; JSON_VALUE gives SQL NULL for both, and for an
+    /// object or array (SPEC.md "has() on BigQuery and Spark").
+    fn write_json_path_existence(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        base: F,
+        keys: &[String],
+    ) -> R {
+        let path = keys
+            .iter()
+            .map(|k| escape_key(k))
+            .collect::<Vec<_>>()
+            .join(".");
+        c.w("JSON_QUERY(");
         base(c)?;
-        c.w(&format!(", '$.{}') IS NOT NULL", escape_key(field)));
+        c.w(&format!(", '$.{path}') IS NOT NULL"));
         Ok(())
     }
 

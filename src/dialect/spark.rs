@@ -514,10 +514,36 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
-    fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
-        c.w("get_json_object(");
-        base(c)?;
-        c.w(&format!(", '$.{}') IS NOT NULL", field.replace('\'', "''")));
+    fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
+        self.write_json_path_existence(c, is_jsonb, base, &[field.to_string()])
+    }
+
+    /// `array_contains(json_object_keys(x), 'k')`, with the parent object of
+    /// a path read by `get_json_object(x, '$.a')`: get_json_object gives NULL
+    /// for a key whose value is JSON null, so the key is looked up among its
+    /// parent's keys (SPEC.md "has() on BigQuery and Spark"). A missing
+    /// parent makes the test NULL.
+    fn write_json_path_existence(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        base: F,
+        keys: &[String],
+    ) -> R {
+        let quote = |k: &String| k.replace('\'', "''");
+        let Some((last, parents)) = keys.split_last() else {
+            return Err(Error::InvalidArguments("has() needs a key".into()));
+        };
+        c.w("array_contains(json_object_keys(");
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            let path = parents.iter().map(quote).collect::<Vec<_>>().join(".");
+            c.w("get_json_object(");
+            base(c)?;
+            c.w(&format!(", '$.{path}')"));
+        }
+        c.w(&format!("), '{}')", quote(last)));
         Ok(())
     }
 

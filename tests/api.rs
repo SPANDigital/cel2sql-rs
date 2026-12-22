@@ -337,13 +337,13 @@ fn sqlite_computed_list_indexes_are_parenthesized() {
 }
 
 #[test]
-fn regex_rewriting_leaves_bracket_expressions_and_escapes_alone() {
-    // [(?:] matches (, ? or :, and \(?: is an optional ( and then :.
+fn regex_patterns_pass_through_but_postgresql_class_escapes() {
+    // Group openings are never rewritten; [(?:] matches (, ? or :.
     for (dialect, want) in [
-        (Dialect::MySql, r"name REGEXP '[(?:]x(y)'"),
-        (Dialect::DuckDb, "regexp_matches(name, '[(?:]x(y)')"),
-        (Dialect::BigQuery, "REGEXP_CONTAINS(name, '[(?:]x(y)')"),
-        (Dialect::PostgreSql, "name ~ '[(?:]x(y)'"),
+        (Dialect::MySql, r"name REGEXP '[(?:]x(?:y)'"),
+        (Dialect::DuckDb, "regexp_matches(name, '[(?:]x(?:y)')"),
+        (Dialect::BigQuery, "REGEXP_CONTAINS(name, '[(?:]x(?:y)')"),
+        (Dialect::PostgreSql, "name ~ '[(?:]x(?:y)'"),
     ] {
         assert_eq!(
             convert(r#"name.matches("[(?:]x(?:y)")"#, &on(dialect)).unwrap(),
@@ -355,6 +355,12 @@ fn regex_rewriting_leaves_bracket_expressions_and_escapes_alone() {
         convert(r#"name.matches("^\\(?:$")"#, &on(Dialect::MySql)).unwrap(),
         r"name REGEXP '^\\(?:$'"
     );
+    // PostgreSQL: \B is \Y, and a class escape in a bracket expression is
+    // left to the engine.
+    assert_eq!(
+        convert(r#"name.matches("a\\B[\\d-]\\d")"#, &on(Dialect::PostgreSql)).unwrap(),
+        r"name ~ 'a\Y[\d-][[:digit:]]'"
+    );
 }
 
 #[test]
@@ -362,5 +368,44 @@ fn spark_accepts_a_quantified_non_capturing_group() {
     assert_eq!(
         convert(r#"name.matches("(?:ab)+")"#, &on(Dialect::Spark)).unwrap(),
         "name RLIKE '(?:ab)+'"
+    );
+}
+
+#[test]
+fn has_of_a_deep_json_path_on_bigquery_and_spark() {
+    let options = |d| {
+        Options::new().dialect(d).schema(
+            "t",
+            Schema::new(vec![FieldSchema::new("doc", "json").json(true)]),
+        )
+    };
+    assert_eq!(
+        convert("has(t.doc.a.b.c)", &options(Dialect::BigQuery)).unwrap(),
+        "JSON_QUERY(t.doc, '$.a.b.c') IS NOT NULL"
+    );
+    assert_eq!(
+        convert("has(t.doc.a.b.c)", &options(Dialect::Spark)).unwrap(),
+        "array_contains(json_object_keys(get_json_object(t.doc, '$.a.b')), 'c')"
+    );
+}
+
+#[test]
+fn mysql_timestamp_literals_keep_their_fraction() {
+    let mysql = Options::new().dialect(Dialect::MySql);
+    for (literal, cast) in [
+        ("2024-01-01T10:00:00Z", "DATETIME"),
+        ("2024-01-01T10:00:00.000Z", "DATETIME"),
+        ("2024-01-01T10:00:00.5Z", "DATETIME(6)"),
+        ("2024-01-01T10:00:00.123456+02:00", "DATETIME(6)"),
+    ] {
+        assert_eq!(
+            convert(&format!("timestamp(\"{literal}\") > created_at"), &mysql).unwrap(),
+            format!("CAST('{literal}' AS {cast}) > created_at")
+        );
+    }
+    // Not a literal: the form cannot depend on the value.
+    assert_eq!(
+        convert("timestamp(name) > created_at", &mysql).unwrap(),
+        "CAST(name AS DATETIME) > created_at"
     );
 }

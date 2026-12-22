@@ -6,6 +6,28 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.17.0; every case passes on all seven
+  dialects (`gaps.yaml` is empty).
+- A regular expression reaches the engine as written: `(?:` is no longer
+  rewritten to `(` on PostgreSQL, MySQL, DuckDB or BigQuery. Only
+  PostgreSQL rewrites the Perl class escapes (`\d`, `\w`, `\s`, their
+  negations, `\b` to `\y`, `\B` to `\Y`), and never inside a bracket
+  expression, another escape or `\Q...\E`.
+
+### Fixed
+
+- MySQL: `timestamp()` of a literal with a fraction of a second is
+  `CAST(s AS DATETIME(6))`; `DATETIME` rounded the fraction away, so
+  `created_at == timestamp("...07.123Z")` selected nothing and
+  `getMilliseconds()` of the literal was 0.
+- BigQuery and Spark: `has()` of a JSON key is true for a key whose value
+  is JSON null, an object or an array: `JSON_QUERY(x, '$.a.b') IS NOT NULL`
+  and `array_contains(json_object_keys(...), 'k')`, in place of
+  `JSON_VALUE(...)` and `get_json_object(...) IS NOT NULL`, also under a
+  comprehension.
+
 ## [0.1.0] - 2026-12-21
 
 ### Added
