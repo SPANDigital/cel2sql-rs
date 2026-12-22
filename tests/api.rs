@@ -328,6 +328,119 @@ fn sqlite_timestamp_literals_keep_milliseconds() {
 }
 
 #[test]
+fn sqlite_arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
+    const F: &str = "'%Y-%m-%d %H:%M:%f'";
+    let sqlite = Options::new().dialect(Dialect::Sqlite).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("age", "int"),
+            FieldSchema::new("created_at", "timestamp"),
+        ]),
+    );
+    let cases: &[(&str, String)] = &[
+        // datetime() would drop the fraction of the literal.
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
+            format!(
+                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds') = strftime({F}, '2024-03-08T15:25:08.500Z')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") - duration("-1h")"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, strftime({F}, '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '+'||1||' days')"
+            ),
+        ),
+        (
+            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)"#,
+            format!(
+                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '-'||1||' days')"
+            ),
+        ),
+        // A duration of milliseconds ('+0.5 seconds') or an interval whose
+        // quantity may have a fraction can land on a whole second, which
+        // strftime writes as .000: it is taken off, so the sum equals a
+        // whole-second literal, datetime(s).
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") == timestamp("2024-03-08T15:25:08Z")"#,
+            format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '') = datetime('2024-03-08T15:25:08Z')"
+            ),
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s") > created_at"#,
+            format!(
+                "replace(strftime({F}, replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), '.000', '') > created_at"
+            ),
+        ),
+        (
+            r#"timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND) > created_at"#,
+            format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds'), '.000', '') > created_at"
+            ),
+        ),
+        // Arithmetic on anything else keeps datetime() (SPEC.md, "Intervals").
+        (
+            r#"created_at + duration("1s") < timestamp("2024-01-01T00:20:00.600Z")"#,
+            format!(
+                "datetime(created_at, '+1 seconds') < strftime({F}, '2024-01-01T00:20:00.600Z')"
+            ),
+        ),
+        (
+            r#"timestamp("2024-01-01T00:20:00Z") + duration("1s") > created_at"#,
+            "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at".to_string(),
+        ),
+        (
+            r#"timestamp(name) + duration("1s") > created_at"#,
+            "datetime(datetime(name), '+1 seconds') > created_at".to_string(),
+        ),
+    ];
+    for (cel, want) in cases {
+        assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
+    }
+    let bound = convert_parameterized(
+        r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        bound.sql,
+        format!("strftime({F}, strftime({F}, ?), '+1 seconds') = strftime({F}, ?)")
+    );
+    assert_eq!(
+        bound.params,
+        vec![
+            Value::String("2024-03-08T15:25:07.500Z".into()),
+            Value::String("2024-03-08T15:25:08.500Z".into()),
+        ]
+    );
+    // A bound interval quantity may have a fraction.
+    let bound = convert_parameterized(
+        r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(
+        bound.sql,
+        format!("created_at < replace(strftime({F}, strftime({F}, ?), (?)||' days'), '.000', '')")
+    );
+    assert_eq!(
+        bound.params,
+        vec![
+            Value::String("2023-12-31T00:20:00.600Z".into()),
+            Value::Int(1),
+        ]
+    );
+}
+
+#[test]
 fn sqlite_computed_list_indexes_are_parenthesized() {
     // || binds more tightly than + on SQLite.
     assert_eq!(

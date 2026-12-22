@@ -42,6 +42,16 @@ follows [Semantic Versioning](https://semver.org/).
   before its `)`, so `(a+a)+b`, `(a*b)*c` and `(?:a+b)+` are refused; and a
   quantified alternation, `(a|b)*` or `(a|b)+`, is refused, as on Spark and
   in the other libraries of the family.
+- SQLite: arithmetic on a timestamp literal with a fraction of a second
+  keeps the fraction: `timestamp("2024-03-08T15:25:07.500Z") +
+  duration("1s")` is `strftime('%Y-%m-%d %H:%M:%f',
+  strftime('%Y-%m-%d %H:%M:%f', '2024-03-08T15:25:07.500Z'), '+1 seconds')`,
+  for an interval on a timestamp too, where `datetime(x, m)` dropped the
+  fraction and the sum equalled no literal with one. Where the modifier
+  may land on a whole second (a duration of milliseconds, `'+0.5 seconds'`,
+  or an interval whose quantity is not an integer literal) the sum is
+  `replace(strftime(...), '.000', '')`, which equals a whole-second literal.
+  Arithmetic on anything else keeps `datetime(x, m)`.
 
 ## [0.1.0] - 2026-12-21
 

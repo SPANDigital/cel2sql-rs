@@ -202,6 +202,115 @@ fn is_quantity_interval(m: &str) -> bool {
     strip_unit_suffix(m).is_some_and(|head| head.starts_with('(') && head.ends_with(')'))
 }
 
+/// Opens the form of a timestamp with a fraction of a second: a timestamp
+/// literal with one (`write_timestamp_literal_cast`), and arithmetic on such
+/// a value (`keep_fraction`).
+const FRACTIONAL_OPEN: &str = "strftime('%Y-%m-%d %H:%M:%f', ";
+/// Arithmetic on a fractional timestamp whose sum may be a whole second.
+const ROUNDED_FRACTIONAL_OPEN: &str = "replace(strftime('%Y-%m-%d %H:%M:%f', ";
+
+/// How a timestamp operand is written in the fractional form.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FractionalForm {
+    /// One `strftime('%Y-%m-%d %H:%M:%f', ...)` call.
+    Exact,
+    /// One `replace(strftime(...), '.000', '')` call.
+    Rounded,
+}
+
+/// Whether the first parenthesis of `sql` closes at its end. Parentheses in
+/// quoted text do not count.
+fn closes_at_end(sql: &str) -> bool {
+    let mut depth = 0i32;
+    let mut in_quote = false;
+    for (i, b) in sql.bytes().enumerate() {
+        match b {
+            // '' inside quoted text toggles twice.
+            b'\'' => in_quote = !in_quote,
+            _ if in_quote => {}
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == sql.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The fractional form `sql` is written in, if it is one call in it.
+fn fractional_form(sql: &str) -> Option<FractionalForm> {
+    if !closes_at_end(sql) {
+        None
+    } else if sql.starts_with(FRACTIONAL_OPEN) {
+        Some(FractionalForm::Exact)
+    } else if sql.starts_with(ROUNDED_FRACTIONAL_OPEN) {
+        Some(FractionalForm::Rounded)
+    } else {
+        None
+    }
+}
+
+/// A literal modifier of a whole number of a unit of a second or more:
+/// `'+1 seconds'`, `'-'||1||' days'`. A duration of milliseconds is
+/// `'+0.5 seconds'`, and a quantity in parentheses, `(q)||' days'`, may have a
+/// fraction (`interval(1.5, SECOND)`, or a parameter).
+fn is_whole_modifier(m: &str) -> bool {
+    let whole = |digits: &str, unit: &str| {
+        !digits.is_empty()
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && !unit.is_empty()
+            && unit.bytes().all(|b| b.is_ascii_lowercase())
+    };
+    if let Some(rest) = m.strip_prefix("'+'||").or_else(|| m.strip_prefix("'-'||")) {
+        return rest
+            .strip_suffix('\'')
+            .and_then(|r| r.split_once("||' "))
+            .is_some_and(|(digits, unit)| whole(digits, unit));
+    }
+    m.strip_prefix("'+")
+        .or_else(|| m.strip_prefix("'-"))
+        .and_then(|r| r.strip_suffix('\''))
+        .and_then(|r| r.split_once(' '))
+        .is_some_and(|(digits, unit)| whole(digits, unit))
+}
+
+/// Rewrites `datetime(x, m)`, written from `open` on, so that it keeps the
+/// fraction of a second of an `x` (from `value_start`) written in the
+/// fractional form: a timestamp literal with a fraction or arithmetic on one.
+/// The sum is then `strftime('%Y-%m-%d %H:%M:%f', x, m)`, whose text compares
+/// as a literal with that fraction does (conformance SPEC.md, "Timestamp
+/// literals"). A literal modifier of a whole number of seconds or more keeps
+/// the literal's fraction; one that may not (`'+0.5 seconds'`, a quantity in
+/// parentheses) can land on a whole second, which strftime writes as `.000`
+/// and which equals no whole-second literal (`datetime(s)`), so that sum is
+/// `replace(strftime(...), '.000', '')`: a timestamp's text holds no other
+/// `.`. Any other `x` keeps `datetime(x, m)`, as the suite asserts (SPEC.md,
+/// "Intervals").
+fn keep_fraction(
+    c: &mut Converter,
+    form: FractionalForm,
+    open: usize,
+    value_start: usize,
+    modifier_start: usize,
+) {
+    let rest = c.take_from(value_start);
+    let modifier = &rest[modifier_start - value_start..rest.len() - 1];
+    let exact = form == FractionalForm::Exact && is_whole_modifier(modifier);
+    c.take_from(open);
+    if exact {
+        c.w(FRACTIONAL_OPEN);
+        c.w(&rest);
+    } else {
+        c.w(ROUNDED_FRACTIONAL_OPEN);
+        c.w(&rest);
+        c.w(", '.000', '')");
+    }
+}
+
 /// A number of seconds as Python's `repr` of a float writes it.
 fn seconds_text(numerator: i128, scale: i128) -> String {
     util::python_float_repr(numerator as f64 / scale as f64)
@@ -322,7 +431,7 @@ impl SqlDialect for Sqlite {
                 "a timestamp with a fraction of a second finer than a millisecond",
             ));
         }
-        c.w("strftime('%Y-%m-%d %H:%M:%f', ");
+        c.w(FRACTIONAL_OPEN);
         x(c)?;
         c.w(")");
         Ok(())
@@ -561,12 +670,26 @@ impl SqlDialect for Sqlite {
         dur: F,
     ) -> R {
         // x + m is date(x, m), time(x, m) or datetime(x, m); x - m negates m.
+        // datetime() drops a fraction of a second, so arithmetic on a
+        // timestamp written in the fractional form keeps that form (see
+        // keep_fraction).
+        let open = c.len();
+        let is_datetime = !matches!(kind, DateKind::Date | DateKind::Time);
         c.w(match kind {
             DateKind::Date => "date(",
             DateKind::Time => "time(",
             _ => "datetime(",
         });
+        let value_start = c.len();
         value(c)?;
+        let form = if is_datetime {
+            let value_sql = c.take_from(value_start);
+            let form = fractional_form(&value_sql);
+            c.w(&value_sql);
+            form
+        } else {
+            None
+        };
         c.w(", ");
         let start = c.len();
         dur(c)?;
@@ -584,6 +707,9 @@ impl SqlDialect for Sqlite {
             }
         }
         c.w(")");
+        if let Some(form) = form {
+            keep_fraction(c, form, open, value_start, start);
+        }
         Ok(())
     }
 
