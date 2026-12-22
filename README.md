@@ -18,10 +18,11 @@ the original Go library; see [The cel2sql family](#the-cel2sql-family).
 
 ## Status
 
-**In development.** All seven dialects pass every case of the shared
+**Released on crates.io as [`cel2sql`](https://crates.io/crates/cel2sql)**
+(`cargo add cel2sql`). All seven dialects pass every case of the shared
 conformance suite (v0.16.0) in SQL text, parameters and error kinds, and the
 generated SQL selects the expected rows on PostgreSQL, MySQL, SQLite, DuckDB
-and OpenSearch. The crate is not yet published on crates.io.
+and OpenSearch.
 
 ## Dialects
 
