@@ -363,6 +363,68 @@ fn regex_patterns_pass_through_but_postgresql_class_escapes() {
     );
 }
 
+/// The dialects that convert `matches()`.
+const REGEX_DIALECTS: [Dialect; 6] = [
+    Dialect::PostgreSql,
+    Dialect::MySql,
+    Dialect::DuckDb,
+    Dialect::BigQuery,
+    Dialect::Spark,
+    Dialect::OpenSearch,
+];
+
+#[test]
+fn the_regex_guard_reads_a_bracket_expression_as_one_character() {
+    // Each of these repeats a group that holds a quantifier, or an
+    // alternation: a ( ) | or quantifier inside [...] is a member of the set,
+    // not syntax, and read as syntax the ) of ([)*a]+)+b closed its group.
+    let refused = [
+        r"([)*a]+)+b",
+        r"(?:[)*a]+)+b",
+        r"([^)]+)+b",
+        r"([]a)]+)+b",
+        r"([^])a]+)+b",
+        r"([[:alpha:])]+)+b",
+        r"([\])a]+)+b",
+        // \Q[\E is one literal [, and opens no bracket expression.
+        r"\Q[\E(a+)+]",
+        // Quantified alternations.
+        r"(a|[)a])*b",
+        r"(a|a)*b",
+        // A quantifier that is not right before the ) of the group.
+        r"(a+a)+b",
+        r"(a*b)*c",
+        r"(?:a+b)+",
+        r"(a{2}b)+",
+    ];
+    let accepted = [
+        r"([+])+",    // a + in a bracket expression is a member
+        r"\++",       // one or more literal +
+        r"[(?=]x",    // a set of (, ? and =, not a lookahead
+        r"[(?:]",     // a set of (, ? and :, not a group
+        r"[(?P<]x",   // not a named group
+        r"(\+a)+",    // an escaped + is no quantifier
+        r"(\p{L})+",  // the braces of an escape are no quantifier
+        r"(\x{41})+", // nor are these
+        r"(a|b)?c",   // an optional alternation does not repeat
+        r"(abc)+",
+        r"a+b+c+",
+    ];
+    for dialect in REGEX_DIALECTS {
+        for pattern in refused {
+            let err = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidRegex(_)),
+                "{dialect:?} {pattern}: {err}"
+            );
+        }
+        for pattern in accepted {
+            let got = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect));
+            assert!(got.is_ok(), "{dialect:?} {pattern}: {got:?}");
+        }
+    }
+}
+
 #[test]
 fn spark_accepts_a_quantified_non_capturing_group() {
     assert_eq!(
