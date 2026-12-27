@@ -6,6 +6,48 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.18.0 (379 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 38 failing
+  units (28 real defects, 10 text-only), all fixed below.
+- **SQL text change on SQLite:** every comparison of two timestamps (`==`,
+  `!=`, `<`, `<=`, `>`, `>=`) compares the `julianday()` of each side: a
+  column `julianday(x)`, a literal `julianday('2024-...Z')` as written, a
+  timestamp plus or minus durations `julianday(x, '-1 hours', ...)`, bound
+  as `julianday(?)`. It was the bare column against `datetime('...')` or
+  `strftime('%Y-%m-%d %H:%M:%f', '...')`, and `datetime(x, m)` for
+  arithmetic. The null-safe forms apply to the two `julianday()` values.
+  Outside a comparison (under an accessor) the `datetime()` and
+  `strftime()` forms remain. A `julianday()` comparison cannot use a plain
+  index on the column; an index on `julianday(column)` serves it.
+- **Newly refused with `InvalidRegex`:** on every dialect a pattern that
+  does not compile as RE2 (a port of Go's `regexp/syntax` checks,
+  `src/re2.rs`), such as `([a[b]c)]+)+b`, `a++`, `(?>a)`, `\Z` or
+  `a{1001}`, and a backreference `\1` to `\9` (`\12` too, an octal
+  escape in RE2 and a backreference elsewhere); on MySQL, Spark and
+  OpenSearch a `[` inside a bracket expression (a POSIX class such as
+  `[[:alpha:]]` included) or `&&` in one, which ICU and Java read as a
+  nested class and an intersection. Write `\[` for a literal bracket.
+
+### Fixed
+
+- SQLite: comparisons of timestamps with a fraction of a second selected
+  the wrong rows. Text compares as time only when both sides have as many
+  fraction digits (`'...07.1'` is less than `'...07.100'` as text), and
+  `datetime(x, m)` dropped the fraction of `x`, so
+  `updated_at == timestamp("2024-05-01T08:00:07.100Z")` did not select a
+  row stored as `2024-05-01 08:00:07.1`.
+- SQLite: outside a comparison, arithmetic by a duration with a fraction
+  of a second is `strftime('%Y-%m-%d %H:%M:%f', x, '+0.1 seconds')`;
+  `datetime()` added the fraction and dropped it, so
+  `(updated_at + duration("100ms")).getMilliseconds()` was 0. A duration
+  under a second is written in the fewest digits (`'+0.000002 seconds'`,
+  was `'+2e-06 seconds'`).
+- MySQL: a duration of milliseconds is `INTERVAL n MICROSECOND`
+  (`INTERVAL 100000 MICROSECOND`); `INTERVAL 100 MILLISECOND` is a syntax
+  error on 8.0 and 8.4.
+
 ## [0.2.0] - 2026-12-27
 
 ### Changed
