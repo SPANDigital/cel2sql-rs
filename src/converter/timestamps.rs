@@ -336,16 +336,15 @@ impl Converter {
 
     /// An operand of a comparison of two timestamps on SQLite, through
     /// `SqlDialect::write_timestamp_comparison_operand`: the timestamp (the
-    /// string of a literal `timestamp("...")` as it is written), and the
-    /// modifiers of the durations added to or subtracted from it (SPEC.md,
-    /// "Timestamp comparisons on SQLite").
+    /// argument of `timestamp(x)` as it is written, a literal string or any
+    /// other expression), and the modifiers of the durations added to or
+    /// subtracted from it (SPEC.md, "Timestamp comparisons on SQLite").
     pub(super) fn write_julian_day_operand(&mut self, e: &IdedExpr) -> R {
         let (base, shifts) = self.timestamp_shifts(e);
+        // timestamp(x) is julianday(x), the literal or other string as it
+        // is: julianday(datetime(x)) would drop a fraction of a second.
         let (value, literal) = match ast::function(base) {
-            Some(("timestamp", [arg])) => match ast::string_literal(arg) {
-                Some(text) => (arg, Some(text)),
-                None => (base, None),
-            },
+            Some(("timestamp", [arg])) => (arg, ast::string_literal(arg)),
             _ => (base, None),
         };
         let mut writers: Vec<_> = shifts
