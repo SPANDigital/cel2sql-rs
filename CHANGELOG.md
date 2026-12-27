@@ -52,6 +52,17 @@ follows [Semantic Versioning](https://semver.org/).
   followed by `*`, `+`, `{n,}` or `{n,m}`; an exact `{n}` and `?` are
   bounded, so `(a|b){3}` and `(a|b)?` still convert, as do `a|b+`,
   `(?:a|b)c+`, `((a)(b))+`, `([|]a)+` and `(\|a)+`.
+- The regex guard refuses what the engines read differently. A standalone
+  inline flag group is allowed only at the start of the pattern:
+  `abc(?i)`, `(a+)(?i)+b` and `(a|aa)(?i)+b` are `InvalidRegex` (RE2
+  attaches the `+` to the group before the flag, making `(a+)+b`; Spark
+  converted these). Extended mode `(?x)`, alone or combined, is refused on
+  every dialect. A count with a leading zero or a space, `(a|b){01,2}` or
+  `{1, }`, is refused on every dialect. Any other brace that opens no
+  count, such as `(a{x}b)+` or `(a|b){red,blue}`, is literal text on
+  DuckDB and BigQuery (RE2) and, before a non-digit, on PostgreSQL; MySQL
+  (ICU), Spark and OpenSearch (Java) reject it at query time, so it is
+  now `InvalidRegex` there, as is `a{2,x}` on PostgreSQL.
 - SQLite: arithmetic on a timestamp literal with a fraction of a second
   keeps the fraction: `timestamp("2024-03-08T15:25:07.500Z") +
   duration("1s")` is `strftime('%Y-%m-%d %H:%M:%f',

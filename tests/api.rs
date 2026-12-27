@@ -499,8 +499,6 @@ fn the_regex_guard_reads_a_bracket_expression_as_one_character() {
         r"([^])a]+)+b",
         r"([[:alpha:])]+)+b",
         r"([\])a]+)+b",
-        // \Q[\E is one literal [, and opens no bracket expression.
-        r"\Q[\E(a+)+]",
         // Quantified alternations.
         r"(a|[)a])*b",
         r"(a|a)*b",
@@ -578,6 +576,95 @@ fn a_quantified_alternation_in_nested_groups_is_refused() {
         for pattern in accepted {
             let got = convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect));
             assert!(got.is_ok(), "{dialect:?} {pattern}: {got:?}");
+        }
+    }
+}
+
+/// Whether `pattern` converts on `dialect`, or is refused as an invalid regex.
+fn regex_accepted(dialect: Dialect, pattern: &str) -> bool {
+    match convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect)) {
+        Ok(_) => true,
+        Err(Error::InvalidRegex(_)) => false,
+        Err(err) => panic!("{dialect:?} {pattern}: {err}"),
+    }
+}
+
+#[test]
+fn an_inline_flag_group_only_at_the_start_and_no_extended_mode() {
+    // After an atom RE2 attaches a following quantifier to the atom, so
+    // (a+)(?i)+b is (a+)+b; PostgreSQL, MySQL and Java reject the pattern.
+    // Extended mode makes Java and PostgreSQL ignore the space in {1, },
+    // which RE2 reads as literal text.
+    let refused = [
+        r"abc(?i)",
+        r"(a+)(?i)+b",
+        r"(a|aa)(?i)+b",
+        r"a(?U)b",
+        r"(?x)abc",
+        r"(?x)(a+){1, }b",
+        r"(?ix)abc",
+        r"(?x:a b)",
+        // White space in a flag group: Java skips it once x is on, so
+        // (?x )(a+) +b is (a+)+b on Spark and OpenSearch.
+        r"(?x )(a+) +b",
+        r"(?x :(a+) +b)",
+        r"(?ix)a",
+        r"(? i)a",
+        r"(?i x)a",
+        // Quoted text: read as one character, an empty quote hid the
+        // quantifier on the group before it, so (a+)\Q\E+b is (a+)+b.
+        r"(a+)\Q\E+b",
+        r"(a|aa)\Q\E+b",
+        r"a\Qb\Ec",
+        r"\Q[\E(a+)+]",
+    ];
+    for dialect in REGEX_DIALECTS {
+        for pattern in refused {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for pattern in [r"(?i)abc", r"(?:ab)+"] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+}
+
+#[test]
+fn a_brace_that_opens_no_count_is_refused_where_the_engine_rejects_it() {
+    use Dialect::{BigQuery, DuckDb, MySql, OpenSearch, PostgreSql, Spark};
+    // A count with a leading zero or a space: RE2 reads it as literal text,
+    // the others as a count or an error. Refused on every dialect.
+    for dialect in REGEX_DIALECTS {
+        for pattern in [r"(a|b){01,2}", r"a{01}", r"a{1, }", r"a{ 1}"] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for pattern in [r"a{3}", r"a{0,10}", r"(a|b){3}", r"a\{x}"] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+    // Literal text in RE2 (DuckDB, BigQuery) and, before a non-digit, in
+    // PostgreSQL; "Illegal repetition" in Java (Spark, OpenSearch) and an
+    // error in ICU (MySQL).
+    for pattern in [
+        r"(a{x}b)+",
+        r"(a+){x}",
+        r"(a|b){red,blue}",
+        r"(a|b){,3}x",
+        r"a{",
+    ] {
+        for dialect in [PostgreSql, DuckDb, BigQuery] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for dialect in [MySql, Spark, OpenSearch] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+    // A { before a digit opens a bound in PostgreSQL, which must be well formed.
+    for pattern in [r"(a|b){2,x}", r"a{2", r"a{1,2,3}"] {
+        for dialect in [DuckDb, BigQuery] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for dialect in [PostgreSql, MySql, Spark, OpenSearch] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
         }
     }
 }
