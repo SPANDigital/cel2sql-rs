@@ -1,2 +1,124 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+#
+# Each reason starts with "Real defect" (a database error or the wrong rows,
+# or an error where SQL is expected, or SQL where an error is expected) or
+# "Text only" (different SQL, same rows).
+#
+# The entries below were added by the v0.18.0 sync. Rows on SQLite (bundled
+# 3.55.0), DuckDB (bundled 2.0.1), PostgreSQL 16 and MySQL 8.4 from the rows
+# runner.
+
+- id: durations/timestamp_plus_milliseconds
+  dialects: [mysql]
+  reason: >-
+    Real defect. A duration under a second is INTERVAL n MILLISECOND, which MySQL does not have (ERROR 1064 near 'MILLISECOND'). The suite expects INTERVAL n MICROSECOND.
+
+- id: durations/timestamp_minus_milliseconds
+  dialects: [mysql]
+  reason: >-
+    Real defect. A duration under a second is INTERVAL n MILLISECOND, which MySQL does not have (ERROR 1064 near 'MILLISECOND'). The suite expects INTERVAL n MICROSECOND.
+
+- id: durations/timestamp_plus_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Real defect. datetime(updated_at, '+0.1 seconds') = strftime('%Y-%m-%d %H:%M:%f', ...) selects {} where the suite lists {1}: datetime() drops the fraction. The suite compares julianday() of each side.
+
+- id: durations/timestamp_minus_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Real defect. datetime(updated_at, '-1.5 seconds') < strftime(...) selects {1, 2, 3, 4} where the suite lists {3}: datetime() drops the fraction. The suite compares julianday() of each side.
+
+- id: timestamps/compare_fraction_one_digit
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at = strftime('%Y-%m-%d %H:%M:%f', ...) compares text, and '...07.1' is not '...07.100': selects {} where the suite lists {1}. The suite compares julianday() of each side.
+
+- id: timestamps/compare_fraction_two_digits
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at = strftime(...) compares text: selects {} where the suite lists {2}. The suite compares julianday() of each side.
+
+- id: timestamps/compare_fraction_at_least
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at >= strftime(...) compares text: selects {2, 4} where the suite lists {1, 2, 4}. The suite compares julianday() of each side.
+
+- id: timestamps/compare_fraction_less_than
+  dialects: [sqlite]
+  reason: >-
+    Real defect. updated_at < strftime(...) compares text: selects {1, 2, 3} where the suite lists {1, 3}. The suite compares julianday() of each side.
+
+- id: durations/timestamp_minus_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: durations/timestamp_plus_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: durations/timestamp_minus_negative_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/timestamp_sub_duration
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/timestamp_compare_literal
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/timestamp_literal_milliseconds
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/timestamp_literal_zero_fraction
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/compare_whole_second_literal
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/compare_columns
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: timestamps/compare_finer_than_millisecond_stored
+  dialects: [sqlite]
+  reason: >-
+    Text only. Timestamp comparisons on SQLite are not wrapped in julianday() (the v0.17.0 form); rows match or are excepted.
+
+- id: regex/backreference
+  dialects: [postgresql, mysql, duckdb, bigquery, spark, opensearch]
+  reason: >-
+    Real defect. A backreference does not compile as RE2 (rule 9) and is not refused.
+
+- id: regex/nested_quantifier_hidden_by_nested_class
+  dialects: [postgresql, mysql, duckdb, bigquery, opensearch]
+  reason: >-
+    Real defect. ([a[b]c)]+)+b does not compile as RE2 (rule 9) and is not refused.
+
+- id: regex/bracket_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. A [ or && inside a bracket expression is not refused on MySQL, Spark and OpenSearch (rule 8).
+
+- id: regex/posix_class_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. A [ or && inside a bracket expression is not refused on MySQL, Spark and OpenSearch (rule 8).
+
+- id: regex/intersection_in_bracket_expression
+  dialects: [mysql, spark, opensearch]
+  reason: >-
+    Real defect. A [ or && inside a bracket expression is not refused on MySQL, Spark and OpenSearch (rule 8).
