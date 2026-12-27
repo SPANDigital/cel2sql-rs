@@ -582,6 +582,82 @@ fn a_quantified_alternation_in_nested_groups_is_refused() {
     }
 }
 
+/// Whether `pattern` converts on `dialect`, or is refused as an invalid regex.
+fn regex_accepted(dialect: Dialect, pattern: &str) -> bool {
+    match convert(&format!(r#"name.matches(r"{pattern}")"#), &on(dialect)) {
+        Ok(_) => true,
+        Err(Error::InvalidRegex(_)) => false,
+        Err(err) => panic!("{dialect:?} {pattern}: {err}"),
+    }
+}
+
+#[test]
+fn an_inline_flag_group_only_at_the_start_and_no_extended_mode() {
+    // After an atom RE2 attaches a following quantifier to the atom, so
+    // (a+)(?i)+b is (a+)+b; PostgreSQL, MySQL and Java reject the pattern.
+    // Extended mode makes Java and PostgreSQL ignore the space in {1, },
+    // which RE2 reads as literal text.
+    let refused = [
+        r"abc(?i)",
+        r"(a+)(?i)+b",
+        r"(a|aa)(?i)+b",
+        r"a(?U)b",
+        r"(?x)abc",
+        r"(?x)(a+){1, }b",
+        r"(?ix)abc",
+        r"(?x:a b)",
+    ];
+    for dialect in REGEX_DIALECTS {
+        for pattern in refused {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for pattern in [r"(?i)abc", r"(?:ab)+"] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+}
+
+#[test]
+fn a_brace_that_opens_no_count_is_refused_where_the_engine_rejects_it() {
+    use Dialect::{BigQuery, DuckDb, MySql, OpenSearch, PostgreSql, Spark};
+    // A count with a leading zero or a space: RE2 reads it as literal text,
+    // the others as a count or an error. Refused on every dialect.
+    for dialect in REGEX_DIALECTS {
+        for pattern in [r"(a|b){01,2}", r"a{01}", r"a{1, }", r"a{ 1}"] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for pattern in [r"a{3}", r"a{0,10}", r"(a|b){3}", r"a\{x}"] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+    // Literal text in RE2 (DuckDB, BigQuery) and, before a non-digit, in
+    // PostgreSQL; "Illegal repetition" in Java (Spark, OpenSearch) and an
+    // error in ICU (MySQL).
+    for pattern in [
+        r"(a{x}b)+",
+        r"(a+){x}",
+        r"(a|b){red,blue}",
+        r"(a|b){,3}x",
+        r"a{",
+    ] {
+        for dialect in [PostgreSql, DuckDb, BigQuery] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for dialect in [MySql, Spark, OpenSearch] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+    // A { before a digit opens a bound in PostgreSQL, which must be well formed.
+    for pattern in [r"(a|b){2,x}", r"a{2", r"a{1,2,3}"] {
+        for dialect in [DuckDb, BigQuery] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for dialect in [PostgreSql, MySql, Spark, OpenSearch] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+}
+
 #[test]
 fn spark_accepts_a_quantified_non_capturing_group() {
     assert_eq!(

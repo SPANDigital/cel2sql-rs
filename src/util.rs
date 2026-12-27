@@ -444,8 +444,9 @@ pub(crate) fn has_nested_quantifier(masked: &str) -> bool {
 /// splitting a run of `a` among the alternatives. A `|` outside every group
 /// (`a|b+`), an alternation in a group that does not repeat (`(?:a|b)c+`),
 /// a bounded repetition (`(a|b){3}`, `(a|b)?`) and a brace that opens no
-/// counted repetition (`(a|b){red,blue}`, which RE2 reads as literal text)
-/// are not refused. The masking makes a `|` in a bracket expression or after a backslash an
+/// counted repetition (`(a|b){red,blue}`, which RE2 reads as literal text;
+/// `check_regex_braces` refuses it where the engine does not) are not
+/// refused here. The masking makes a `|` in a bracket expression or after a backslash an
 /// ordinary character.
 pub(crate) fn has_quantified_alternation(masked: &str) -> bool {
     let chars: Vec<char> = masked.chars().collect();
@@ -493,36 +494,160 @@ fn quantifier_at(chars: &[char], i: usize) -> bool {
     matches!(chars.get(i), Some('*' | '+' | '?')) || counted_repeat_at(chars, i).is_some()
 }
 
-/// When `chars[i..]` opens with a counted repetition, `{n}`, `{n,}` or
-/// `{n,m}`, whether it has a comma. RE2 reads any other brace, such as
-/// `{red,blue}`, `{,3}` or `{2,x}`, as literal text: `None`.
+/// When `chars[i..]` opens with a well-formed counted repetition, `{n}`,
+/// `{n,}` or `{n,m}`, whether it has a comma. Each number is ASCII digits
+/// with no leading zero unless it is `0`. Any other brace is `None`:
+/// `check_regex_braces` refuses it, or lets it through as literal text.
 fn counted_repeat_at(chars: &[char], i: usize) -> Option<bool> {
     if chars.get(i) != Some(&'{') {
         return None;
     }
-    let digits = |from: usize| {
-        chars[from..]
+    // The end of the number at `from`, if it is one with no leading zero.
+    let number = |from: usize| {
+        let n = chars[from..]
             .iter()
             .take_while(|c| c.is_ascii_digit())
-            .count()
+            .count();
+        (n > 0 && !(n > 1 && chars[from] == '0')).then_some(from + n)
     };
-    let mut j = i + 1;
-    let n = digits(j);
-    if n == 0 {
-        return None;
-    }
-    j += n;
+    let mut j = number(i + 1)?;
     let comma = chars.get(j) == Some(&',');
     if comma {
         j += 1;
-        j += digits(j);
+        if chars.get(j).is_some_and(char::is_ascii_digit) {
+            j = number(j)?;
+        }
     }
     (chars.get(j) == Some(&'}')).then_some(comma)
 }
 
+/// How a dialect's regex engine reads a `{` that does not open a
+/// well-formed counted repetition (`{n}`, `{n,}`, `{n,m}`): a `{` before
+/// text that is not a count, such as `{x}` or `{red,blue}`, or with no
+/// closing `}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BraceMode {
+    /// RE2 (DuckDB, BigQuery): literal text.
+    Literal,
+    /// PostgreSQL's ARE: a `{` followed by a character other than a digit
+    /// is literal text; one followed by a digit opens a bound, which must be
+    /// well formed (`a{x}` matches `a{x}`, `a{2,x}` does not compile).
+    LiteralBeforeNonDigit,
+    /// Java regular expressions (Spark, OpenSearch) and ICU (MySQL): every
+    /// `{` opens a counted repetition, and one that is not well formed does
+    /// not compile ("Illegal repetition").
+    CountOnly,
+}
+
+/// Refuses an inline flag group of `masked` (a pattern masked by
+/// `mask_regex_literals`, its leading `(?i)` taken off where the dialect
+/// takes it off) that the engines read differently.
+///
+/// Extended mode, `(?x)` alone or with other flags, makes Java and
+/// PostgreSQL ignore white space, so `a{1, }` is `a{1,}` there and literal
+/// text in RE2, which has no such flag. A standalone flag group, such as
+/// `(?i)` or `(?U)`, is allowed only at the start: after an atom RE2
+/// attaches a quantifier that follows the group to the atom, so
+/// `(a+)(?i)+b` is `(a+)+b`, which the nested-quantifier check does not
+/// see, and PostgreSQL, MySQL and Java reject the pattern.
+pub(crate) fn check_regex_inline_flags(masked: &str) -> Result<(), String> {
+    let chars: Vec<char> = masked.chars().collect();
+    for i in 0..chars.len().saturating_sub(1) {
+        if chars[i] != '(' || chars[i + 1] != '?' {
+            continue;
+        }
+        let n = chars[i + 2..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphabetic() || **c == '-')
+            .count();
+        let end = chars.get(i + 2 + n);
+        if n == 0 || !matches!(end, Some(')' | ':')) {
+            continue; // (?:, (?=, (?P<name>, ...
+        }
+        if chars[i + 2..i + 2 + n].contains(&'x') {
+            return Err("extended mode (?x) is not supported".into());
+        }
+        if end == Some(&')') && i > 0 {
+            return Err(
+                "an inline flag group such as (?i) is supported only at the start of the pattern"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a `{` of `masked` (a pattern masked by `mask_regex_literals`, so
+/// a brace in a bracket expression or after a backslash is not seen) that
+/// does not open a well-formed counted repetition, where the engines
+/// disagree on it or the dialect's engine rejects it.
+///
+/// A count with a space or a leading zero (`{1, }`, `{01,2}`) is refused on
+/// every dialect: RE2 reads it as literal text, the others as a count or an
+/// error. Any other brace (`{x}`, `{red,blue}`, an unclosed `{`) is literal
+/// text in RE2 and refused where `braces` says the engine rejects it.
+pub(crate) fn check_regex_braces(masked: &str, braces: BraceMode) -> Result<(), String> {
+    let chars: Vec<char> = masked.chars().collect();
+    for i in 0..chars.len() {
+        if chars[i] != '{' || counted_repeat_at(&chars, i).is_some() {
+            continue;
+        }
+        if let Some(text) = ambiguous_count_at(&chars, i) {
+            return Err(format!(
+                "repetition count {text} has a space or a leading zero, which regex engines \
+                 read differently; write it as {{n}}, {{n,}} or {{n,m}}"
+            ));
+        }
+        match braces {
+            BraceMode::Literal => {}
+            BraceMode::LiteralBeforeNonDigit => {
+                if chars.get(i + 1).is_some_and(char::is_ascii_digit) {
+                    return Err("a { followed by a digit must open a repetition count \
+                                {n}, {n,} or {n,m} on this dialect"
+                        .into());
+                }
+            }
+            BraceMode::CountOnly => {
+                return Err(
+                    "a { must open a repetition count {n}, {n,} or {n,m} on this \
+                            dialect; write a literal brace as \\{"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The brace at `chars[i]` when it holds only digits, commas and white
+/// space, at least one digit, and a space or a number of more than one
+/// digit with a leading zero: `{01,2}`, `{1, }`, `{ 3}`.
+fn ambiguous_count_at(chars: &[char], i: usize) -> Option<String> {
+    let end = (i + 1..chars.len()).find(|&k| chars[k] == '}')?;
+    let body = &chars[i + 1..end];
+    let (mut digits, mut space, mut leading_zero) = (false, false, false);
+    for (k, &c) in body.iter().enumerate() {
+        match c {
+            '0'..='9' => {
+                digits = true;
+                let starts = k == 0 || !body[k - 1].is_ascii_digit();
+                if c == '0' && starts && body.get(k + 1).is_some_and(char::is_ascii_digit) {
+                    leading_zero = true;
+                }
+            }
+            ',' => {}
+            ' ' | '\t' | '\n' | '\r' | '\x0c' | '\x0b' => space = true,
+            _ => return None,
+        }
+    }
+    (digits && (space || leading_zero)).then(|| chars[i..=end].iter().collect())
+}
+
 /// The checks every dialect applies to a literal RE2 pattern, and its leading
-/// `(?i)` flag taken off. Returns the pattern and whether it ignores case.
-pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> {
+/// `(?i)` flag taken off. `braces` is how the dialect's engine reads a `{`
+/// that opens no counted repetition (`check_regex_braces`). Returns the
+/// pattern and whether it ignores case.
+pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(String, bool), Error> {
     if re2.chars().count() > MAX_REGEX_LENGTH {
         return Err(Error::InvalidRegex(format!(
             "pattern length exceeds limit {MAX_REGEX_LENGTH}"
@@ -549,6 +674,7 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
             "pattern contains lookaround or named captures: {re2}"
         )));
     }
+    check_regex_inline_flags(&masked).map_err(Error::InvalidRegex)?;
     for flag in ["(?i", "(?m", "(?s", "(?x"] {
         if masked.contains(flag) {
             return Err(Error::InvalidRegex(format!(
@@ -556,6 +682,7 @@ pub(crate) fn validate_regex_common(re2: &str) -> Result<(String, bool), Error> 
             )));
         }
     }
+    check_regex_braces(&masked, braces).map_err(Error::InvalidRegex)?;
     if has_nested_quantifier(&masked) {
         return Err(Error::InvalidRegex(format!(
             "potential ReDoS: nested quantifiers in {re2}"
@@ -669,15 +796,16 @@ fn rewrite_class_escapes(pattern: &str) -> String {
 
 /// An RE2 pattern as a PostgreSQL POSIX ERE.
 pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
-    let (pattern, ci) = validate_regex_common(re2)?;
+    let (pattern, ci) = validate_regex_common(re2, BraceMode::LiteralBeforeNonDigit)?;
     Ok((rewrite_class_escapes(&pattern), ci))
 }
 
 /// An RE2 pattern for an engine that reads RE2-like syntax itself (MySQL's
 /// ICU, DuckDB and BigQuery's RE2): validated and `(?i)` taken off; the
-/// rest is passed through as written.
-pub(crate) fn convert_re2_to_native(re2: &str) -> Result<(String, bool), Error> {
-    validate_regex_common(re2)
+/// rest is passed through as written. `braces` is how the engine reads a
+/// `{` that opens no counted repetition.
+pub(crate) fn convert_re2_to_native(re2: &str, braces: BraceMode) -> Result<(String, bool), Error> {
+    validate_regex_common(re2, braces)
 }
 
 /// `text` as a Java regular expression that matches it literally: each
@@ -779,7 +907,7 @@ mod tests {
 
     #[test]
     fn patterns_pass_through_but_postgresql_class_escapes() {
-        let native = |p: &str| convert_re2_to_native(p).unwrap().0;
+        let native = |p: &str| convert_re2_to_native(p, BraceMode::Literal).unwrap().0;
         let posix = |p: &str| convert_re2_to_posix(p).unwrap().0;
         // Group openings are never rewritten.
         assert_eq!(native("(?:ab)+c"), "(?:ab)+c");
@@ -806,22 +934,22 @@ mod tests {
 
     #[test]
     fn nested_quantifiers_are_refused() {
-        assert!(validate_regex_common("(a+)+").is_err());
-        assert!(validate_regex_common("(ab)+").is_ok());
-        assert!(validate_regex_common("(?:ab)+").is_ok());
-        assert!(validate_regex_common("(?:a+)+").is_err());
-        assert!(validate_regex_common("a+").is_ok());
+        assert!(validate_regex_common("(a+)+", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("(ab)+", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(?:ab)+", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(?:a+)+", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("a+", BraceMode::Literal).is_ok());
         // A quantifier anywhere in the group, not only before its `)`.
-        assert!(validate_regex_common("(a+a)+b").is_err());
-        assert!(validate_regex_common("(a*b)*c").is_err());
+        assert!(validate_regex_common("(a+a)+b", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("(a*b)*c", BraceMode::Literal).is_err());
         // A quantified alternation.
-        assert!(validate_regex_common("(a|b)+").is_err());
-        assert!(validate_regex_common("(a|b)?c").is_ok());
+        assert!(validate_regex_common("(a|b)+", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("(a|b)?c", BraceMode::Literal).is_ok());
         // A brace that opens no counted repetition is literal text in RE2,
         // not a quantifier.
-        assert!(validate_regex_common("(a{2}b)+").is_err());
-        assert!(validate_regex_common("(a{x}b)+").is_ok());
-        assert!(validate_regex_common("(a+){x}").is_ok());
+        assert!(validate_regex_common("(a{2}b)+", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("(a{x}b)+", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(a+){x}", BraceMode::Literal).is_ok());
     }
 
     #[test]
@@ -861,7 +989,10 @@ mod tests {
             r"(a|b){x}",
             r"(a|b){2,x}",
         ] {
-            assert!(validate_regex_common(pattern).is_ok(), "{pattern}");
+            assert!(
+                validate_regex_common(pattern, BraceMode::Literal).is_ok(),
+                "{pattern}"
+            );
             assert!(
                 !has_quantified_alternation(&mask_regex_literals(pattern)),
                 "{pattern}"
@@ -885,5 +1016,100 @@ mod tests {
         ] {
             assert_eq!(mask_regex_literals(pattern), want, "{pattern}");
         }
+    }
+
+    #[test]
+    fn a_count_is_digits_with_no_space_or_leading_zero() {
+        let chars = |p: &str| p.chars().collect::<Vec<char>>();
+        for (p, want) in [
+            ("{3}", Some(false)),
+            ("{0}", Some(false)),
+            ("{10}", Some(false)),
+            ("{3,}", Some(true)),
+            ("{0,10}", Some(true)),
+            ("{01}", None),
+            ("{00}", None),
+            ("{1,02}", None),
+            ("{1, }", None),
+            ("{ 1}", None),
+            ("{x}", None),
+            ("{,3}", None),
+        ] {
+            assert_eq!(counted_repeat_at(&chars(p), 0), want, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_brace_that_opens_no_count_is_read_as_the_engine_reads_it() {
+        use BraceMode::{CountOnly, Literal, LiteralBeforeNonDigit};
+        // (pattern, accepted as RE2, as PostgreSQL's ARE, as Java and ICU)
+        for (p, re2, are, java) in [
+            ("a{3}", true, true, true),
+            ("a{3,5}", true, true, true),
+            ("(a|b){3}", true, true, true),
+            (r"a\{01,2}", true, true, true),
+            ("a[{]x", true, true, true),
+            ("(a|b){01,2}", false, false, false),
+            ("a{01}", false, false, false),
+            ("a{00}", false, false, false),
+            ("a{1, }", false, false, false),
+            ("a{ 1}", false, false, false),
+            ("a{1 ,2}", false, false, false),
+            ("(a{x}b)+", true, true, false),
+            ("(a+){x}", true, true, false),
+            ("(a|b){red,blue}", true, true, false),
+            ("(a|b){,3}x", true, true, false),
+            ("{x}", true, true, false),
+            ("a{", true, true, false),
+            ("(a|b){2,x}", true, false, false),
+            ("a{2", true, false, false),
+            ("a{1,2,3}", true, false, false),
+        ] {
+            for (mode, want) in [
+                (Literal, re2),
+                (LiteralBeforeNonDigit, are),
+                (CountOnly, java),
+            ] {
+                let got = validate_regex_common(p, mode);
+                assert_eq!(got.is_ok(), want, "{p} {mode:?}: {got:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_flag_group_only_at_the_start_and_no_extended_mode() {
+        for p in [
+            "abc(?i)",
+            "(a+)(?i)+b",
+            "(a|aa)(?i)+b",
+            "a(?U)b",
+            "a(?-i)b",
+            "(?x)abc",
+            "(?x)(a+){1, }b",
+            "(?ix)abc",
+            "(?x:a b)",
+            "a(?x)",
+        ] {
+            assert!(
+                matches!(
+                    validate_regex_common(p, BraceMode::Literal),
+                    Err(Error::InvalidRegex(_))
+                ),
+                "{p}"
+            );
+        }
+        assert!(
+            check_regex_inline_flags("(?x)a")
+                .unwrap_err()
+                .contains("extended mode")
+        );
+        assert!(
+            check_regex_inline_flags("a(?i)")
+                .unwrap_err()
+                .contains("only at the start")
+        );
+        assert!(check_regex_inline_flags("(?i)abc").is_ok());
+        assert!(check_regex_inline_flags("(?:ab)+").is_ok());
+        assert!(validate_regex_common("(?i)abc", BraceMode::Literal).is_ok());
     }
 }

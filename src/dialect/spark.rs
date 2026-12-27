@@ -229,6 +229,9 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
             "named capture groups are not supported in Spark regex",
         ));
     }
+    // Java's regex rejects a brace that opens no counted repetition.
+    util::check_regex_inline_flags(&masked).map_err(Error::InvalidRegex)?;
+    util::check_regex_braces(&masked, util::BraceMode::CountOnly).map_err(Error::InvalidRegex)?;
     let masked_chars: Vec<char> = masked.chars().collect();
     if masked_chars
         .windows(2)

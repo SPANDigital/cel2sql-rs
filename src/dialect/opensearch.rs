@@ -146,7 +146,7 @@ const REGEX_SUFFIX: &str = ")[\\s\\S]*";
 /// separately.
 fn convert_re2_to_opensearch(re2: &str) -> Result<(String, bool), Error> {
     let to_validate = re2.strip_prefix("(?i)").unwrap_or(re2);
-    util::validate_regex_common(to_validate)?;
+    util::validate_regex_common(to_validate, util::BraceMode::CountOnly)?;
     Ok((format!("{REGEX_PREFIX}{re2}{REGEX_SUFFIX}"), false))
 }
 

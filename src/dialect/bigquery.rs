@@ -547,7 +547,7 @@ impl SqlDialect for BigQuery {
     fn write_array_subquery_expr_close(&self, _c: &mut Converter) {}
 
     fn convert_regex(&self, re2: &str) -> Result<(String, bool), Error> {
-        util::convert_re2_to_native(re2)
+        util::convert_re2_to_native(re2, util::BraceMode::Literal)
     }
 
     fn write_struct_open(&self, c: &mut Converter) {

@@ -787,7 +787,7 @@ impl SqlDialect for MySql {
     }
 
     fn convert_regex(&self, re2: &str) -> Result<(String, bool), Error> {
-        util::convert_re2_to_native(re2)
+        util::convert_re2_to_native(re2, util::BraceMode::CountOnly)
     }
 
     fn write_struct_open(&self, c: &mut Converter) {
