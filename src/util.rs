@@ -198,26 +198,6 @@ pub(crate) fn format_double(value: f64) -> String {
     out
 }
 
-/// A finite double as Python's `repr` writes it: positional for a magnitude
-/// in [1e-4, 1e16), otherwise `d[.ddd]e±XX` (SQLite's fractional seconds,
-/// as the Python library writes them).
-pub(crate) fn python_float_repr(value: f64) -> String {
-    let sign = if value.is_sign_negative() { "-" } else { "" };
-    let magnitude = value.abs();
-    if magnitude == 0.0 || (1e-4..1e16).contains(&magnitude) {
-        let mut s = format!("{magnitude}");
-        if !s.contains('.') {
-            s.push_str(".0");
-        }
-        return format!("{sign}{s}");
-    }
-    let sci = format!("{magnitude:e}");
-    let (mantissa, exponent) = sci.split_once('e').expect("exponent form");
-    let exponent: i32 = exponent.parse().expect("exponent");
-    let exp_sign = if exponent < 0 { '-' } else { '+' };
-    format!("{sign}{mantissa}e{exp_sign}{:02}", exponent.abs())
-}
-
 /// Parses a Go-style duration (`time.ParseDuration`): an optional sign, then
 /// one or more `<decimal><unit>` terms, or a bare `0`. Returns the value in
 /// the largest SQL unit that holds it exactly.
@@ -548,6 +528,92 @@ pub(crate) fn check_regex_quoted_text(pattern: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a backreference, a backslash and a digit 1 to 9, anywhere in
+/// `pattern`, a bracket expression included (SPEC.md, "Regular expression
+/// safety", rule 6). RE2 has no backreferences: a single digit after a
+/// backslash does not compile, and `\12` is an octal escape there where
+/// PostgreSQL, ICU and Java read a backreference. An escaped backslash,
+/// `\\1`, is a backslash and then `1`.
+pub(crate) fn check_regex_backreference(pattern: &str) -> Result<(), String> {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(d @ '1'..='9') = chars.next() {
+                return Err(format!("backreference \\{d} is not supported"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a bracket expression of `pattern` that holds a `[` other than an
+/// escaped `\[` (a POSIX class such as `[:alpha:]` included), or the two
+/// characters `&&` (SPEC.md, "Regular expression safety", rule 8).
+///
+/// In RE2 and PostgreSQL's ARE such a `[` is a member of the set and `&&`
+/// two members; ICU (MySQL) and Java (Spark, OpenSearch) read `[` as the
+/// start of a nested class and `&&` as an intersection, so the set ends
+/// elsewhere or means something else. Applied on those dialects only. The
+/// bracket expression is read as `regex_bracket_end` reads it; one with no
+/// closing `]` runs to the end of the pattern.
+pub(crate) fn check_regex_bracket_sets(pattern: &str) -> Result<(), String> {
+    let chars: Vec<char> = pattern.chars().collect();
+    let n = chars.len();
+    let mut i = 0;
+    while i < n {
+        match chars[i] {
+            '\\' => {
+                i = skip_regex_escape(&chars, i);
+                continue;
+            }
+            '[' => {}
+            _ => {
+                i += 1;
+                continue;
+            }
+        }
+        let end = regex_bracket_end(&chars, i).unwrap_or(n);
+        let mut j = i + 1;
+        if j < end && chars[j] == '^' {
+            j += 1;
+        }
+        if j < end && chars[j] == ']' {
+            j += 1;
+        }
+        while j < end {
+            match chars[j] {
+                '\\' => {
+                    j = skip_regex_escape(&chars, j);
+                    continue;
+                }
+                '[' => {
+                    return Err("a [ inside a bracket expression opens a nested class on \
+                                this dialect; write a literal bracket as \\["
+                        .into());
+                }
+                '&' if chars.get(j + 1) == Some(&'&') => {
+                    return Err(
+                        "&& inside a bracket expression is an intersection on this dialect".into(),
+                    );
+                }
+                _ => j += 1,
+            }
+        }
+        i = end + 1;
+    }
+    Ok(())
+}
+
+/// Refuses a pattern that does not compile as RE2 ([`re2::re2_syntax_error`],
+/// a port of Go's `regexp/syntax`), whatever the dialect's engine (SPEC.md,
+/// "Regular expression safety", rule 9).
+pub(crate) fn check_re2_syntax(pattern: &str) -> Result<(), String> {
+    match crate::re2::re2_syntax_error(pattern) {
+        Some(error) => Err(format!("pattern does not compile as RE2: {error}")),
+        None => Ok(()),
+    }
+}
+
 /// Refuses an inline flag group of `masked` (a pattern masked by
 /// `mask_regex_literals`, its leading `(?i)` taken off where the dialect
 /// takes it off) that the engines read differently.
@@ -668,9 +734,15 @@ fn ambiguous_count_at(chars: &[char], i: usize) -> Option<String> {
 
 /// The checks every dialect applies to a literal RE2 pattern, and its leading
 /// `(?i)` flag taken off. `braces` is how the dialect's engine reads a `{`
-/// that opens no counted repetition (`check_regex_braces`). Returns the
-/// pattern and whether it ignores case.
-pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(String, bool), Error> {
+/// that opens no counted repetition (`check_regex_braces`); `nested_sets`
+/// says that the engine reads `[` and `&&` in a bracket expression as a
+/// nested class and an intersection (ICU, Java; `check_regex_bracket_sets`).
+/// Returns the pattern and whether it ignores case.
+pub(crate) fn validate_regex_common(
+    re2: &str,
+    braces: BraceMode,
+    nested_sets: bool,
+) -> Result<(String, bool), Error> {
     if re2.chars().count() > MAX_REGEX_LENGTH {
         return Err(Error::InvalidRegex(format!(
             "pattern length exceeds limit {MAX_REGEX_LENGTH}"
@@ -682,6 +754,7 @@ pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(Str
         ));
     }
     check_regex_quoted_text(re2).map_err(Error::InvalidRegex)?;
+    check_regex_backreference(re2).map_err(Error::InvalidRegex)?;
     let (pattern, case_insensitive) = match re2.strip_prefix("(?i)") {
         Some(rest) => (rest, true),
         None => (re2, false),
@@ -707,6 +780,9 @@ pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(Str
         }
     }
     check_regex_braces(&masked, braces).map_err(Error::InvalidRegex)?;
+    if nested_sets {
+        check_regex_bracket_sets(pattern).map_err(Error::InvalidRegex)?;
+    }
     if has_nested_quantifier(&masked) {
         return Err(Error::InvalidRegex(format!(
             "potential ReDoS: nested quantifiers in {re2}"
@@ -740,6 +816,7 @@ pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(Str
             "pattern has {groups} groups, limit is {MAX_REGEX_GROUPS}"
         )));
     }
+    check_re2_syntax(re2).map_err(Error::InvalidRegex)?;
     Ok((pattern.to_string(), case_insensitive))
 }
 
@@ -820,16 +897,22 @@ fn rewrite_class_escapes(pattern: &str) -> String {
 
 /// An RE2 pattern as a PostgreSQL POSIX ERE.
 pub(crate) fn convert_re2_to_posix(re2: &str) -> Result<(String, bool), Error> {
-    let (pattern, ci) = validate_regex_common(re2, BraceMode::LiteralBeforeNonDigit)?;
+    let (pattern, ci) = validate_regex_common(re2, BraceMode::LiteralBeforeNonDigit, false)?;
     Ok((rewrite_class_escapes(&pattern), ci))
 }
 
 /// An RE2 pattern for an engine that reads RE2-like syntax itself (MySQL's
 /// ICU, DuckDB and BigQuery's RE2): validated and `(?i)` taken off; the
 /// rest is passed through as written. `braces` is how the engine reads a
-/// `{` that opens no counted repetition.
-pub(crate) fn convert_re2_to_native(re2: &str, braces: BraceMode) -> Result<(String, bool), Error> {
-    validate_regex_common(re2, braces)
+/// `{` that opens no counted repetition, and `nested_sets` whether it reads
+/// `[` and `&&` in a bracket expression as a nested class and an
+/// intersection (ICU).
+pub(crate) fn convert_re2_to_native(
+    re2: &str,
+    braces: BraceMode,
+    nested_sets: bool,
+) -> Result<(String, bool), Error> {
+    validate_regex_common(re2, braces, nested_sets)
 }
 
 /// `text` as a Java regular expression that matches it literally: each
@@ -921,17 +1004,12 @@ mod tests {
     }
 
     #[test]
-    fn python_float_repr_matches_python() {
-        assert_eq!(python_float_repr(1.5), "1.5");
-        assert_eq!(python_float_repr(0.001), "0.001");
-        assert_eq!(python_float_repr(1e-9), "1e-09");
-        assert_eq!(python_float_repr(1.5e-7), "1.5e-07");
-        assert_eq!(python_float_repr(2.0), "2.0");
-    }
-
-    #[test]
     fn patterns_pass_through_but_postgresql_class_escapes() {
-        let native = |p: &str| convert_re2_to_native(p, BraceMode::Literal).unwrap().0;
+        let native = |p: &str| {
+            convert_re2_to_native(p, BraceMode::Literal, false)
+                .unwrap()
+                .0
+        };
         let posix = |p: &str| convert_re2_to_posix(p).unwrap().0;
         // Group openings are never rewritten.
         assert_eq!(native("(?:ab)+c"), "(?:ab)+c");
@@ -958,22 +1036,22 @@ mod tests {
 
     #[test]
     fn nested_quantifiers_are_refused() {
-        assert!(validate_regex_common("(a+)+", BraceMode::Literal).is_err());
-        assert!(validate_regex_common("(ab)+", BraceMode::Literal).is_ok());
-        assert!(validate_regex_common("(?:ab)+", BraceMode::Literal).is_ok());
-        assert!(validate_regex_common("(?:a+)+", BraceMode::Literal).is_err());
-        assert!(validate_regex_common("a+", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(a+)+", BraceMode::Literal, false).is_err());
+        assert!(validate_regex_common("(ab)+", BraceMode::Literal, false).is_ok());
+        assert!(validate_regex_common("(?:ab)+", BraceMode::Literal, false).is_ok());
+        assert!(validate_regex_common("(?:a+)+", BraceMode::Literal, false).is_err());
+        assert!(validate_regex_common("a+", BraceMode::Literal, false).is_ok());
         // A quantifier anywhere in the group, not only before its `)`.
-        assert!(validate_regex_common("(a+a)+b", BraceMode::Literal).is_err());
-        assert!(validate_regex_common("(a*b)*c", BraceMode::Literal).is_err());
+        assert!(validate_regex_common("(a+a)+b", BraceMode::Literal, false).is_err());
+        assert!(validate_regex_common("(a*b)*c", BraceMode::Literal, false).is_err());
         // A quantified alternation.
-        assert!(validate_regex_common("(a|b)+", BraceMode::Literal).is_err());
-        assert!(validate_regex_common("(a|b)?c", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(a|b)+", BraceMode::Literal, false).is_err());
+        assert!(validate_regex_common("(a|b)?c", BraceMode::Literal, false).is_ok());
         // A brace that opens no counted repetition is literal text in RE2,
         // not a quantifier.
-        assert!(validate_regex_common("(a{2}b)+", BraceMode::Literal).is_err());
-        assert!(validate_regex_common("(a{x}b)+", BraceMode::Literal).is_ok());
-        assert!(validate_regex_common("(a+){x}", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(a{2}b)+", BraceMode::Literal, false).is_err());
+        assert!(validate_regex_common("(a{x}b)+", BraceMode::Literal, false).is_ok());
+        assert!(validate_regex_common("(a+){x}", BraceMode::Literal, false).is_ok());
     }
 
     #[test]
@@ -1014,7 +1092,7 @@ mod tests {
             r"(a|b){2,x}",
         ] {
             assert!(
-                validate_regex_common(pattern, BraceMode::Literal).is_ok(),
+                validate_regex_common(pattern, BraceMode::Literal, false).is_ok(),
                 "{pattern}"
             );
             assert!(
@@ -1092,7 +1170,7 @@ mod tests {
                 (LiteralBeforeNonDigit, are),
                 (CountOnly, java),
             ] {
-                let got = validate_regex_common(p, mode);
+                let got = validate_regex_common(p, mode, false);
                 assert_eq!(got.is_ok(), want, "{p} {mode:?}: {got:?}");
             }
         }
@@ -1114,7 +1192,7 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    validate_regex_common(p, BraceMode::Literal),
+                    validate_regex_common(p, BraceMode::Literal, false),
                     Err(Error::InvalidRegex(_))
                 ),
                 "{p}"
@@ -1132,7 +1210,7 @@ mod tests {
         );
         assert!(check_regex_inline_flags("(?i)abc").is_ok());
         assert!(check_regex_inline_flags("(?:ab)+").is_ok());
-        assert!(validate_regex_common("(?i)abc", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(?i)abc", BraceMode::Literal, false).is_ok());
     }
 
     #[test]
@@ -1149,10 +1227,13 @@ mod tests {
                 check_regex_inline_flags(p).unwrap_err().contains(want),
                 "{p}"
             );
-            assert!(validate_regex_common(p, BraceMode::Literal).is_err(), "{p}");
+            assert!(
+                validate_regex_common(p, BraceMode::Literal, false).is_err(),
+                "{p}"
+            );
         }
         // A space in a group, not in its flags.
-        assert!(validate_regex_common("(?:a b)", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common("(?:a b)", BraceMode::Literal, false).is_ok());
     }
 
     #[test]
@@ -1171,10 +1252,13 @@ mod tests {
                     .contains("quoted text"),
                 "{p}"
             );
-            assert!(validate_regex_common(p, BraceMode::Literal).is_err(), "{p}");
+            assert!(
+                validate_regex_common(p, BraceMode::Literal, false).is_err(),
+                "{p}"
+            );
         }
         // An escaped backslash and then Q.
         assert!(check_regex_quoted_text(r"\\Q").is_ok());
-        assert!(validate_regex_common(r"\\Q", BraceMode::Literal).is_ok());
+        assert!(validate_regex_common(r"\\Q", BraceMode::Literal, false).is_ok());
     }
 }

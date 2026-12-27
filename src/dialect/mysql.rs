@@ -636,6 +636,17 @@ impl SqlDialect for MySql {
         self.write_array_membership(c, elem, array)
     }
 
+    fn write_duration(&self, c: &mut Converter, value: i128, unit: &str) {
+        // No MILLISECOND unit (INTERVAL 100 MILLISECOND is a syntax error on
+        // 8.0 and 8.4): milliseconds are written in microseconds (SPEC.md,
+        // "Durations").
+        if unit == "MILLISECOND" {
+            c.w(&format!("INTERVAL {} MICROSECOND", value * 1000));
+        } else {
+            c.w(&format!("INTERVAL {value} {unit}"));
+        }
+    }
+
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R {
         // No AT TIME ZONE: CONVERT_TZ from UTC.
         let mut tz = tz;
@@ -787,7 +798,7 @@ impl SqlDialect for MySql {
     }
 
     fn convert_regex(&self, re2: &str) -> Result<(String, bool), Error> {
-        util::convert_re2_to_native(re2, util::BraceMode::CountOnly)
+        util::convert_re2_to_native(re2, util::BraceMode::CountOnly, true)
     }
 
     fn write_struct_open(&self, c: &mut Converter) {

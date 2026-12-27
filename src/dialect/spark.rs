@@ -208,6 +208,10 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
         )));
     }
     util::check_regex_quoted_text(pattern).map_err(Error::InvalidRegex)?;
+    util::check_regex_backreference(pattern).map_err(Error::InvalidRegex)?;
+    // Java reads [ and && in a bracket expression as a nested class and an
+    // intersection.
+    util::check_regex_bracket_sets(pattern).map_err(Error::InvalidRegex)?;
     // The structural checks read the pattern with each bracket expression
     // and escape as one ordinary character: a `)` inside `[...]` does not
     // close a group, and `([)*a]+)+b` is `([...]+)+b`.
@@ -278,6 +282,7 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
             "inline flags other than (?i) are not supported in Spark regex",
         ));
     }
+    util::check_re2_syntax(pattern).map_err(Error::InvalidRegex)?;
     Ok((pattern.to_string(), false))
 }
 

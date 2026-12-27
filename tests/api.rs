@@ -311,24 +311,93 @@ fn sqlite_timestamp_literals_keep_milliseconds() {
         .unwrap(),
         "CAST(substr(strftime('%f', strftime('%Y-%m-%d %H:%M:%f', '2024-01-01T10:00:00.500Z')), 4) AS INTEGER) = 500"
     );
-    // A whole second keeps datetime(); so does a fraction of zeros.
+    // Outside a comparison a whole second keeps datetime(); so does a
+    // fraction of zeros. In a comparison the literal is written as it is.
     for text in ["2024-01-01T10:00:00Z", "2024-01-01T10:00:00.000Z"] {
+        assert_eq!(
+            convert(&format!(r#"timestamp("{text}").getHours() == 10"#), &sqlite).unwrap(),
+            format!("CAST(strftime('%H', datetime('{text}')) AS INTEGER) = 10")
+        );
         assert_eq!(
             convert(
                 &format!(r#"timestamp("{text}") < timestamp("{text}")"#),
                 &sqlite
             )
             .unwrap(),
-            format!("datetime('{text}') < datetime('{text}')")
+            format!("julianday('{text}') < julianday('{text}')")
         );
     }
-    // SQLite keeps milliseconds only.
-    let err = convert(r#"timestamp("2024-01-01T10:00:00.0005Z") == x"#, &sqlite).unwrap_err();
-    assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
+    // SQLite keeps milliseconds only, in a comparison or not.
+    for cel in [
+        r#"timestamp("2024-01-01T10:00:00.0005Z") == x"#,
+        r#"timestamp("2024-01-01T10:00:00.0005Z").getHours() == 10"#,
+    ] {
+        let err = convert(cel, &sqlite).unwrap_err();
+        assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
+    }
 }
 
 #[test]
-fn sqlite_arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
+fn sqlite_compares_timestamps_by_julian_day() {
+    let sqlite = Options::new().dialect(Dialect::Sqlite).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("age", "int"),
+            FieldSchema::new("created_at", "timestamp"),
+            FieldSchema::new("updated_at", "timestamp"),
+        ]),
+    );
+    let cases: &[(&str, &str)] = &[
+        // Every duration and interval added or subtracted is a modifier.
+        (
+            r#"created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") - duration("-1h")"#,
+            "julianday(created_at) < julianday('2024-01-01T00:19:59.600Z', '-1 hours', '+1 hours')",
+        ),
+        (
+            r#"created_at + interval(1, DAY) >= timestamp("2024-01-01T00:20:00Z")"#,
+            "julianday(created_at, '+'||1||' days') >= julianday('2024-01-01T00:20:00Z')",
+        ),
+        (
+            r#"duration("1s") + created_at > timestamp("2024-01-01T00:20:00Z") - interval(age, SECOND)"#,
+            "julianday(created_at, '+1 seconds') > julianday('2024-01-01T00:20:00Z', -(age)||' seconds')",
+        ),
+        // A timestamp that is not a literal is julianday() of its form.
+        (
+            r#"timestamp(name) + duration("1s") > created_at"#,
+            "julianday(datetime(name), '+1 seconds') > julianday(created_at)",
+        ),
+        // Under a negation the operands stay julianday().
+        (
+            r#"!(updated_at <= created_at)"#,
+            "NOT (julianday(updated_at) <= julianday(created_at))",
+        ),
+        // A comparison with null is not one of two timestamps.
+        ("created_at == null", "created_at IS NULL"),
+    ];
+    for (cel, want) in cases {
+        assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
+    }
+    // A timestamp minus a timestamp is a duration, not a timestamp.
+    let sql = convert(r#"created_at - updated_at > duration("1h")"#, &sqlite).unwrap();
+    assert!(!sql.contains("julianday"), "{sql}");
+    let bound = convert_parameterized(
+        r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(bound.sql, "julianday(?, '+1 seconds') = julianday(?)");
+    assert_eq!(
+        bound.params,
+        vec![
+            Value::String("2024-03-08T15:25:07.500Z".into()),
+            Value::String("2024-03-08T15:25:08.500Z".into()),
+        ]
+    );
+}
+
+#[test]
+fn sqlite_arithmetic_outside_a_comparison_keeps_its_fraction() {
     const F: &str = "'%Y-%m-%d %H:%M:%f'";
     let sqlite = Options::new().dialect(Dialect::Sqlite).schema(
         "people",
@@ -338,106 +407,68 @@ fn sqlite_arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
             FieldSchema::new("created_at", "timestamp"),
         ]),
     );
+    // The operand of an accessor; `ms(x)` is getMilliseconds() of x.
+    let ms = |x: &str| format!("CAST(substr(strftime('%f', {x}), 4) AS INTEGER) = 0");
     let cases: &[(&str, String)] = &[
         // datetime() would drop the fraction of the literal.
         (
-            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
-            format!(
-                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds') = strftime({F}, '2024-03-08T15:25:08.500Z')"
-            ),
+            r#"(timestamp("2024-03-08T15:25:07.500Z") + duration("1s")).getMilliseconds() == 0"#,
+            ms(&format!(
+                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+1 seconds')"
+            )),
         ),
         (
-            r#"created_at < timestamp("2024-01-01T00:19:59.600Z") - duration("1h") - duration("-1h")"#,
-            format!(
-                "created_at < strftime({F}, strftime({F}, strftime({F}, '2024-01-01T00:19:59.600Z'), '-1 hours'), '+1 hours')"
-            ),
-        ),
-        (
-            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
-            format!(
-                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '+'||1||' days')"
-            ),
-        ),
-        (
-            r#"created_at < timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)"#,
-            format!(
-                "created_at < strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '-'||1||' days')"
-            ),
+            r#"(timestamp("2023-12-31T00:20:00.600Z") - interval(1, DAY)).getMilliseconds() == 0"#,
+            ms(&format!(
+                "strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '-'||1||' days')"
+            )),
         ),
         // A duration of milliseconds ('+0.5 seconds') or an interval whose
         // quantity may have a fraction can land on a whole second, which
-        // strftime writes as .000: it is taken off, so the sum equals a
-        // whole-second literal, datetime(s).
+        // strftime writes as .000: it is taken off.
         (
-            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") == timestamp("2024-03-08T15:25:08Z")"#,
-            format!(
-                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '') = datetime('2024-03-08T15:25:08Z')"
-            ),
+            r#"(timestamp("2024-03-08T15:25:07.500Z") + duration("500ms")).getMilliseconds() == 0"#,
+            ms(&format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '')"
+            )),
         ),
         (
-            r#"timestamp("2024-03-08T15:25:07.500Z") + duration("500ms") + duration("1s") > created_at"#,
-            format!(
-                "replace(strftime({F}, replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', ''), '+1 seconds'), '.000', '') > created_at"
-            ),
+            r#"(timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND)).getMilliseconds() == 0"#,
+            ms(&format!(
+                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds'), '.000', '')"
+            )),
+        ),
+        // A modifier with a fraction of a second, which datetime() would add
+        // and drop, takes the fractional form whatever the timestamp.
+        (
+            r#"(created_at - duration("1500ms")).getMilliseconds() == 0"#,
+            ms(&format!("strftime({F}, created_at, '-1.5 seconds')")),
         ),
         (
-            r#"timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND) > created_at"#,
-            format!(
-                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds'), '.000', '') > created_at"
-            ),
-        ),
-        // Arithmetic on anything else keeps datetime() (SPEC.md, "Intervals").
-        (
-            r#"created_at + duration("1s") < timestamp("2024-01-01T00:20:00.600Z")"#,
-            format!(
-                "datetime(created_at, '+1 seconds') < strftime({F}, '2024-01-01T00:20:00.600Z')"
-            ),
+            r#"(created_at - duration("-250ms") + duration("1h")).getMilliseconds() == 0"#,
+            ms(&format!(
+                "strftime({F}, strftime({F}, created_at, '+0.25 seconds'), '+1 hours')"
+            )),
         ),
         (
-            r#"timestamp("2024-01-01T00:20:00Z") + duration("1s") > created_at"#,
-            "datetime(datetime('2024-01-01T00:20:00Z'), '+1 seconds') > created_at".to_string(),
+            r#"(timestamp("2024-01-01T00:20:00Z") + duration("2us")).getMilliseconds() == 0"#,
+            ms(&format!(
+                "strftime({F}, datetime('2024-01-01T00:20:00Z'), '+0.000002 seconds')"
+            )),
+        ),
+        // Whole units on anything else keep datetime() (SPEC.md, "Intervals").
+        (
+            r#"(created_at + duration("1h")).getMilliseconds() == 0"#,
+            ms("datetime(created_at, '+1 hours')"),
         ),
         (
-            r#"timestamp(name) + duration("1s") > created_at"#,
-            "datetime(datetime(name), '+1 seconds') > created_at".to_string(),
+            r#"(timestamp(name) + interval(age, SECOND)).getMilliseconds() == 0"#,
+            ms("datetime(datetime(name), (age)||' seconds')"),
         ),
     ];
     for (cel, want) in cases {
         assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
     }
-    let bound = convert_parameterized(
-        r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
-        &sqlite,
-    )
-    .unwrap();
-    assert_eq!(
-        bound.sql,
-        format!("strftime({F}, strftime({F}, ?), '+1 seconds') = strftime({F}, ?)")
-    );
-    assert_eq!(
-        bound.params,
-        vec![
-            Value::String("2024-03-08T15:25:07.500Z".into()),
-            Value::String("2024-03-08T15:25:08.500Z".into()),
-        ]
-    );
-    // A bound interval quantity may have a fraction.
-    let bound = convert_parameterized(
-        r#"created_at < timestamp("2023-12-31T00:20:00.600Z") + interval(1, DAY)"#,
-        &sqlite,
-    )
-    .unwrap();
-    assert_eq!(
-        bound.sql,
-        format!("created_at < replace(strftime({F}, strftime({F}, ?), (?)||' days'), '.000', '')")
-    );
-    assert_eq!(
-        bound.params,
-        vec![
-            Value::String("2023-12-31T00:20:00.600Z".into()),
-            Value::Int(1),
-        ]
-    );
 }
 
 #[test]
@@ -665,6 +696,70 @@ fn a_brace_that_opens_no_count_is_refused_where_the_engine_rejects_it() {
         }
         for dialect in [PostgreSql, MySql, Spark, OpenSearch] {
             assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_as_re2_is_refused_everywhere() {
+    // Rule 9 (Go's regexp/syntax, ported in src/re2.rs), and rule 6 for a
+    // backreference: \12 is an octal escape in RE2 and a backreference in
+    // PostgreSQL, ICU and Java.
+    for dialect in REGEX_DIALECTS {
+        for pattern in [
+            r"(a)\1",
+            r"\12",
+            r"[\1]",
+            r"([a[b]c)]+)+b",
+            r"(a",
+            r"a++",
+            r"(?>a)",
+            r"a{1001}",
+            r"\p{Foo}",
+            r"[z-a]",
+            r"\Z",
+        ] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for pattern in [
+            r"\\1",
+            r"[\\1]",
+            r"a{2}b",
+            r"^[\[(]",
+            r"a&&b",
+            r"\p{Greek}+",
+        ] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+}
+
+#[test]
+fn a_bracket_in_a_bracket_expression_is_refused_where_it_nests() {
+    use Dialect::{BigQuery, DuckDb, MySql, OpenSearch, PostgreSql, Spark};
+    // Rule 8: ICU (MySQL) and Java (Spark, OpenSearch) read [ in a set as a
+    // nested class and && as an intersection; RE2 and PostgreSQL's ARE read
+    // members.
+    for pattern in [
+        r"^[[(]",
+        r"[[:alpha:]]",
+        r"[a&&b]",
+        r"[^a[]",
+        r"[]a[]",
+        r"[a\]&&b]",
+    ] {
+        for dialect in [MySql, Spark, OpenSearch] {
+            assert!(!regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+        for dialect in [PostgreSql, DuckDb, BigQuery] {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
+        }
+    }
+    for pattern in [
+        r"^[\[(]", r"[\[\]]", r"[a&b]", r"[&]&", r"[]a]", r"\[[a]", r"[a\&&b]",
+    ] {
+        for dialect in REGEX_DIALECTS {
+            assert!(regex_accepted(dialect, pattern), "{dialect:?} {pattern}");
         }
     }
 }
