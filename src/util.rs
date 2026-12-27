@@ -352,9 +352,10 @@ fn regex_bracket_end(chars: &[char], start: usize) -> Option<usize> {
 /// alternation or quantifier, replaced by the single character `x`.
 ///
 /// The pieces are a bracket expression, from `[` to the `]` that closes it
-/// (see `regex_bracket_end`); an escape such as `\(` or `\d`, with its braces
-/// for `\p{Greek}` and `\x{41}`; and quoted text, from `\Q` to `\E` or the
-/// end. The structural ReDoS checks read the result: a `(`, `)`, `|` or
+/// (see `regex_bracket_end`), and an escape such as `\(` or `\d`, with its
+/// braces for `\p{Greek}` and `\x{41}`. Quoted text, `\Q...\E`, is refused
+/// before the mask is read (`check_regex_quoted_text`), so `\Q` is one more
+/// escape here. The structural ReDoS checks read the result: a `(`, `)`, `|` or
 /// quantifier inside `[...]` is a member of the set, not syntax, and read as
 /// syntax it could close a group early and hide a nested quantifier
 /// (`([)*a]+)+b` is `([...]+)+b`). An unterminated bracket expression is left
@@ -366,13 +367,7 @@ pub(crate) fn mask_regex_literals(pattern: &str) -> String {
     while i < chars.len() {
         match chars[i] {
             '\\' => {
-                i = if chars.get(i + 1) == Some(&'Q') {
-                    (i + 2..chars.len().saturating_sub(1))
-                        .find(|&j| chars[j] == '\\' && chars[j + 1] == 'E')
-                        .map_or(chars.len(), |j| j + 2)
-                } else {
-                    skip_regex_escape(&chars, i)
-                };
+                i = skip_regex_escape(&chars, i);
                 out.push('x');
             }
             '[' => match regex_bracket_end(&chars, i) {
@@ -539,13 +534,32 @@ pub(crate) enum BraceMode {
     CountOnly,
 }
 
+/// Refuses quoted text, `\Q...\E`, empty or not, anywhere in `pattern`, a
+/// bracket expression included. Read as one character, an empty quote hid a
+/// quantifier on the group before it: `(a+)\Q\E+b` is `(a+)+b`. An escaped
+/// backslash, `\\Q`, is a backslash and then `Q`, and is not one.
+pub(crate) fn check_regex_quoted_text(pattern: &str) -> Result<(), String> {
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.next() == Some('Q') {
+            return Err("quoted text \\Q...\\E is not supported".into());
+        }
+    }
+    Ok(())
+}
+
 /// Refuses an inline flag group of `masked` (a pattern masked by
 /// `mask_regex_literals`, its leading `(?i)` taken off where the dialect
 /// takes it off) that the engines read differently.
 ///
 /// Extended mode, `(?x)` alone or with other flags, makes Java and
 /// PostgreSQL ignore white space, so `a{1, }` is `a{1,}` there and literal
-/// text in RE2, which has no such flag. A standalone flag group, such as
+/// text in RE2, which has no such flag. A flag group with white space in
+/// it, `(?x )`, `(?x :...)`, `(? i)` or `(?i x)`, is refused too: Java skips
+/// the space once `x` is on, so `(?x )(a+) +b` is `(a+)+b` there. The flag
+/// part of a group is every letter, `-` and white space after the `(?`, so
+/// an `x` or a space anywhere in it is refused whatever follows. A
+/// standalone flag group, such as
 /// `(?i)` or `(?U)`, is allowed only at the start: after an atom RE2
 /// attaches a quantifier that follows the group to the atom, so
 /// `(a+)(?i)+b` is `(a+)+b`, which the nested-quantifier check does not
@@ -558,14 +572,18 @@ pub(crate) fn check_regex_inline_flags(masked: &str) -> Result<(), String> {
         }
         let n = chars[i + 2..]
             .iter()
-            .take_while(|c| c.is_ascii_alphabetic() || **c == '-')
+            .take_while(|c| c.is_ascii_alphabetic() || **c == '-' || is_regex_space(**c))
             .count();
+        let flags = &chars[i + 2..i + 2 + n];
+        if flags.contains(&'x') {
+            return Err("extended mode (?x) is not supported".into());
+        }
+        if flags.iter().any(|&c| is_regex_space(c)) {
+            return Err("white space in an inline flag group is not supported".into());
+        }
         let end = chars.get(i + 2 + n);
         if n == 0 || !matches!(end, Some(')' | ':')) {
             continue; // (?:, (?=, (?P<name>, ...
-        }
-        if chars[i + 2..i + 2 + n].contains(&'x') {
-            return Err("extended mode (?x) is not supported".into());
         }
         if end == Some(&')') && i > 0 {
             return Err(
@@ -575,6 +593,11 @@ pub(crate) fn check_regex_inline_flags(masked: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The white space Java's extended mode skips.
+fn is_regex_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c' | '\x0b')
 }
 
 /// Refuses a `{` of `masked` (a pattern masked by `mask_regex_literals`, so
@@ -658,12 +681,13 @@ pub(crate) fn validate_regex_common(re2: &str, braces: BraceMode) -> Result<(Str
             "regex patterns cannot contain null bytes".into(),
         ));
     }
+    check_regex_quoted_text(re2).map_err(Error::InvalidRegex)?;
     let (pattern, case_insensitive) = match re2.strip_prefix("(?i)") {
         Some(rest) => (rest, true),
         None => (re2, false),
     };
-    // The structural checks read the pattern with each bracket expression,
-    // escape and quoted text as one ordinary character (mask_regex_literals).
+    // The structural checks read the pattern with each bracket expression
+    // and escape as one ordinary character (mask_regex_literals).
     let masked = mask_regex_literals(pattern);
     if masked.contains("(?=")
         || masked.contains("(?!")
@@ -927,9 +951,9 @@ mod tests {
         assert_eq!(posix("[]\\d]\\d"), "[]\\d][[:digit:]]");
         assert_eq!(posix("[^]\\d]"), "[^]\\d]");
         assert_eq!(posix("[[:alpha:]\\d]\\d"), "[[:alpha:]\\d][[:digit:]]");
-        // Escaped backslashes and \Q...\E are copied.
+        // Escaped backslashes are copied; quoted text is refused.
         assert_eq!(posix("\\\\d"), "\\\\d");
-        assert_eq!(posix("\\Q\\d\\E\\d"), "\\Q\\d\\E[[:digit:]]");
+        assert!(convert_re2_to_posix("\\Q\\d\\E\\d").is_err());
     }
 
     #[test]
@@ -1001,17 +1025,15 @@ mod tests {
     }
 
     #[test]
-    fn the_mask_reads_bracket_expressions_escapes_and_quotes_as_one_character() {
+    fn the_mask_reads_bracket_expressions_and_escapes_as_one_character() {
         for (pattern, want) in [
             (r"([)*a]+)+b", "(x+)+b"),
             (r"([^])a]+)+b", "(x+)+b"),
             (r"([]a)]+)+b", "(x+)+b"),
             (r"([[:alpha:])]+)+b", "(x+)+b"),
             (r"([\])a]+)+b", "(x+)+b"),
-            (r"\Q[\E(a+)+]", "x(a+)+]"),
             (r"(\p{L})+", "(x)+"),
             (r"\x{41}\++", "xx+"),
-            (r"\Q(a+)+", "x"),
             (r"([a", "([a"), // unterminated: left as it stands
         ] {
             assert_eq!(mask_regex_literals(pattern), want, "{pattern}");
@@ -1111,5 +1133,48 @@ mod tests {
         assert!(check_regex_inline_flags("(?i)abc").is_ok());
         assert!(check_regex_inline_flags("(?:ab)+").is_ok());
         assert!(validate_regex_common("(?i)abc", BraceMode::Literal).is_ok());
+    }
+
+    #[test]
+    fn white_space_in_a_flag_group_is_refused() {
+        for (p, want) in [
+            ("(?x )(a+) +b", "extended mode"),
+            ("(?x :(a+) +b)", "extended mode"),
+            ("(?i x)a", "extended mode"),
+            ("(? i)a", "white space"),
+            ("(?i :a)", "white space"),
+            ("(?i\t)a", "white space"),
+        ] {
+            assert!(
+                check_regex_inline_flags(p).unwrap_err().contains(want),
+                "{p}"
+            );
+            assert!(validate_regex_common(p, BraceMode::Literal).is_err(), "{p}");
+        }
+        // A space in a group, not in its flags.
+        assert!(validate_regex_common("(?:a b)", BraceMode::Literal).is_ok());
+    }
+
+    #[test]
+    fn quoted_text_is_refused() {
+        for p in [
+            r"(a+)\Q\E+b",
+            r"(a|aa)\Q\E+b",
+            r"a\Qb\Ec",
+            r"\Q[\E(a+)+]",
+            r"\Q(a+)+",
+            r"[\Q]\E]",
+        ] {
+            assert!(
+                check_regex_quoted_text(p)
+                    .unwrap_err()
+                    .contains("quoted text"),
+                "{p}"
+            );
+            assert!(validate_regex_common(p, BraceMode::Literal).is_err(), "{p}");
+        }
+        // An escaped backslash and then Q.
+        assert!(check_regex_quoted_text(r"\\Q").is_ok());
+        assert!(validate_regex_common(r"\\Q", BraceMode::Literal).is_ok());
     }
 }

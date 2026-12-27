@@ -499,8 +499,6 @@ fn the_regex_guard_reads_a_bracket_expression_as_one_character() {
         r"([^])a]+)+b",
         r"([[:alpha:])]+)+b",
         r"([\])a]+)+b",
-        // \Q[\E is one literal [, and opens no bracket expression.
-        r"\Q[\E(a+)+]",
         // Quantified alternations.
         r"(a|[)a])*b",
         r"(a|a)*b",
@@ -606,6 +604,19 @@ fn an_inline_flag_group_only_at_the_start_and_no_extended_mode() {
         r"(?x)(a+){1, }b",
         r"(?ix)abc",
         r"(?x:a b)",
+        // White space in a flag group: Java skips it once x is on, so
+        // (?x )(a+) +b is (a+)+b on Spark and OpenSearch.
+        r"(?x )(a+) +b",
+        r"(?x :(a+) +b)",
+        r"(?ix)a",
+        r"(? i)a",
+        r"(?i x)a",
+        // Quoted text: read as one character, an empty quote hid the
+        // quantifier on the group before it, so (a+)\Q\E+b is (a+)+b.
+        r"(a+)\Q\E+b",
+        r"(a|aa)\Q\E+b",
+        r"a\Qb\Ec",
+        r"\Q[\E(a+)+]",
     ];
     for dialect in REGEX_DIALECTS {
         for pattern in refused {

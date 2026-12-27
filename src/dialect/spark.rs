@@ -207,9 +207,10 @@ fn convert_re2_to_spark(pattern: &str) -> Result<(String, bool), Error> {
             chars.len()
         )));
     }
-    // The structural checks read the pattern with each bracket expression,
-    // escape and quoted text as one ordinary character: a `)` inside `[...]`
-    // does not close a group, and `([)*a]+)+b` is `([...]+)+b`.
+    util::check_regex_quoted_text(pattern).map_err(Error::InvalidRegex)?;
+    // The structural checks read the pattern with each bracket expression
+    // and escape as one ordinary character: a `)` inside `[...]` does not
+    // close a group, and `([)*a]+)+b` is `([...]+)+b`.
     let masked = util::mask_regex_literals(pattern);
     if !compiles(&chars, &masked) {
         return Err(invalid("regex pattern does not compile"));
