@@ -327,6 +327,33 @@ pub(crate) trait SqlDialect: Sync {
         self.write_timestamp_cast(c, x)
     }
 
+    /// Whether a comparison of two timestamps compares a value of each side
+    /// written by [`SqlDialect::write_timestamp_comparison_operand`] rather
+    /// than the timestamps themselves. True for SQLite, which holds a
+    /// timestamp as text (SPEC.md, "Timestamp comparisons on SQLite").
+    fn compares_timestamps_by_julian_day(&self) -> bool {
+        false
+    }
+
+    /// One side of a comparison of two timestamps where
+    /// [`SqlDialect::compares_timestamps_by_julian_day`]: the timestamp
+    /// `value` writes, with each duration of `shifts` added (`"+"`) or
+    /// subtracted (`"-"`) in order. `literal` is the text of a timestamp
+    /// literal, whose string `value` then writes, and `None` for any other
+    /// timestamp.
+    fn write_timestamp_comparison_operand(
+        &self,
+        _c: &mut Converter,
+        _value: F,
+        _shifts: &mut [(&str, F)],
+        _literal: Option<&str>,
+    ) -> R {
+        Err(Error::UnsupportedDialectFeature(format!(
+            "{} does not compare timestamps by another value",
+            self.display_name()
+        )))
+    }
+
     // --- Arrays ---
 
     fn write_array_literal_open(&self, c: &mut Converter);

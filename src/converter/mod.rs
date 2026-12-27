@@ -103,6 +103,9 @@ pub(crate) struct Converter {
     top_not_operands: HashSet<u64>,
     /// Conditions (by id) of a conditional's CASE.
     case_conditions: HashSet<u64>,
+    /// Operands (by id) of a comparison of two timestamps on a dialect that
+    /// compares their julianday() (SQLite); see `write_julian_day_operand`.
+    julian_operands: HashSet<u64>,
     /// Above zero while writing a value rather than a condition.
     value_depth: usize,
     /// The last id given to a node the converter built itself.
@@ -134,6 +137,7 @@ impl Converter {
             not_operands: HashSet::new(),
             top_not_operands: HashSet::new(),
             case_conditions: HashSet::new(),
+            julian_operands: HashSet::new(),
             value_depth: 0,
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
@@ -449,6 +453,18 @@ impl Converter {
             })?;
         }
 
+        // A comparison of two timestamps on SQLite compares the julianday()
+        // of each side (SPEC.md, "Timestamp comparisons on SQLite").
+        if is_comparison(f)
+            && self.d.compares_timestamps_by_julian_day()
+            && !ast::is_null_literal(lhs)
+            && !ast::is_null_literal(rhs)
+            && (self.is_timestamp_expression(lhs) || self.is_timestamp_expression(rhs))
+        {
+            self.julian_operands.insert(lhs.id);
+            self.julian_operands.insert(rhs.id);
+        }
+
         if f == op::EQUALS || f == op::NOT_EQUALS {
             let is_not = f == op::NOT_EQUALS;
             // NULL comparisons.
@@ -595,6 +611,8 @@ impl Converter {
     /// One operand of a comparison whose other operand is `other`; in
     /// parentheses where it binds more loosely than `op`. A one-step JSON
     /// access is parenthesized where the dialect needs it unless `bare_json`.
+    /// An operand of a comparison of two timestamps on SQLite is its
+    /// julianday() (`write_julian_day_operand`).
     fn write_comparison_operand(
         &mut self,
         e: &IdedExpr,
@@ -603,6 +621,9 @@ impl Converter {
         op: Option<&str>,
         right: bool,
     ) -> R {
+        if self.julian_operands.contains(&e.id) {
+            return self.write_julian_day_operand(e);
+        }
         if let Some(op) = op {
             if ast::operand_needs_parens(op, e, right) {
                 self.w("(");

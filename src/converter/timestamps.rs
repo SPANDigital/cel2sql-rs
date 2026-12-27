@@ -6,7 +6,7 @@ use cel::common::ast::Expr;
 
 use super::Converter;
 use crate::ast::{self, op};
-use crate::dialect::{DateKind, R};
+use crate::dialect::{DateKind, F, R};
 use crate::error::Error;
 use crate::util;
 
@@ -42,6 +42,10 @@ const TEMPORAL_FUNCTIONS: &[&str] = &[
     "current_date",
     "current_datetime",
 ];
+
+/// Columns taken to be timestamps, with no declared type, in a comparison
+/// of two timestamps (as in Python's `_is_timestamp_field`).
+const TIMESTAMP_NAMES: &[&str] = &["created_at", "updated_at", "timestamp", "ts"];
 
 /// Identifiers taken to be timestamps or dates in arithmetic.
 const TEMPORAL_NAMES: &[&str] = &[
@@ -271,6 +275,94 @@ impl Converter {
             kind,
             &mut |c: &mut Converter| c.visit(value),
             &mut |c: &mut Converter| c.visit(duration),
+        )
+    }
+
+    /// Whether `e` is known to be a CEL timestamp: `timestamp(x)`, a column
+    /// declared `timestamp...` (or, with no declaration, named as one of
+    /// `TIMESTAMP_NAMES`), or such a value plus or minus a duration
+    /// (`timestamp_shifts`). A date, a datetime or a time is not.
+    pub(super) fn is_timestamp_expression(&self, e: &IdedExpr) -> bool {
+        if let Some((f, args)) = ast::function(e) {
+            return f == "timestamp" && args.len() == 1;
+        }
+        if ast::binary(e, op::ADD).is_some() || ast::binary(e, op::SUBTRACT).is_some() {
+            return !self.timestamp_shifts(e).1.is_empty();
+        }
+        if let Some(name) = ast::ident(e) {
+            return match self.declared_type(e) {
+                Some(t) => t.starts_with("timestamp"),
+                None => !self.is_comprehension_var(name) && TIMESTAMP_NAMES.contains(&name),
+            };
+        }
+        if let Some((obj, field)) = ast::select(e) {
+            if let Some(t) = self.declared_type(e) {
+                return t.starts_with("timestamp");
+            }
+            return TIMESTAMP_NAMES.contains(&field)
+                && !self.is_json_variable_root(self.root_ident(obj));
+        }
+        false
+    }
+
+    /// `e` as a timestamp and the durations added to (`+`) or subtracted
+    /// from (`-`) it, in order: `(created_at + d1) - d2` is `created_at` with
+    /// `[("+", d1), ("-", d2)]`. Anything that is not a timestamp plus or
+    /// minus a duration is itself with no shifts. A shift is read as
+    /// `addition` reads temporal arithmetic: for `+`, the duration is the
+    /// operand that is one when the other is not.
+    pub(super) fn timestamp_shifts<'e>(
+        &self,
+        e: &'e IdedExpr,
+    ) -> (&'e IdedExpr, Vec<(&'static str, &'e IdedExpr)>) {
+        let (op_sql, value, duration) = if let Some((l, r)) = ast::binary(e, op::ADD) {
+            if self.is_duration_expression(l) && !self.is_duration_expression(r) {
+                ("+", r, l)
+            } else {
+                ("+", l, r)
+            }
+        } else if let Some((l, r)) = ast::binary(e, op::SUBTRACT) {
+            ("-", l, r)
+        } else {
+            return (e, Vec::new());
+        };
+        if !self.is_duration_expression(duration) || !self.is_timestamp_expression(value) {
+            return (e, Vec::new());
+        }
+        let (base, mut shifts) = self.timestamp_shifts(value);
+        shifts.push((op_sql, duration));
+        (base, shifts)
+    }
+
+    /// An operand of a comparison of two timestamps on SQLite, through
+    /// `SqlDialect::write_timestamp_comparison_operand`: the timestamp (the
+    /// string of a literal `timestamp("...")` as it is written), and the
+    /// modifiers of the durations added to or subtracted from it (SPEC.md,
+    /// "Timestamp comparisons on SQLite").
+    pub(super) fn write_julian_day_operand(&mut self, e: &IdedExpr) -> R {
+        let (base, shifts) = self.timestamp_shifts(e);
+        let (value, literal) = match ast::function(base) {
+            Some(("timestamp", [arg])) => match ast::string_literal(arg) {
+                Some(text) => (arg, Some(text)),
+                None => (base, None),
+            },
+            _ => (base, None),
+        };
+        let mut writers: Vec<_> = shifts
+            .iter()
+            .map(|&(_, dur)| move |c: &mut Converter| c.visit(dur))
+            .collect();
+        let mut shifts: Vec<(&str, F)> = shifts
+            .iter()
+            .zip(writers.iter_mut())
+            .map(|(&(op_sql, _), w)| (op_sql, w as F))
+            .collect();
+        let d = self.d;
+        d.write_timestamp_comparison_operand(
+            self,
+            &mut |c: &mut Converter| c.visit(value),
+            &mut shifts,
+            literal,
         )
     }
 

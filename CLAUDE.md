@@ -30,7 +30,11 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   (`postgres.rs`, `mysql.rs`, `sqlite.rs`, `duckdb.rs`, `bigquery.rs`,
   `spark.rs`, `opensearch.rs`).
 - `src/util.rs` — identifier validation, double formatting, durations,
-  RE2 conversion.
+  RE2 conversion and the regex guard.
+- `src/re2.rs` — whether a pattern compiles as RE2: a port of Go's
+  `regexp/syntax` checks (as Python's `_re2.py` and Java's `Re2Syntax`),
+  run last by every regex dialect (SPEC.md, "Regular expression safety",
+  rule 9).
 - `conformance/` — pinned copy of the suite (`VERSION`) plus this repo's
   `gaps.yaml`.
 - `tests/conformance/` — the text runner (`harness = false`): `suite.rs`

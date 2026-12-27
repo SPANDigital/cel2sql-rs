@@ -189,3 +189,48 @@ fn arithmetic_on_a_timestamp_literal_keeps_its_fraction() {
         check(cel, options.clone(), want);
     }
 }
+
+#[test]
+fn arithmetic_by_a_duration_under_a_second_keeps_its_fraction() {
+    // Outside a comparison, on SQLite datetime(x, '+0.1 seconds') added the
+    // fraction and dropped it: getMilliseconds() of the sum was 0. A modifier
+    // with a fraction now takes strftime('%Y-%m-%d %H:%M:%f', x, m).
+    // updated_at is 08:00:07.1, .12, 07 and .123 on rows 1 to 4 and NULL
+    // elsewhere; created_at is a whole second on every row but 23 (.123) and 26 (.2504).
+    let options = people().schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("id", "int"),
+            FieldSchema::new("created_at", "timestamp"),
+            FieldSchema::new("updated_at", "timestamp"),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"(updated_at + duration("100ms")).getMilliseconds() == 200"#,
+            vec![1],
+        ),
+        (
+            r#"(updated_at + duration("100ms")).getMilliseconds() == 100"#,
+            vec![3],
+        ),
+        (
+            r#"(updated_at - duration("-250ms") + duration("1h")).getMilliseconds() == 350"#,
+            vec![1],
+        ),
+        (
+            r#"(updated_at - duration("1500ms")).getSeconds() == 5"#,
+            vec![1, 2, 3, 4],
+        ),
+        (
+            r#"(created_at - duration("1500ms")).getMilliseconds() == 500"#,
+            (1..=29).filter(|i| ![23, 26].contains(i)).collect(),
+        ),
+        (
+            r#"(timestamp("2024-03-08T15:25:07Z") + duration("100ms")).getMilliseconds() == 100 && id == 1"#,
+            vec![1],
+        ),
+    ] {
+        check(cel, options.clone(), &want);
+    }
+}

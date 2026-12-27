@@ -311,9 +311,71 @@ fn keep_fraction(
     }
 }
 
-/// A number of seconds as Python's `repr` of a float writes it.
-fn seconds_text(numerator: i128, scale: i128) -> String {
-    util::python_float_repr(numerator as f64 / scale as f64)
+/// `magnitude` units of `10^-scale` seconds as a number of seconds with its
+/// fraction, in the fewest digits: `0.1`, `1.5`, `0.000002` (SPEC.md,
+/// "Durations").
+fn seconds_text(magnitude: i128, scale: u32) -> String {
+    let unit = 10i128.pow(scale);
+    let whole = magnitude / unit;
+    let fraction = format!("{:0width$}", magnitude % unit, width = scale as usize);
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        whole.to_string()
+    } else {
+        format!("{whole}.{fraction}")
+    }
+}
+
+/// Whether `m` is a literal modifier of a number of seconds with a fraction,
+/// as `write_duration` writes a duration under a second: `'+0.1 seconds'`.
+fn is_fractional_seconds_modifier(m: &str) -> bool {
+    let Some(number) = m
+        .strip_prefix("'+")
+        .or_else(|| m.strip_prefix("'-"))
+        .and_then(|r| r.strip_suffix(" seconds'"))
+    else {
+        return false;
+    };
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    number
+        .split_once('.')
+        .is_some_and(|(whole, fraction)| digits(whole) && digits(fraction))
+}
+
+/// A timestamp literal with a fraction finer than a millisecond: SQLite
+/// keeps a timestamp's fraction to milliseconds only.
+fn check_literal_fraction(text: &str) -> R {
+    if super::timestamp_literal_fraction(text)
+        .bytes()
+        .skip(3)
+        .any(|b| b != b'0')
+    {
+        return Err(unsupported(
+            "a timestamp with a fraction of a second finer than a millisecond",
+        ));
+    }
+    Ok(())
+}
+
+/// The modifier of the duration `dur` writes, negated for `op` `-`.
+fn write_modifier(c: &mut Converter, op: &str, dur: F) -> R {
+    let start = c.len();
+    dur(c)?;
+    if op != "-" {
+        return Ok(());
+    }
+    let m = c.take_from(start);
+    if is_signed_modifier(&m) {
+        let flipped = if m.as_bytes()[1] == b'+' { "-" } else { "+" };
+        c.w(&format!("'{flipped}{}", &m[2..]));
+    } else if let Some((digits, suffix)) = plus_literal_interval(&m) {
+        c.w(&format!("'-'||{digits}{suffix}"));
+    } else if is_quantity_interval(&m) {
+        c.w(&format!("-{m}"));
+    } else {
+        c.w(&format!("REPLACE({m}, '+', '-')"));
+    }
+    Ok(())
 }
 
 impl SqlDialect for Sqlite {
@@ -422,17 +484,38 @@ impl SqlDialect for Sqlite {
         if !super::timestamp_literal_has_fraction(text) {
             return self.write_timestamp_cast(c, x);
         }
-        if super::timestamp_literal_fraction(text)
-            .bytes()
-            .skip(3)
-            .any(|b| b != b'0')
-        {
-            return Err(unsupported(
-                "a timestamp with a fraction of a second finer than a millisecond",
-            ));
-        }
+        check_literal_fraction(text)?;
         c.w(FRACTIONAL_OPEN);
         x(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn compares_timestamps_by_julian_day(&self) -> bool {
+        true
+    }
+
+    fn write_timestamp_comparison_operand(
+        &self,
+        c: &mut Converter,
+        value: F,
+        shifts: &mut [(&str, F)],
+        literal: Option<&str>,
+    ) -> R {
+        // Text compares as time only when both sides have the same number of
+        // fraction digits ('...07.1' < '...07.100'), and datetime(x, m) drops
+        // a fraction: julianday(x[, m...]) is exact to the millisecond for
+        // any text julianday() reads, a literal with its T and Z included
+        // (SPEC.md, "Timestamp comparisons on SQLite").
+        if let Some(text) = literal {
+            check_literal_fraction(text)?;
+        }
+        c.w("julianday(");
+        value(c)?;
+        for (op, dur) in shifts.iter_mut() {
+            c.w(", ");
+            write_modifier(c, op, &mut **dur)?;
+        }
         c.w(")");
         Ok(())
     }
@@ -589,10 +672,12 @@ impl SqlDialect for Sqlite {
         let unit = lower.strip_suffix('s').unwrap_or(&lower);
         let sign = if value < 0 { "-" } else { "+" };
         let magnitude = value.abs();
+        // A duration under a second is a number of seconds with its
+        // fraction: SQLite has no millisecond modifier (SPEC.md, "Durations").
         let text = match unit {
-            "millisecond" => format!("{} seconds", seconds_text(magnitude, 1_000)),
-            "microsecond" => format!("{} seconds", seconds_text(magnitude, 1_000_000)),
-            "nanosecond" => format!("{} seconds", seconds_text(magnitude, 1_000_000_000)),
+            "millisecond" => format!("{} seconds", seconds_text(magnitude, 3)),
+            "microsecond" => format!("{} seconds", seconds_text(magnitude, 6)),
+            "nanosecond" => format!("{} seconds", seconds_text(magnitude, 9)),
             _ => format!("{magnitude} {unit}s"),
         };
         c.w(&format!("'{sign}{text}'"));
@@ -672,7 +757,11 @@ impl SqlDialect for Sqlite {
         // x + m is date(x, m), time(x, m) or datetime(x, m); x - m negates m.
         // datetime() drops a fraction of a second, so arithmetic on a
         // timestamp written in the fractional form keeps that form (see
-        // keep_fraction).
+        // keep_fraction), and so does arithmetic by a modifier with a
+        // fraction, '+0.1 seconds', which datetime() would add and drop.
+        // This is the form outside a comparison, such as the operand of an
+        // accessor; in a comparison of two timestamps each side is
+        // julianday(x, m) instead (write_timestamp_comparison_operand).
         let open = c.len();
         let is_datetime = !matches!(kind, DateKind::Date | DateKind::Time);
         c.w(match kind {
@@ -692,23 +781,18 @@ impl SqlDialect for Sqlite {
         };
         c.w(", ");
         let start = c.len();
-        dur(c)?;
-        if op == "-" {
-            let m = c.take_from(start);
-            if is_signed_modifier(&m) {
-                let flipped = if m.as_bytes()[1] == b'+' { "-" } else { "+" };
-                c.w(&format!("'{flipped}{}", &m[2..]));
-            } else if let Some((digits, suffix)) = plus_literal_interval(&m) {
-                c.w(&format!("'-'||{digits}{suffix}"));
-            } else if is_quantity_interval(&m) {
-                c.w(&format!("-{m}"));
-            } else {
-                c.w(&format!("REPLACE({m}, '+', '-')"));
-            }
-        }
+        write_modifier(c, op, dur)?;
         c.w(")");
         if let Some(form) = form {
             keep_fraction(c, form, open, value_start, start);
+        } else if is_datetime {
+            let rest = c.take_from(value_start);
+            let modifier = &rest[start - value_start..rest.len() - 1];
+            if is_fractional_seconds_modifier(modifier) {
+                c.take_from(open);
+                c.w(FRACTIONAL_OPEN);
+            }
+            c.w(&rest);
         }
         Ok(())
     }
