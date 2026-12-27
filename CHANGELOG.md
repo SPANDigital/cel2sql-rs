@@ -13,8 +13,8 @@ follows [Semantic Versioning](https://semver.org/).
   units (28 real defects, 10 text-only), all fixed below.
 - **SQL text change on SQLite:** every comparison of two timestamps (`==`,
   `!=`, `<`, `<=`, `>`, `>=`) compares the `julianday()` of each side: a
-  column `julianday(x)`, a literal `julianday('2024-...Z')` as written, a
-  timestamp plus or minus durations `julianday(x, '-1 hours', ...)`, bound
+  column `julianday(x)`, a literal `julianday('2024-...Z')` as written,
+  `timestamp(s)` of any other string `julianday(s)`, a timestamp plus or minus durations `julianday(x, '-1 hours', ...)`, bound
   as `julianday(?)`. It was the bare column against `datetime('...')` or
   `strftime('%Y-%m-%d %H:%M:%f', '...')`, and `datetime(x, m)` for
   arithmetic. The null-safe forms apply to the two `julianday()` values.
@@ -38,6 +38,12 @@ follows [Semantic Versioning](https://semver.org/).
   `datetime(x, m)` dropped the fraction of `x`, so
   `updated_at == timestamp("2024-05-01T08:00:07.100Z")` did not select a
   row stored as `2024-05-01 08:00:07.1`.
+- SQLite: in a comparison of two timestamps, `timestamp(s)` of a string
+  that is not a literal is `julianday(s[, m...])`, as a literal is; it was
+  `julianday(datetime(s))`, and `datetime()` drops a fraction of a second,
+  so `["2024-05-01T08:00:07.100Z"].exists(s, timestamp(s) == updated_at)`
+  selected the row stored as `08:00:07`, not `08:00:07.1`. Outside a
+  comparison `timestamp(s)` keeps `datetime(s)`.
 - SQLite: outside a comparison, arithmetic by a duration with a fraction
   of a second is `strftime('%Y-%m-%d %H:%M:%f', x, '+0.1 seconds')`;
   `datetime()` added the fraction and dropped it, so

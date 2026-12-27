@@ -234,3 +234,24 @@ fn arithmetic_by_a_duration_under_a_second_keeps_its_fraction() {
         check(cel, options.clone(), &want);
     }
 }
+
+#[test]
+fn timestamp_of_a_string_keeps_its_fraction_in_a_comparison() {
+    // On SQLite timestamp(x) of a string that is not a literal was
+    // julianday(datetime(x)) in a comparison, and datetime() drops a fraction
+    // of a second: these selected row 3 (updated_at 08:00:07) instead of row
+    // 1 (08:00:07.1). It is now julianday(x[, m...]).
+    let options = people().schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("id", "int"),
+            FieldSchema::new("updated_at", "timestamp"),
+        ]),
+    );
+    for cel in [
+        r#"["2024-05-01T08:00:07.100Z"].exists(s, timestamp(s) == updated_at)"#,
+        r#"["2024-05-01T08:00:07.050Z"].exists(s, timestamp(s) + duration("50ms") == updated_at)"#,
+    ] {
+        check(cel, options.clone(), &[1]);
+    }
+}

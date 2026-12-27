@@ -338,9 +338,9 @@ pub(crate) trait SqlDialect: Sync {
     /// One side of a comparison of two timestamps where
     /// [`SqlDialect::compares_timestamps_by_julian_day`]: the timestamp
     /// `value` writes, with each duration of `shifts` added (`"+"`) or
-    /// subtracted (`"-"`) in order. `literal` is the text of a timestamp
-    /// literal, whose string `value` then writes, and `None` for any other
-    /// timestamp.
+    /// subtracted (`"-"`) in order. For `timestamp(x)`, `value` writes `x`,
+    /// not the cast. `literal` is the text of a timestamp literal, whose
+    /// string `value` then writes, and `None` for any other timestamp.
     fn write_timestamp_comparison_operand(
         &self,
         _c: &mut Converter,

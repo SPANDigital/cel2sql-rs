@@ -362,10 +362,24 @@ fn sqlite_compares_timestamps_by_julian_day() {
             r#"duration("1s") + created_at > timestamp("2024-01-01T00:20:00Z") - interval(age, SECOND)"#,
             "julianday(created_at, '+1 seconds') > julianday('2024-01-01T00:20:00Z', -(age)||' seconds')",
         ),
-        // A timestamp that is not a literal is julianday() of its form.
+        // timestamp(x) of a string that is not a literal is julianday(x):
+        // julianday(datetime(x)) would drop a fraction of a second.
         (
             r#"timestamp(name) + duration("1s") > created_at"#,
-            "julianday(datetime(name), '+1 seconds') > julianday(created_at)",
+            "julianday(name, '+1 seconds') > julianday(created_at)",
+        ),
+        (
+            r#"created_at == timestamp(name)"#,
+            "julianday(created_at) = julianday(name)",
+        ),
+        (
+            r#"timestamp(name) - duration("1h") + duration("50ms") < updated_at"#,
+            "julianday(name, '-1 hours', '+0.05 seconds') < julianday(updated_at)",
+        ),
+        // Outside a comparison it keeps datetime(x).
+        (
+            r#"timestamp(name).getHours() == 8"#,
+            "CAST(strftime('%H', datetime(name)) AS INTEGER) = 8",
         ),
         // Under a negation the operands stay julianday().
         (
@@ -393,6 +407,16 @@ fn sqlite_compares_timestamps_by_julian_day() {
             Value::String("2024-03-08T15:25:07.500Z".into()),
             Value::String("2024-03-08T15:25:08.500Z".into()),
         ]
+    );
+    let bound = convert_parameterized(
+        r#"timestamp(name) == timestamp("2024-05-01T08:00:07.100Z")"#,
+        &sqlite,
+    )
+    .unwrap();
+    assert_eq!(bound.sql, "julianday(name) = julianday(?)");
+    assert_eq!(
+        bound.params,
+        vec![Value::String("2024-05-01T08:00:07.100Z".into())]
     );
 }
 
