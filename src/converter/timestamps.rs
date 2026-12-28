@@ -291,6 +291,13 @@ impl Converter {
             .any(|x| self.is_duration_expression(x))
     }
 
+    /// Whether `e` is the duration of a move: a duration or an interval
+    /// that is not itself a timestamp. `created_at + duration("1h")` holds a
+    /// duration but is a timestamp, never the duration of a shift.
+    pub(super) fn is_shift_duration(&self, e: &IdedExpr) -> bool {
+        self.is_duration_expression(e) && !self.is_timestamp_expression(e)
+    }
+
     /// Whether `lhs + rhs` or `lhs - rhs` is arithmetic on times.
     pub(super) fn is_timestamp_or_duration_context(&self, lhs: &IdedExpr, rhs: &IdedExpr) -> bool {
         tree_has_temporal(lhs) || tree_has_temporal(rhs)
@@ -375,7 +382,7 @@ impl Converter {
         e: &'e IdedExpr,
     ) -> Option<(&'e IdedExpr, &'static str, &'e IdedExpr)> {
         let (op_sql, value, duration) = if let Some((l, r)) = ast::binary(e, op::ADD) {
-            if self.is_duration_expression(l) && !self.is_duration_expression(r) {
+            if self.is_shift_duration(l) && !self.is_shift_duration(r) {
                 ("+", r, l)
             } else {
                 ("+", l, r)
@@ -385,7 +392,7 @@ impl Converter {
         } else {
             return None;
         };
-        (self.is_duration_expression(duration) && self.is_timestamp_expression(value))
+        (self.is_shift_duration(duration) && self.is_timestamp_expression(value))
             .then_some((value, op_sql, duration))
     }
 

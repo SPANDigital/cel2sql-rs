@@ -748,7 +748,7 @@ impl Converter {
             // Timestamps and durations first: a timestamp("...") holds a
             // string literal.
             if self.is_timestamp_or_duration_context(lhs, rhs) {
-                return if self.is_duration_expression(lhs) && !self.is_duration_expression(rhs) {
+                return if self.is_shift_duration(lhs) && !self.is_shift_duration(rhs) {
                     self.write_temporal_arithmetic("+", rhs, lhs)
                 } else {
                     self.write_temporal_arithmetic("+", lhs, rhs)
@@ -779,15 +779,14 @@ impl Converter {
             return self.visit_arith_operand(f, rhs, true, false, Some(lhs));
         }
         // The difference of two timestamps is a duration (SPEC.md, "Durations
-        // outside timestamp arithmetic").
-        if !self.is_duration_expression(rhs)
-            && self.is_timestamp_expression(lhs)
-            && self.is_timestamp_expression(rhs)
-        {
+        // outside timestamp arithmetic"), whatever either is: a shifted
+        // timestamp, `created_at + duration("1h")`, is a timestamp, and in
+        // parentheses on the right.
+        if self.is_timestamp_expression(lhs) && self.is_timestamp_expression(rhs) {
             return d.write_timestamp_difference(
                 self,
-                &mut |c: &mut Converter| c.visit(lhs),
-                &mut |c: &mut Converter| c.visit(rhs),
+                &mut |c: &mut Converter| c.visit_maybe_nested(f, lhs, false),
+                &mut |c: &mut Converter| c.visit_maybe_nested(f, rhs, true),
             );
         }
         if self.is_timestamp_or_duration_context(lhs, rhs) {
