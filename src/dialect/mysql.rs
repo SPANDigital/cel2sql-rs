@@ -468,23 +468,25 @@ impl SqlDialect for MySql {
     }
 
     fn write_timestamp_cast(&self, c: &mut Converter, x: F) -> R {
-        c.w("CAST(");
-        x(c)?;
-        c.w(" AS DATETIME)");
-        Ok(())
-    }
-
-    fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
-        // CAST(s AS DATETIME) is DATETIME(0), which rounds a fraction of a
-        // second away; a literal with one keeps microseconds (SPEC.md
-        // "Timestamp literals").
-        if !super::timestamp_literal_has_fraction(text) {
-            return self.write_timestamp_cast(c, x);
-        }
+        // CAST(x AS DATETIME) is DATETIME(0), which rounds a fraction in x
+        // away; DATETIME(6) keeps it and still equals a whole second stored
+        // (SPEC.md, "Timestamp literals").
         c.w("CAST(");
         x(c)?;
         c.w(" AS DATETIME(6))");
         Ok(())
+    }
+
+    fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
+        // A literal of a whole second is CAST(s AS DATETIME); one with a
+        // fraction DATETIME(6), as any other string is.
+        if !super::timestamp_literal_has_fraction(text) {
+            c.w("CAST(");
+            x(c)?;
+            c.w(" AS DATETIME)");
+            return Ok(());
+        }
+        self.write_timestamp_cast(c, x)
     }
 
     fn write_array_literal_open(&self, c: &mut Converter) {

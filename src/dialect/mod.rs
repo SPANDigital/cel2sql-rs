@@ -725,6 +725,14 @@ pub(crate) trait SqlDialect: Sync {
         Err(unsupported("a field of a list of objects", self.as_dyn()))
     }
 
+    /// The finest duration this dialect keeps, in nanoseconds: a duration
+    /// that is not a whole number of it is refused with
+    /// `UnsupportedDialectFeature` (SPEC.md, "Durations finer than a
+    /// dialect keeps"). Default: a microsecond.
+    fn duration_resolution_ns(&self) -> i128 {
+        1_000
+    }
+
     /// Whether a comprehension is a higher-order function whose lambda takes
     /// the iteration variable, rather than a subquery over the unnested list
     /// (SPEC.md, "Comprehensions on Spark"): `exists(L, x -> p)`, `forall(L,

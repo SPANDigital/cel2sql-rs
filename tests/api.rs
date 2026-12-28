@@ -468,6 +468,116 @@ fn sqlite_compares_timestamps_by_julian_day() {
 }
 
 #[test]
+fn sqlite_julian_day_operands_step_through_identity_casts() {
+    let schema = Schema::new(vec![
+        FieldSchema::new("name", "text"),
+        FieldSchema::new("created_at", "timestamp"),
+        FieldSchema::new("updated_at", "timestamp"),
+        FieldSchema::new("doc", "jsonb").json(true),
+    ]);
+    let sqlite = Options::new()
+        .dialect(Dialect::Sqlite)
+        .schema("people", schema.clone());
+    let cases: &[(&str, &str)] = &[
+        // timestamp(ts) of a timestamp, around or between moves, is stepped
+        // through: julianday(datetime(created_at, '+1 seconds')) dropped
+        // the fraction.
+        (
+            r#"timestamp(created_at + duration("1s")) == timestamp("2024-01-01T00:20:01.100Z")"#,
+            "julianday(created_at, '+1 seconds') = julianday('2024-01-01T00:20:01.100Z')",
+        ),
+        (
+            r#"timestamp(timestamp(created_at - duration("1h")) + duration("2h")) - duration("1s") > created_at"#,
+            "julianday(created_at, '-1 hours', '+2 hours', '-1 seconds') > julianday(created_at)",
+        ),
+        // timestamp(x) of a dyn value is julianday(x).
+        (
+            r#"timestamp(people.doc.at) < created_at"#,
+            "julianday(json_extract(people.doc, '$.at')) < julianday(created_at)",
+        ),
+    ];
+    for (cel, want) in cases {
+        assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
+    }
+    // Each node counts toward the depth limit once, and each identity cast
+    // or move stepped through one level, as on PostgreSQL. The cel crate's
+    // parser needs more than a test thread's stack for twenty nested calls
+    // in a debug build.
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || depth_counts_each_node_once(&schema))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn depth_counts_each_node_once(schema: &Schema) {
+    let nested = (0..20).fold("created_at".to_string(), |x, _| format!("timestamp({x})"));
+    for dialect in [Dialect::Sqlite, Dialect::PostgreSql] {
+        let at = |cel: &str, depth: usize| {
+            let options = Options::new()
+                .dialect(dialect)
+                .schema("people", schema.clone())
+                .max_depth(depth);
+            convert(cel, &options).and(convert_parameterized(cel, &options).map(|c| c.sql))
+        };
+        assert!(at("created_at == updated_at", 2).is_ok(), "{dialect:?}");
+        assert!(at("created_at == updated_at", 1).is_err(), "{dialect:?}");
+        let moved = r#"created_at + duration("1s") == updated_at"#;
+        assert!(at(moved, 3).is_ok(), "{dialect:?}");
+        assert!(at(moved, 2).is_err(), "{dialect:?}");
+        let cel = format!("{nested} == updated_at");
+        let err = at(&cel, 10).unwrap_err();
+        assert_eq!(err.kind(), "limit-exceeded", "{dialect:?}");
+        assert!(at(&cel, 22).is_ok(), "{dialect:?}");
+    }
+}
+
+#[test]
+fn durations_finer_than_a_dialect_keeps_are_refused() {
+    for &dialect in Dialect::ALL {
+        let options = Options::new().dialect(dialect);
+        for cel in [
+            r#"created_at + duration("1ns") > created_at"#,
+            r#"created_at + duration("1500ns") > created_at"#,
+        ] {
+            let err = convert(cel, &options).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                "unsupported-dialect-feature",
+                "{dialect:?} {cel}"
+            );
+        }
+        let micro = convert(r#"created_at + duration("1500us") > created_at"#, &options);
+        assert_eq!(micro.is_err(), dialect == Dialect::Sqlite, "{dialect:?}");
+        assert!(
+            convert(r#"created_at + duration("1500ms") > created_at"#, &options).is_ok(),
+            "{dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn timestamp_of_a_timestamp_is_the_timestamp() {
+    for &dialect in Dialect::ALL {
+        let options = Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("created_at", "timestamp"),
+                FieldSchema::new("updated_at", "timestamp"),
+            ]),
+        );
+        let sql = convert("timestamp(updated_at) == created_at", &options).unwrap();
+        let want = if dialect == Dialect::Sqlite {
+            "julianday(updated_at) = julianday(created_at)"
+        } else {
+            "updated_at = created_at"
+        };
+        assert_eq!(sql, want, "{dialect:?}");
+    }
+}
+
+#[test]
 fn sqlite_arithmetic_outside_a_comparison_keeps_its_fraction() {
     const F: &str = "'%Y-%m-%d %H:%M:%f'";
     let sqlite = Options::new().dialect(Dialect::Sqlite).schema(
@@ -494,23 +604,19 @@ fn sqlite_arithmetic_outside_a_comparison_keeps_its_fraction() {
                 "strftime({F}, strftime({F}, '2023-12-31T00:20:00.600Z'), '-'||1||' days')"
             )),
         ),
-        // A duration of milliseconds ('+0.5 seconds') or an interval whose
-        // quantity may have a fraction can land on a whole second, which
-        // strftime writes as .000: it is taken off.
+        // Any modifier, whatever the timestamp: one strftime() per move.
         (
             r#"(timestamp("2024-03-08T15:25:07.500Z") + duration("500ms")).getMilliseconds() == 0"#,
             ms(&format!(
-                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds'), '.000', '')"
+                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), '+0.5 seconds')"
             )),
         ),
         (
             r#"(timestamp("2024-03-08T15:25:07.500Z") - interval(age, SECOND)).getMilliseconds() == 0"#,
             ms(&format!(
-                "replace(strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds'), '.000', '')"
+                "strftime({F}, strftime({F}, '2024-03-08T15:25:07.500Z'), -(age)||' seconds')"
             )),
         ),
-        // A modifier with a fraction of a second, which datetime() would add
-        // and drop, takes the fractional form whatever the timestamp.
         (
             r#"(created_at - duration("1500ms")).getMilliseconds() == 0"#,
             ms(&format!("strftime({F}, created_at, '-1.5 seconds')")),
@@ -522,23 +628,40 @@ fn sqlite_arithmetic_outside_a_comparison_keeps_its_fraction() {
             )),
         ),
         (
-            r#"(timestamp("2024-01-01T00:20:00Z") + duration("2us")).getMilliseconds() == 0"#,
+            r#"(timestamp("2024-01-01T00:20:00Z") + duration("2ms")).getMilliseconds() == 0"#,
             ms(&format!(
-                "strftime({F}, datetime('2024-01-01T00:20:00Z'), '+0.000002 seconds')"
+                "strftime({F}, datetime('2024-01-01T00:20:00Z'), '+0.002 seconds')"
             )),
         ),
-        // Whole units on anything else keep datetime() (SPEC.md, "Intervals").
+        // Whole units too: datetime(x, m) would drop the fraction x holds.
         (
             r#"(created_at + duration("1h")).getMilliseconds() == 0"#,
-            ms("datetime(created_at, '+1 hours')"),
+            ms(&format!("strftime({F}, created_at, '+1 hours')")),
         ),
         (
             r#"(timestamp(name) + interval(age, SECOND)).getMilliseconds() == 0"#,
-            ms("datetime(datetime(name), (age)||' seconds')"),
+            ms(&format!("strftime({F}, datetime(name), (age)||' seconds')")),
+        ),
+        // timestamp(x) of a timestamp is x alone.
+        (
+            r#"timestamp(created_at + duration("1h")).getMilliseconds() == 0"#,
+            ms(&format!("(strftime({F}, created_at, '+1 hours'))")),
         ),
     ];
     for (cel, want) in cases {
         assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
+    }
+    // SQLite computes to the millisecond: a duration finer than that is
+    // refused, in a comparison or outside one.
+    for cel in [
+        r#"(created_at + duration("2us")).getMilliseconds() == 0"#,
+        r#"created_at + duration("1500us") > created_at"#,
+    ] {
+        let err = convert(cel, &sqlite).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{cel}: {err}"
+        );
     }
 }
 
@@ -875,9 +998,10 @@ fn mysql_timestamp_literals_keep_their_fraction() {
             format!("CAST('{literal}' AS {cast}) > created_at")
         );
     }
-    // Not a literal: the form cannot depend on the value.
+    // Not a literal: the form cannot depend on the value, and DATETIME(6)
+    // keeps a fraction the string has.
     assert_eq!(
         convert("timestamp(name) > created_at", &mysql).unwrap(),
-        "CAST(name AS DATETIME) > created_at"
+        "CAST(name AS DATETIME(6)) > created_at"
     );
 }
