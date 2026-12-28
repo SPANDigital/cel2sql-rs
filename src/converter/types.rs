@@ -167,7 +167,8 @@ impl Converter {
     }
 
     /// Whether `e` is known to be an integer: an int or uint literal,
-    /// `int(x)` or `uint(x)`, a column declared with an integer type, a
+    /// `int(x)`, `uint(x)`, `size(x)`, `x.size()`, a timestamp accessor
+    /// (`x.getSeconds()`, ...), a column declared with an integer type, a
     /// negation of one, or `*`, `/`, `%`, `+` or `-` of two.
     pub(super) fn is_int_expression(&self, e: &IdedExpr) -> bool {
         if let Some(l) = ast::literal(e) {
@@ -182,7 +183,10 @@ impl Converter {
             }
         }
         if let Some((f, [_])) = ast::function(e) {
-            return matches!(f, "int" | "uint");
+            return matches!(f, "int" | "uint" | "size");
+        }
+        if let Some((m, _, _)) = ast::method(e) {
+            return m == "size" || super::timestamps::accessor_part(m).is_some();
         }
         self.declared_type(e)
             .is_some_and(|t| INT_TYPE_NAMES.contains(&t.as_str()))
