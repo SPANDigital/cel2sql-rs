@@ -24,7 +24,10 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   logical operators, comparisons, `in`, arithmetic, fields, indexes,
   literals), `types.rs` (type inference without a checker: boolean, bytes,
   NULL columns, list columns), `json.rs`, `strings.rs` (methods, functions,
-  `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs`.
+  `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs` (subqueries,
+  or higher-order functions where `SqlDialect::comprehensions_as_lambdas`:
+  Spark's `exists(L, x -> p)`, `forall`, `size(filter(...)) = 1`,
+  `transform`, `filter`).
 - `src/dialect/mod.rs` — the `SqlDialect` trait; default methods mirror
   Python's `dialect/_base.py` hooks. One module per dialect
   (`postgres.rs`, `mysql.rs`, `sqlite.rs`, `duckdb.rs`, `bigquery.rs`,
@@ -63,6 +66,14 @@ and Python's schema-based decisions (`_converter.py`):
   variable's declared value type (`int`, `list<string>`, ...) makes a value a
   number or a list.
 - Lists: schema `repeated`. Booleans and bytes: the schema's `type_name`.
+- Timestamps on SQLite: a comparison of two timestamps writes each operand
+  with `write_julian_day_operand`, which steps through moves and identity
+  casts `timestamp(ts)` top down, counting each step toward the depth limit,
+  to `julianday(x, m1, m2, ...)`; outside a comparison a moved timestamp is
+  `strftime('%Y-%m-%d %H:%M:%f', x, m)`, one call per move. `timestamp(ts)`
+  of a timestamp is `ts` on every dialect. A duration finer than
+  `SqlDialect::duration_resolution_ns` (a microsecond; a millisecond on
+  SQLite) is refused.
 - Timestamps in arithmetic are recognised by function (`timestamp()`,
   `duration()`, `interval()`, `date()`, ...) and by a few column names, as
   in Python.

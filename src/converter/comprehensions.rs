@@ -1,5 +1,5 @@
 //! Comprehensions: `all`, `exists`, `exists_one`, `map` and `filter`, as
-//! subqueries over the list.
+//! subqueries over the list, or as higher-order functions on Spark.
 
 use cel::IdedExpr;
 
@@ -58,6 +58,12 @@ impl Converter {
                 d.display_name(),
                 "a negated exists()",
             ));
+        }
+        if d.comprehensions_as_lambdas() {
+            self.comprehension_depth += 1;
+            let result = self.write_lambda_comprehension(&comp, top, under_not);
+            self.comprehension_depth -= 1;
+            return result;
         }
         if matches!(
             comp.kind,
@@ -371,6 +377,149 @@ impl Converter {
         })();
         self.unbind_iter_var(var);
         result
+    }
+
+    // ---- Higher-order functions (SqlDialect::comprehensions_as_lambdas) ----
+
+    /// A comprehension as a higher-order function (SPEC.md, "Comprehensions
+    /// on Spark").
+    ///
+    /// `exists()` is `exists(L, x -> p)`, with `p` at the top only where the
+    /// `exists()` is: away from the top a NULL predicate on an element makes
+    /// it NULL, so `x == v` is `x <=> v` there. `all()` is `forall(L, x ->
+    /// p)`, `p` never at the top. Both are NULL for a NULL list and take no
+    /// list guard. `exists_one()` is `size(filter(L, x -> p)) = 1`, guarded
+    /// away from the top, since `size()` of a NULL array is -1 without ANSI
+    /// mode; over a list of objects whose predicate reads a field of the
+    /// element it is `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN ...
+    /// END` wherever it is. `map()` is `transform(L, x -> e)`
+    /// (`transform(filter(L, x -> p), x -> e)` with a filter) and `filter()`
+    /// is `filter(L, x -> p)`.
+    fn write_lambda_comprehension(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
+        let (source, var) = (comp.range, comp.var);
+        let body = comp.body();
+        match comp.kind {
+            CompKind::Exists => {
+                let pred = comp.pred.expect("exists has a predicate");
+                self.write_lambda_call("exists", source, var, &body, &mut |c| {
+                    c.visit_condition(pred, top)
+                })
+            }
+            CompKind::All => {
+                let pred = comp.pred.expect("all has a predicate");
+                self.write_lambda_call("forall", source, var, &body, &mut |c| {
+                    c.visit_condition(pred, false)
+                })
+            }
+            CompKind::Filter => {
+                let pred = comp.pred.expect("filter has a predicate");
+                self.write_lambda_call("filter", source, var, &body, &mut |c| {
+                    c.visit_condition(pred, true)
+                })
+            }
+            CompKind::Map | CompKind::MapFilter => {
+                let t = comp.transform.expect("map has a transform");
+                self.w("transform(");
+                match comp.pred {
+                    Some(p) => self.write_lambda_call("filter", source, var, &body, &mut |c| {
+                        c.visit_condition(p, true)
+                    })?,
+                    None => self.write_lambda_list(source)?,
+                }
+                self.write_lambda(source, var, &body, &mut |c| c.visit(t))?;
+                self.w(")");
+                Ok(())
+            }
+            CompKind::ExistsOne => {
+                let pred = comp.pred.expect("exists_one has a predicate");
+                let objects =
+                    reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+                let guarded = !top && !objects && self.has_null_list_guard(source);
+                let parens = under_not && (objects || guarded);
+                if parens {
+                    self.w("(");
+                }
+                if objects {
+                    self.w("CASE WHEN ");
+                    self.write_lambda_call("forall", source, var, &body, &mut |c| {
+                        c.w("(");
+                        c.visit_predicate(pred)?;
+                        c.w(") IS NOT NULL");
+                        Ok(())
+                    })?;
+                    self.w(" THEN ");
+                } else if guarded {
+                    self.write_null_list_guard(source)?;
+                }
+                self.w("size(");
+                self.write_lambda_call("filter", source, var, &body, &mut |c| {
+                    c.visit_condition(pred, true)
+                })?;
+                self.w(") = 1");
+                if objects || guarded {
+                    self.w(" END");
+                }
+                if parens {
+                    self.w(")");
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// `func(L, var -> body)`.
+    fn write_lambda_call(
+        &mut self,
+        func: &str,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
+        self.w(func);
+        self.w("(");
+        self.write_lambda_list(source)?;
+        self.write_lambda(source, var, body, write_body)?;
+        self.w(")");
+        Ok(())
+    }
+
+    /// `, var -> body`, with `var` bound over `source` while the body is
+    /// written.
+    fn write_lambda(
+        &mut self,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
+        self.w(", ");
+        self.w(var);
+        self.w(" -> ");
+        self.bind_iter_var(var, source, body);
+        let result = write_body(self);
+        self.unbind_iter_var(var);
+        result
+    }
+
+    /// The list argument of a higher-order function, as membership reads it.
+    /// Written before the variable is bound: it is read in the scope around
+    /// the lambda.
+    fn write_lambda_list(&mut self, source: &IdedExpr) -> R {
+        let d = self.d;
+        if let Some(src) = self.json_array_source(source, false) {
+            return d.write_json_array_as_list(self, &mut |c: &mut Converter| {
+                c.write_json_array(&src, true)
+            });
+        }
+        self.visit(source)
+    }
+
+    /// Whether `e` is `map()` or `filter()` written as a higher-order
+    /// function, whose `size()` is the size of the array.
+    pub(super) fn is_lambda_comprehension_result(&self, e: &IdedExpr) -> bool {
+        self.d.comprehensions_as_lambdas()
+            && ast::comprehension(e).is_some_and(|c| c.kind.gives_list())
     }
 
     // ---- exists() without a subquery (SqlDialect::exists_as_field_predicate) ----

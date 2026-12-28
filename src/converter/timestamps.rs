@@ -85,6 +85,22 @@ impl Converter {
                 Some(text) => {
                     d.write_timestamp_literal_cast(self, &mut |c: &mut Converter| c.visit(x), text)
                 }
+                None if self.is_timestamp_expression(x) => {
+                    // timestamp(x) of a timestamp is x alone: a cast is not
+                    // the identity everywhere (MySQL's DATETIME rounds the
+                    // fraction, SQLite's datetime() drops it; SPEC.md,
+                    // "Timestamp literals").
+                    let parens =
+                        ast::binary(x, op::ADD).is_some() || ast::binary(x, op::SUBTRACT).is_some();
+                    if parens {
+                        self.w("(");
+                    }
+                    self.visit(x)?;
+                    if parens {
+                        self.w(")");
+                    }
+                    Ok(())
+                }
                 None => d.write_timestamp_cast(self, &mut |c: &mut Converter| c.visit(x)),
             },
             [x, tz] => {
@@ -112,6 +128,21 @@ impl Converter {
         };
         let (value, unit) = util::parse_duration(text)?;
         let d = self.d;
+        let unit_ns: i128 = match unit {
+            "NANOSECOND" => 1,
+            "MICROSECOND" => 1_000,
+            _ => 1_000_000,
+        };
+        let resolution = d.duration_resolution_ns();
+        if unit_ns < resolution {
+            // INTERVAL 1 NANOSECOND adds nothing where the engine keeps
+            // microseconds, and SQLite computes to the millisecond (SPEC.md,
+            // "Durations finer than a dialect keeps").
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "duration {text:?} is not a whole number of {resolution} nanoseconds, the finest {} keeps",
+                d.display_name()
+            )));
+        }
         d.write_duration(self, value, unit);
         Ok(())
     }
@@ -308,13 +339,27 @@ impl Converter {
     /// `e` as a timestamp and the durations added to (`+`) or subtracted
     /// from (`-`) it, in order: `(created_at + d1) - d2` is `created_at` with
     /// `[("+", d1), ("-", d2)]`. Anything that is not a timestamp plus or
-    /// minus a duration is itself with no shifts. A shift is read as
-    /// `addition` reads temporal arithmetic: for `+`, the duration is the
-    /// operand that is one when the other is not.
+    /// minus a duration is itself with no shifts.
     pub(super) fn timestamp_shifts<'e>(
         &self,
         e: &'e IdedExpr,
     ) -> (&'e IdedExpr, Vec<(&'static str, &'e IdedExpr)>) {
+        let Some((value, op_sql, duration)) = self.timestamp_move(e) else {
+            return (e, Vec::new());
+        };
+        let (base, mut shifts) = self.timestamp_shifts(value);
+        shifts.push((op_sql, duration));
+        (base, shifts)
+    }
+
+    /// One move of a timestamp: for `x + d`, `d + x` or `x - d`, with `x` a
+    /// timestamp and `d` a duration or an interval, `x`, the operator and
+    /// `d`. A move is read as `addition` reads temporal arithmetic: for `+`,
+    /// the duration is the operand that is one when the other is not.
+    fn timestamp_move<'e>(
+        &self,
+        e: &'e IdedExpr,
+    ) -> Option<(&'e IdedExpr, &'static str, &'e IdedExpr)> {
         let (op_sql, value, duration) = if let Some((l, r)) = ast::binary(e, op::ADD) {
             if self.is_duration_expression(l) && !self.is_duration_expression(r) {
                 ("+", r, l)
@@ -324,14 +369,18 @@ impl Converter {
         } else if let Some((l, r)) = ast::binary(e, op::SUBTRACT) {
             ("-", l, r)
         } else {
-            return (e, Vec::new());
+            return None;
         };
-        if !self.is_duration_expression(duration) || !self.is_timestamp_expression(value) {
-            return (e, Vec::new());
+        (self.is_duration_expression(duration) && self.is_timestamp_expression(value))
+            .then_some((value, op_sql, duration))
+    }
+
+    /// For `timestamp(x)` of an `x` that is already a timestamp, `x`.
+    fn identity_timestamp_cast<'e>(&self, e: &'e IdedExpr) -> Option<&'e IdedExpr> {
+        match ast::function(e) {
+            Some(("timestamp", [arg])) if self.is_timestamp_expression(arg) => Some(arg),
+            _ => None,
         }
-        let (base, mut shifts) = self.timestamp_shifts(value);
-        shifts.push((op_sql, duration));
-        (base, shifts)
     }
 
     /// An operand of a comparison of two timestamps on SQLite, through
@@ -339,27 +388,73 @@ impl Converter {
     /// argument of `timestamp(x)` as it is written, a literal string or any
     /// other expression), and the modifiers of the durations added to or
     /// subtracted from it (SPEC.md, "Timestamp comparisons on SQLite").
+    ///
+    /// The operand is normalized from the top down: a move gives a modifier
+    /// and goes on with the timestamp moved, and `timestamp(ts)` of a
+    /// timestamp, an identity cast, goes on with `ts`, in any order
+    /// (`timestamp(created_at + d) - e` is `julianday(created_at, m, n)`).
+    /// Entering the operand and each step counts one level toward the depth
+    /// limit and runs the checks of [`Converter::visit`], as visiting that
+    /// node would; a duration is visited at the depth of its move, and what
+    /// is left is written without being counted again.
     pub(super) fn write_julian_day_operand(&mut self, e: &IdedExpr) -> R {
-        let (base, shifts) = self.timestamp_shifts(e);
-        // timestamp(x) is julianday(x), the literal or other string as it
-        // is: julianday(datetime(x)) would drop a fraction of a second.
-        let (value, literal) = match ast::function(base) {
-            Some(("timestamp", [arg])) => (arg, ast::string_literal(arg)),
-            _ => (base, None),
+        let start = self.depth;
+        let result = self.write_julian_day_operand_counted(e);
+        self.depth = start;
+        result
+    }
+
+    fn write_julian_day_operand_counted(&mut self, e: &IdedExpr) -> R {
+        self.depth += 1;
+        self.check_limits()?;
+        let mut value = e;
+        // Outermost first, with the depth of the node of each move.
+        let mut moves: Vec<(&'static str, &IdedExpr, usize)> = Vec::new();
+        loop {
+            if let Some((next, op_sql, dur)) = self.timestamp_move(value) {
+                moves.push((op_sql, dur, self.depth));
+                value = next;
+            } else if let Some(arg) = self.identity_timestamp_cast(value) {
+                value = arg;
+            } else {
+                break;
+            }
+            self.depth += 1;
+            self.check_limits()?;
+        }
+        moves.reverse();
+        // timestamp(x) of anything else is julianday(x), the literal or
+        // other string as it is: julianday(datetime(x)) would drop a
+        // fraction of a second. x is a child of the timestamp() node.
+        let cast_arg = match ast::function(value) {
+            Some(("timestamp", [arg])) => Some(arg),
+            _ => None,
         };
-        let mut writers: Vec<_> = shifts
+        let literal = cast_arg.and_then(ast::string_literal);
+        let mut writers: Vec<_> = moves
             .iter()
-            .map(|&(_, dur)| move |c: &mut Converter| c.visit(dur))
+            .map(|&(_, dur, depth)| {
+                move |c: &mut Converter| {
+                    let saved = c.depth;
+                    c.depth = depth;
+                    let result = c.visit(dur);
+                    c.depth = saved;
+                    result
+                }
+            })
             .collect();
-        let mut shifts: Vec<(&str, F)> = shifts
+        let mut shifts: Vec<(&str, F)> = moves
             .iter()
             .zip(writers.iter_mut())
-            .map(|(&(op_sql, _), w)| (op_sql, w as F))
+            .map(|(&(op_sql, _, _), w)| (op_sql, w as F))
             .collect();
         let d = self.d;
         d.write_timestamp_comparison_operand(
             self,
-            &mut |c: &mut Converter| c.visit(value),
+            &mut |c: &mut Converter| match cast_arg {
+                Some(arg) => c.visit(arg),
+                None => c.visit_inner(value),
+            },
             &mut shifts,
             literal,
         )

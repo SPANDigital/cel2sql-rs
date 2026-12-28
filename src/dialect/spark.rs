@@ -686,6 +686,22 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn comprehensions_as_lambdas(&self) -> bool {
+        // A subquery over EXPLODE does not run: AS x names the table, not
+        // its column, and the subquery cannot see a column of the outer row
+        // (SPEC.md, "Comprehensions on Spark").
+        true
+    }
+
+    fn write_json_array_as_list(&self, c: &mut Converter, array: F) -> R {
+        // An object element comes out of ARRAY<STRING> as its JSON text,
+        // which get_json_object reads.
+        c.w("from_json(");
+        array(c)?;
+        c.w(", 'ARRAY<STRING>')");
+        Ok(())
+    }
+
     fn write_array_subquery_open(&self, c: &mut Converter) {
         c.w("(SELECT collect_list(");
     }
