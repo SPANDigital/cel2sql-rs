@@ -1,2 +1,213 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: arrays/size_list
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: arrays/size_list_comparison
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: arrays/size_list_zero
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: arrays/size_list_less_than_one
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark's size() is -1 for a NULL array without ANSI mode, so this condition selects a row whose list is NULL. SPEC.md, "NULL list columns", expects array_size().
+- id: arrays/list_index_computed
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/exists_one
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/filter_size
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Text only. size() of filter() over a list that may be NULL is not guarded; SPEC.md, "NULL list columns", expects CASE WHEN L IS NOT NULL THEN <size> END. Same rows here.
+- id: comprehensions/filter_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/filter_size_null_list
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Text only. size() of filter() over a list that may be NULL is not guarded; SPEC.md, "NULL list columns", expects CASE WHEN L IS NOT NULL THEN <size> END. Same rows here.
+- id: comprehensions/filter_size_null_list
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark's size() is -1 for a NULL array without ANSI mode, so this condition selects a row whose list is NULL. SPEC.md, "NULL list columns", expects array_size().
+- id: comprehensions/filter_size_zero_null_list
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect. size() of map()/filter() over a NULL list is 0 (the subquery gives an empty list), where CEL fails, so the condition selects the row whose list is NULL. SPEC.md, "NULL list columns", expects CASE WHEN L IS NOT NULL THEN <size> END.
+- id: comprehensions/filter_size_zero_null_list
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/map_size_zero_null_list
+  dialects: [duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect. size() of map()/filter() over a NULL list is 0 (the subquery gives an empty list), where CEL fails, so the condition selects the row whose list is NULL. SPEC.md, "NULL list columns", expects CASE WHEN L IS NOT NULL THEN <size> END.
+- id: comprehensions/map_size_zero_null_list
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/exists_one_literal_list
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: comprehensions/exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Text only. exists_one() away from the top keeps a list guard on Spark and writes size(); SPEC.md, "Comprehensions on Spark", expects array_size() with no guard.
+- id: durations/duration_compare_milliseconds
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    Real defect. A duration compared with a duration, or timestamp - timestamp, converts on a dialect with no interval value that compares by length (MySQL, SQLite, OpenSearch). SPEC.md, "Durations outside timestamp arithmetic", expects unsupported-dialect-feature.
+- id: durations/duration_compare_seconds
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    Real defect. A duration compared with a duration, or timestamp - timestamp, converts on a dialect with no interval value that compares by length (MySQL, SQLite, OpenSearch). SPEC.md, "Durations outside timestamp arithmetic", expects unsupported-dialect-feature.
+- id: durations/duration_compare_microseconds
+  dialects: [mysql, opensearch]
+  reason: >-
+    Real defect. A duration compared with a duration, or timestamp - timestamp, converts on a dialect with no interval value that compares by length (MySQL, SQLite, OpenSearch). SPEC.md, "Durations outside timestamp arithmetic", expects unsupported-dialect-feature.
+- id: durations/timestamp_difference_compare
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    Real defect. A duration compared with a duration, or timestamp - timestamp, converts on a dialect with no interval value that compares by length (MySQL, SQLite, OpenSearch). SPEC.md, "Durations outside timestamp arithmetic", expects unsupported-dialect-feature.
+- id: durations/timestamp_difference_compare
+  dialects: [bigquery]
+  reason: >-
+    Real defect. BigQuery writes TIMESTAMP_SUB(updated_at, created_at), which is not valid GoogleSQL. SPEC.md, "Durations outside timestamp arithmetic", expects updated_at - created_at.
+- id: json/json_int_compared_with_expression
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_list_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Real defect. Inside exists() away from the top, Spark compares an element with an expression by =, NULL for a NULL element where CEL gives a result. SPEC.md, "Comprehensions on Spark", expects <=>.
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Real defect. Inside exists() away from the top, Spark compares an element with an expression by =, NULL for a NULL element where CEL gives a result. SPEC.md, "Comprehensions on Spark", expects <=>.
+- id: json/json_list_size_zero
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_size_zero
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_size_greater
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_size_negated
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark's size() is -1 for a NULL array without ANSI mode, so this condition selects a row whose list is NULL. SPEC.md, "NULL list columns", expects array_size().
+- id: json/json_dyn_nested_list_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_size_json_column
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_objects_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_size_or_membership
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_array_objects_exists_one
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_array_objects_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: json/json_dyn_list_exists_one_negated
+  dialects: [spark]
+  reason: >-
+    Text only. exists_one() away from the top keeps a list guard on Spark and writes size(); SPEC.md, "Comprehensions on Spark", expects array_size() with no guard.
+- id: strings/split_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_literal_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_negative
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_negative_two
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_zero
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_one
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_size
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_limit_size_null
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark's size() is -1 for a NULL array without ANSI mode, so this condition selects a row whose list is NULL. SPEC.md, "NULL list columns", expects array_size().
+- id: strings/split_empty_string
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_regex_metacharacter
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: strings/split_regex_metacharacter_parameterized
+  dialects: [spark]
+  reason: >-
+    Text only. A list length on Spark is size(); SPEC.md, "NULL list columns", expects array_size() (NULL for a NULL array whatever the settings). Same rows here.
+- id: timestamps/timestamp_of_int_compare
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    Real defect. timestamp(n) of an int is written CAST(n AS ...), the form for a string: an error on PostgreSQL, DuckDB, BigQuery and OpenSearch, NULL on MySQL and SQLite. SPEC.md, "Timestamps from numbers", expects to_timestamp(n), FROM_UNIXTIME(n), datetime(n, 'unixepoch') / julianday(n, 'unixepoch') or TIMESTAMP_SECONDS(n).
+- id: timestamps/timestamp_of_int_expression
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    Real defect. timestamp(n) of an int is written CAST(n AS ...), the form for a string: an error on PostgreSQL, DuckDB, BigQuery and OpenSearch, NULL on MySQL and SQLite. SPEC.md, "Timestamps from numbers", expects to_timestamp(n), FROM_UNIXTIME(n), datetime(n, 'unixepoch') / julianday(n, 'unixepoch') or TIMESTAMP_SECONDS(n).
+- id: timestamps/timestamp_of_int_getFullYear
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, sqlite]
+  reason: >-
+    Real defect. timestamp(n) of an int is written CAST(n AS ...), the form for a string: an error on PostgreSQL, DuckDB, BigQuery and OpenSearch, NULL on MySQL and SQLite. SPEC.md, "Timestamps from numbers", expects to_timestamp(n), FROM_UNIXTIME(n), datetime(n, 'unixepoch') / julianday(n, 'unixepoch') or TIMESTAMP_SECONDS(n).
+- id: timestamps/timestamp_plus_interval
+  dialects: [bigquery]
+  reason: >-
+    Text only. BigQuery writes TIMESTAMP_ADD/TIMESTAMP_SUB for a timestamp plus or minus interval(); SPEC.md, "Intervals", expects the operators (x + INTERVAL ...).
+- id: timestamps/timestamp_minus_interval
+  dialects: [bigquery]
+  reason: >-
+    Text only. BigQuery writes TIMESTAMP_ADD/TIMESTAMP_SUB for a timestamp plus or minus interval(); SPEC.md, "Intervals", expects the operators (x + INTERVAL ...).
+- id: timestamps/timestamp_plus_interval_getMilliseconds
+  dialects: [bigquery]
+  reason: >-
+    Text only. BigQuery writes TIMESTAMP_ADD/TIMESTAMP_SUB for a timestamp plus or minus interval(); SPEC.md, "Intervals", expects the operators (x + INTERVAL ...).
