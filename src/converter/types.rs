@@ -283,13 +283,17 @@ impl Converter {
     }
 
     /// Whether `e` gives a list: a list literal, a concatenation with one, a
-    /// `split()`, `map()` or `filter()`, or a field declared repeated.
+    /// conditional with a list branch, a `split()`, `map()` or `filter()`, or
+    /// a field declared repeated.
     pub(super) fn is_array_expression(&self, e: &IdedExpr) -> bool {
         if ast::list(e).is_some() {
             return true;
         }
         if let Some((l, r)) = ast::binary(e, op::ADD) {
             return self.is_array_expression(l) || self.is_array_expression(r);
+        }
+        if let Some((op::CONDITIONAL, None, [_, a, b])) = ast::call(e) {
+            return self.is_array_expression(a) || self.is_array_expression(b);
         }
         if let Some((m, _, _)) = ast::method(e) {
             return m == "split";

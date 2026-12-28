@@ -1304,3 +1304,87 @@ fn int_valued_functions_and_methods_are_unix_seconds() {
         "julianday(json_array_length(string_list), 'unixepoch') < julianday(created_at)"
     );
 }
+
+#[test]
+fn exists_one_as_an_operand_of_a_comparison_is_parenthesized() {
+    // `... = 1` would chain with the comparison: `active = x = 1`.
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("string_list", "text").repeated(),
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("name", "text"),
+            ]),
+        )
+    };
+    let spark = options(Dialect::Spark);
+    for (cel, want) in [
+        (
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            "active = (array_size(filter(string_list, x -> x = 'a')) = 1)",
+        ),
+        (
+            r#"string_list.exists_one(x, x == "a") == active"#,
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) = active",
+        ),
+        // Already in parentheses, at the top, or under AND: unchanged.
+        (
+            r#"string_list.exists_one(x, x == "a") != false"#,
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) != FALSE",
+        ),
+        (
+            r#"string_list.exists_one(x, x == "a") && name == "b""#,
+            "array_size(filter(string_list, x -> x = 'a')) = 1 AND name = 'b'",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+    // BigQuery's subquery form is unguarded and ends in = 1 too.
+    assert_eq!(
+        convert(
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            &options(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "active = ((SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1)"
+    );
+    // The guarded form is one term, CASE ... END.
+    assert_eq!(
+        convert(
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "active = CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1 END"
+    );
+}
+
+#[test]
+fn spark_length_of_a_computed_list_stays_null() {
+    // A NULL list stays NULL: no COALESCE(array_size(...), 0). A conditional
+    // with a list branch is a list, not a string.
+    let spark = Options::new().dialect(Dialect::Spark).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("string_list", "text").repeated(),
+            FieldSchema::new("active", "bool"),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"size(active ? string_list : ["a"]) == 0"#,
+            "array_size(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN array('a') END) = 0",
+        ),
+        (
+            r#"size(string_list + ["a"]) == 0"#,
+            "array_size(string_list || array('a')) = 0",
+        ),
+        (
+            r#"size(["a", "b"]) == 2"#,
+            "array_size(array('a', 'b')) = 2",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}

@@ -59,6 +59,14 @@ follows [Semantic Versioning](https://semver.org/).
   for 18 shifts).
 - **Fixed:** `timestamp(n)` of `size(x)`, `x.size()` or a timestamp accessor
   (`x.getSeconds()`, ...) is seconds after the epoch, as of any other int.
+- **Fixed (Spark, BigQuery):** `exists_one()` as an operand of a comparison
+  is parenthesized: `active = (array_size(filter(...)) = 1)`, not
+  `active = array_size(filter(...)) = 1` (BigQuery's unguarded
+  `(SELECT COUNT(*) ...) = 1` likewise).
+- **Fixed (Spark):** the length of a computed list is `array_size(...)`
+  without `COALESCE(..., 0)`, so a NULL list stays NULL; `size()` of a
+  conditional with a list branch is its length (it was `LENGTH(...)`, the
+  string length).
 
 ## [0.4.0] - 2026-12-28
 

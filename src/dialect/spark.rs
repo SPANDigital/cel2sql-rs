@@ -421,10 +421,12 @@ impl SqlDialect for Spark {
             )));
         }
         // array_size(NULL) is NULL whatever the settings (size(NULL) is -1
-        // without ANSI mode); COALESCE converts that to 0.
-        c.w("COALESCE(array_size(");
+        // without ANSI mode), and stays NULL: a computed list, such as
+        // `c ? string_list : ["a"]` or `string_list + ["a"]`, is NULL where
+        // CEL fails, and the length of an empty array is 0.
+        c.w("array_size(");
         x(c)?;
-        c.w("), 0)");
+        c.w(")");
         Ok(())
     }
 

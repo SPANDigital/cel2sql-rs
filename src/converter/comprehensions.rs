@@ -31,6 +31,9 @@ impl Converter {
         // A negation pushed down puts the comprehension below NOT.
         let top = !negated && self.is_top(e);
         let under_not = self.not_operands.contains(&e.id);
+        // An operand of a comparison, not already in parentheses: exists_one()
+        // ending in `= 1` is parenthesized there (`active = (... = 1)`).
+        let operand = self.relation_operands.contains(&e.id) && !self.whole.contains(&e.id);
         let top_not_operand = self.top_not_operands.contains(&e.id);
         // Over [] the macro is a constant (SPEC.md, "Empty lists").
         if let Some(value) = comp.kind.empty_value() {
@@ -61,7 +64,7 @@ impl Converter {
         }
         if d.comprehensions_as_lambdas() {
             self.comprehension_depth += 1;
-            let result = self.write_lambda_comprehension(&comp, top, under_not);
+            let result = self.write_lambda_comprehension(&comp, top, under_not, operand);
             self.comprehension_depth -= 1;
             return result;
         }
@@ -82,7 +85,7 @@ impl Converter {
             CompKind::Exists => {
                 self.write_exists_or_all(&comp, false, top, under_not, top_not_operand)
             }
-            CompKind::ExistsOne => self.write_exists_one(&comp, top, under_not),
+            CompKind::ExistsOne => self.write_exists_one(&comp, top, under_not, operand),
             CompKind::Map | CompKind::MapFilter | CompKind::Filter => self.write_map_filter(&comp),
         };
         self.comprehension_depth -= 1;
@@ -310,13 +313,22 @@ impl Converter {
     /// list of objects whose predicate reads a field of the element:
     /// `(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN COUNT(CASE WHEN p THEN 1
     /// END) = 1 END FROM ...)`, NULL unless `p` is not NULL on every element.
-    fn write_exists_one(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
+    fn write_exists_one(
+        &mut self,
+        comp: &Comp<'_>,
+        top: bool,
+        under_not: bool,
+        operand: bool,
+    ) -> R {
         let (source, var) = (comp.range, comp.var);
         let pred = comp.pred.expect("exists_one has a predicate");
         let objects =
             reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
         let guarded = !top && self.has_null_list_guard(source);
-        let parens = under_not && guarded;
+        // `(SELECT COUNT(*) ...) = 1` is parenthesized under NOT when guarded,
+        // and as an operand of a comparison when not (the guard's CASE ... END
+        // is one term).
+        let parens = (under_not && guarded) || (operand && !guarded);
         if parens {
             self.w("(");
         }
@@ -395,7 +407,13 @@ impl Converter {
     /// (p) IS NOT NULL) THEN ... END` wherever it is. `map()` is `transform(L, x -> e)`
     /// (`transform(filter(L, x -> p), x -> e)` with a filter) and `filter()`
     /// is `filter(L, x -> p)`.
-    fn write_lambda_comprehension(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
+    fn write_lambda_comprehension(
+        &mut self,
+        comp: &Comp<'_>,
+        top: bool,
+        under_not: bool,
+        operand: bool,
+    ) -> R {
         let (source, var) = (comp.range, comp.var);
         let body = comp.body();
         match comp.kind {
@@ -441,7 +459,9 @@ impl Converter {
                 let pred = comp.pred.expect("exists_one has a predicate");
                 let objects =
                     reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
-                let parens = under_not;
+                // `array_size(...) = 1` is parenthesized under NOT and as an
+                // operand of a comparison.
+                let parens = under_not || operand;
                 if parens {
                     self.w("(");
                 }

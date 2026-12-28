@@ -100,6 +100,8 @@ pub(crate) struct Converter {
     and_operands: HashSet<u64>,
     /// Conditions (by id) at the top.
     top: HashSet<u64>,
+    /// Nodes (by id) that are an operand of a comparison or `in`.
+    relation_operands: HashSet<u64>,
     /// Nodes (by id) that are the operand of NOT.
     not_operands: HashSet<u64>,
     /// Nodes (by id) that are the operand of a NOT that is at the top.
@@ -138,6 +140,7 @@ impl Converter {
             whole: HashSet::new(),
             and_operands: HashSet::new(),
             top: HashSet::new(),
+            relation_operands: HashSet::new(),
             not_operands: HashSet::new(),
             top_not_operands: HashSet::new(),
             case_conditions: HashSet::new(),
@@ -440,6 +443,8 @@ impl Converter {
         };
         let whole = self.whole.contains(&e.id);
         let top = !negated && self.is_top(e);
+        self.relation_operands.insert(lhs.id);
+        self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
             if self.is_json_text_access(lhs) && !top {
