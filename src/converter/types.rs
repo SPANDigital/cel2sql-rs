@@ -169,13 +169,17 @@ impl Converter {
     /// Whether `e` is known to be an integer: an int or uint literal,
     /// `int(x)`, `uint(x)`, `size(x)`, `x.size()`, a timestamp accessor
     /// (`x.getSeconds()`, ...), a column declared with an integer type, a
-    /// negation of one, or `*`, `/`, `%`, `+` or `-` of two.
+    /// negation of one, `*`, `/`, `%`, `+` or `-` of two, or a conditional
+    /// whose two branches are.
     pub(super) fn is_int_expression(&self, e: &IdedExpr) -> bool {
         if let Some(l) = ast::literal(e) {
             return matches!(l, LiteralValue::Int(_) | LiteralValue::UInt(_));
         }
         if let Some(x) = ast::unary(e, op::NEGATE) {
             return self.is_int_expression(x);
+        }
+        if let Some((op::CONDITIONAL, None, [_, a, b])) = ast::call(e) {
+            return self.is_int_expression(a) && self.is_int_expression(b);
         }
         for f in [op::MULTIPLY, op::DIVIDE, op::MODULO, op::ADD, op::SUBTRACT] {
             if let Some((l, r)) = ast::binary(e, f) {
@@ -257,7 +261,14 @@ impl Converter {
     /// Whether `e` is the iteration variable of a Spark `exists()` written
     /// away from the top.
     fn is_below_exists_element(&self, e: &IdedExpr) -> bool {
-        ast::ident(e).is_some_and(|name| self.below_exists_vars.iter().any(|v| v == name))
+        // The nearest binding of the name wins.
+        ast::ident(e).is_some_and(|name| {
+            self.lambda_bindings
+                .iter()
+                .rev()
+                .find(|(v, _)| v == name)
+                .is_some_and(|(_, below)| *below)
+        })
     }
 
     /// Whether `e` is a column of a native list type (SPEC.md, "NULL list

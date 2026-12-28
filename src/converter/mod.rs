@@ -91,9 +91,10 @@ pub(crate) struct Converter {
     /// Iteration variables over a repeated field whose schema describes one
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
-    /// The iteration variables of the Spark `exists()` lambdas being written
+    /// The variables of the Spark lambdas whose body is being written,
+    /// innermost last, each with whether it is the element of an `exists()`
     /// away from the top (see `null_safe_operands`).
-    below_exists_vars: Vec<String>,
+    lambda_bindings: Vec<(String, bool)>,
     /// Nodes (by id) that nothing precedes in the SQL.
     whole: HashSet<u64>,
     /// Nodes (by id) that are an operand of AND.
@@ -136,7 +137,7 @@ impl Converter {
             comprehension_vars: HashMap::new(),
             json_element_vars: HashMap::new(),
             iter_var_fields: HashMap::new(),
-            below_exists_vars: Vec::new(),
+            lambda_bindings: Vec::new(),
             whole: HashSet::new(),
             and_operands: HashSet::new(),
             top: HashSet::new(),

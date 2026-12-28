@@ -64,9 +64,22 @@ follows [Semantic Versioning](https://semver.org/).
   `active = array_size(filter(...)) = 1` (BigQuery's unguarded
   `(SELECT COUNT(*) ...) = 1` likewise).
 - **Fixed (Spark):** the length of a computed list is `array_size(...)`
-  without `COALESCE(..., 0)`, so a NULL list stays NULL; `size()` of a
-  conditional with a list branch is its length (it was `LENGTH(...)`, the
-  string length).
+  without `COALESCE(..., 0)`, so a NULL list stays NULL.
+- **Fixed:** `size(c ? a : b)` of lists is
+  `CASE c WHEN TRUE THEN size(a) WHEN FALSE THEN size(b) END`, each branch in
+  its own `size()` form: NULL for a NULL condition or a NULL list column, 0
+  for an empty list (an empty literal is `0`; an empty `map()`/`filter()`
+  through `COALESCE`), the first dimension of a nested list. It was the
+  length of the `CASE` (`COALESCE(..., 0)`, so 0 where CEL fails;
+  `ARRAY[]` did not parse on PostgreSQL), and on Spark `LENGTH(...)`, the
+  string length.
+- **Fixed:** `timestamp(c ? 1704067200 : 1704153600)`, a conditional whose
+  branches are both ints, is seconds after the epoch.
+- **Fixed (Spark):** the element of an `exists()` away from the top is
+  compared null-safely in its predicate only: not in a receiver lambda that
+  binds the same name (`![null].map(x, x == name + "!").exists(x, !x)` had
+  `<=>` inside `transform`), and an inner lambda rebinding the name shadows
+  it.
 
 ## [0.4.0] - 2026-12-28
 

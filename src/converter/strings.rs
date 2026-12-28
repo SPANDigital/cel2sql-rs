@@ -266,7 +266,20 @@ impl Converter {
 
     /// `size(x)` and `x.size()`.
     fn visit_size(&mut self, x: &IdedExpr) -> R {
+        self.write_size(x, false)
+    }
+
+    /// `size(x)`. With `list`, `x` is known to be a list (a branch of a
+    /// conditional list) and anything not recognised otherwise is measured as
+    /// a list column, not as a string.
+    fn write_size(&mut self, x: &IdedExpr, list: bool) -> R {
         let d = self.d;
+        if list && ast::is_empty_list(x) {
+            // An empty branch has no element type to write (PostgreSQL's
+            // ARRAY[] does not parse): its length is 0.
+            self.w("0");
+            return Ok(());
+        }
         if let Some(src) = self.json_array_source(x, true) {
             let is_jsonb = src.is_jsonb;
             return d.write_json_array_length(
@@ -284,10 +297,40 @@ impl Converter {
             // transform() or filter() of one.
             return d.write_list_column_length(self, &mut write_x);
         }
+        if let Some((ast::op::CONDITIONAL, None, [cond, a, b])) = ast::call(x) {
+            if self.is_array_expression(x) {
+                return self.write_conditional_list_size(cond, a, b);
+            }
+        }
         if self.is_array_expression(x) {
             return self.write_array_length_guarded(x);
         }
+        if list {
+            return d.write_list_column_length(self, &mut write_x);
+        }
         self.write_length(x)
+    }
+
+    /// `size(c ? a : b)` of lists: `CASE c WHEN TRUE THEN size(a) WHEN FALSE
+    /// THEN size(b) END`, each branch measured as itself. NULL where `c` is, or
+    /// where the selected branch is a NULL list, as CEL fails there; 0 for an
+    /// empty list, including an empty map()/filter() (a NULL subquery result
+    /// on MySQL); the first dimension only of a nested list.
+    fn write_conditional_list_size(&mut self, cond: &IdedExpr, a: &IdedExpr, b: &IdedExpr) -> R {
+        self.value_depth += 1;
+        self.case_conditions.insert(cond.id);
+        let result = (|| {
+            self.w("CASE ");
+            self.visit_predicate(cond)?;
+            self.w(" WHEN TRUE THEN ");
+            self.write_size(a, true)?;
+            self.w(" WHEN FALSE THEN ");
+            self.write_size(b, true)?;
+            self.w(" END");
+            Ok(())
+        })();
+        self.value_depth -= 1;
+        result
     }
 
     /// The length of a list. Of `map()` or `filter()` (a subquery) over a

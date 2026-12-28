@@ -419,16 +419,11 @@ impl Converter {
         match comp.kind {
             CompKind::Exists => {
                 let pred = comp.pred.expect("exists has a predicate");
-                if !top {
-                    self.below_exists_vars.push(var.to_string());
-                }
-                let result = self.write_lambda_call("exists", source, var, &body, &mut |c| {
+                // Away from the top, the element is compared null-safely in
+                // the predicate (and only there: not in the receiver).
+                self.write_lambda_call_as("exists", source, var, &body, !top, &mut |c| {
                     c.visit_condition(pred, top)
-                });
-                if !top {
-                    self.below_exists_vars.pop();
-                }
-                result
+                })
             }
             CompKind::All => {
                 let pred = comp.pred.expect("all has a predicate");
@@ -500,10 +495,24 @@ impl Converter {
         body: &[&IdedExpr],
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
+        self.write_lambda_call_as(func, source, var, body, false, write_body)
+    }
+
+    /// `func(L, var -> body)`, with `var` the element of an `exists()` away
+    /// from the top while the body is written when `below_exists`.
+    fn write_lambda_call_as(
+        &mut self,
+        func: &str,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        below_exists: bool,
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
         self.w(func);
         self.w("(");
         self.write_lambda_list(source)?;
-        self.write_lambda(source, var, body, write_body)?;
+        self.write_lambda_as(source, var, body, below_exists, write_body)?;
         self.w(")");
         Ok(())
     }
@@ -517,11 +526,27 @@ impl Converter {
         body: &[&IdedExpr],
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
+        self.write_lambda_as(source, var, body, false, write_body)
+    }
+
+    /// [`Converter::write_lambda`]; the binding of `var` goes on the lambda
+    /// binding stack, marked `below_exists`, and the nearest binding of a
+    /// name wins (see `null_safe_operands`).
+    fn write_lambda_as(
+        &mut self,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        below_exists: bool,
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
         self.w(", ");
         self.w(var);
         self.w(" -> ");
         self.bind_iter_var(var, source, body);
+        self.lambda_bindings.push((var.to_string(), below_exists));
         let result = write_body(self);
+        self.lambda_bindings.pop();
         self.unbind_iter_var(var);
         result
     }

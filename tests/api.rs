@@ -1374,7 +1374,7 @@ fn spark_length_of_a_computed_list_stays_null() {
     for (cel, want) in [
         (
             r#"size(active ? string_list : ["a"]) == 0"#,
-            "array_size(CASE active WHEN TRUE THEN string_list WHEN FALSE THEN array('a') END) = 0",
+            "CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN array_size(array('a')) END = 0",
         ),
         (
             r#"size(string_list + ["a"]) == 0"#,
@@ -1386,5 +1386,118 @@ fn spark_length_of_a_computed_list_stays_null() {
         ),
     ] {
         assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}
+
+#[test]
+fn spark_below_exists_element_is_the_nearest_binding() {
+    // The element of an exists() away from the top is compared null-safely
+    // in its predicate only, not in a receiver lambda that binds the same
+    // name, and an inner lambda rebinding the name shadows it.
+    let spark = Options::new().dialect(Dialect::Spark).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("string_list", "text").repeated(),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"![null].map(x, x == name + "!").exists(x, !x)"#,
+            "NOT exists(transform(array(NULL), x -> x = concat(name, '!')), x -> NOT x)",
+        ),
+        (
+            r#"!string_list.exists(x, x == name + "!")"#,
+            "NOT exists(string_list, x -> x <=> concat(name, '!'))",
+        ),
+        (
+            r#"!string_list.exists(x, string_list.all(x, x == name + "!"))"#,
+            "NOT exists(string_list, x -> forall(string_list, x -> x = concat(name, '!')))",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}
+
+#[test]
+fn timestamp_of_a_conditional_int_is_unix_seconds() {
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("created_at", "timestamp"),
+            ]),
+        )
+    };
+    assert_eq!(
+        convert(
+            "timestamp(active ? 1704067200 : 1704153600) < created_at",
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "to_timestamp(CASE active WHEN TRUE THEN 1704067200 WHEN FALSE THEN 1704153600 END) < created_at"
+    );
+    // A branch that is not an int keeps the cast.
+    assert_eq!(
+        convert(
+            "timestamp(active ? 1704067200 : name) < created_at",
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "CAST(CASE active WHEN TRUE THEN 1704067200 WHEN FALSE THEN name END AS TIMESTAMP WITH TIME ZONE) < created_at"
+    );
+}
+
+#[test]
+fn size_of_a_conditional_list_measures_each_branch() {
+    // CASE c WHEN TRUE THEN size(a) WHEN FALSE THEN size(b) END: NULL for a
+    // NULL condition or a NULL list column, 0 for an empty list (an empty
+    // literal is 0, as PostgreSQL's ARRAY[] does not parse; an empty
+    // map()/filter() is 0 through COALESCE), and the first dimension only
+    // of a nested list (not CARDINALITY on PostgreSQL).
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("string_list", "text").repeated(),
+                FieldSchema::new("active", "bool"),
+            ]),
+        )
+    };
+    let cases = [
+        (
+            Dialect::PostgreSql,
+            r#"size(active ? string_list : []) == 0"#,
+            "CASE active WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN 0 END = 0",
+        ),
+        (
+            Dialect::PostgreSql,
+            r#"size(active ? [[1, 2], [3, 4]] : [[5, 6]]) == 2"#,
+            "CASE active WHEN TRUE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2], ARRAY[3, 4]], 1), 0) WHEN FALSE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[5, 6]], 1), 0) END = 2",
+        ),
+        (
+            Dialect::MySql,
+            r#"size(active ? ["a"].filter(x, x == "b") : ["c"]) == 0"#,
+            "CASE active WHEN TRUE THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'b')), 0) WHEN FALSE THEN COALESCE(JSON_LENGTH(JSON_ARRAY('c')), 0) END = 0",
+        ),
+        (
+            Dialect::Sqlite,
+            r#"size(active ? string_list : ["a"]) == 0"#,
+            "CASE active WHEN TRUE THEN json_array_length(string_list) WHEN FALSE THEN COALESCE(json_array_length(json_array('a')), 0) END = 0",
+        ),
+        (
+            Dialect::DuckDb,
+            r#"size(active ? string_list.filter(x, x == "z") : []) == 0"#,
+            "CASE active WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x = 'z')), 0) END WHEN FALSE THEN 0 END = 0",
+        ),
+    ];
+    for (dialect, cel, want) in cases {
+        assert_eq!(
+            convert(cel, &options(dialect)).unwrap(),
+            want,
+            "{dialect:?} {cel}"
+        );
     }
 }
