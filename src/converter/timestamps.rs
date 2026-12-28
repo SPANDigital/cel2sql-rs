@@ -291,11 +291,24 @@ impl Converter {
             .any(|x| self.is_duration_expression(x))
     }
 
-    /// Whether `e` is the duration of a move: a duration or an interval
-    /// that is not itself a timestamp. `created_at + duration("1h")` holds a
-    /// duration but is a timestamp, never the duration of a shift.
-    pub(super) fn is_shift_duration(&self, e: &IdedExpr) -> bool {
-        self.is_duration_expression(e) && !self.is_timestamp_expression(e)
+    /// Whether `e` is a duration value: `duration(s)`, the sum, difference
+    /// or negation of durations, or the difference of two timestamps. A
+    /// timestamp plus or minus a duration is a timestamp, not a duration.
+    pub(super) fn is_duration_value(&self, e: &IdedExpr) -> bool {
+        if let Some((f, _)) = ast::function(e) {
+            return f == "duration";
+        }
+        if let Some((l, r)) = ast::binary(e, op::ADD) {
+            return self.is_duration_value(l) && self.is_duration_value(r);
+        }
+        if let Some((l, r)) = ast::binary(e, op::SUBTRACT) {
+            return (self.is_duration_value(l) && self.is_duration_value(r))
+                || (self.is_timestamp_expression(l) && self.is_timestamp_expression(r));
+        }
+        if let Some(x) = ast::unary(e, op::NEGATE) {
+            return self.is_duration_value(x);
+        }
+        false
     }
 
     /// Whether `lhs + rhs` or `lhs - rhs` is arithmetic on times.
@@ -333,13 +346,13 @@ impl Converter {
     /// Whether `e` is known to be a CEL timestamp: `timestamp(x)`, a column
     /// declared `timestamp...` (or, with no declaration, named as one of
     /// `TIMESTAMP_NAMES`), or such a value plus or minus a duration
-    /// (`timestamp_shifts`). A date, a datetime or a time is not.
+    /// ([`Converter::timestamp_move`]). A date, a datetime or a time is not.
     pub(super) fn is_timestamp_expression(&self, e: &IdedExpr) -> bool {
         if let Some((f, args)) = ast::function(e) {
             return f == "timestamp" && args.len() == 1;
         }
         if ast::binary(e, op::ADD).is_some() || ast::binary(e, op::SUBTRACT).is_some() {
-            return !self.timestamp_shifts(e).1.is_empty();
+            return self.timestamp_move(e).is_some();
         }
         if let Some(name) = ast::ident(e) {
             return match self.declared_type(e) {
@@ -357,43 +370,37 @@ impl Converter {
         false
     }
 
-    /// `e` as a timestamp and the durations added to (`+`) or subtracted
-    /// from (`-`) it, in order: `(created_at + d1) - d2` is `created_at` with
-    /// `[("+", d1), ("-", d2)]`. Anything that is not a timestamp plus or
-    /// minus a duration is itself with no shifts.
-    pub(super) fn timestamp_shifts<'e>(
-        &self,
-        e: &'e IdedExpr,
-    ) -> (&'e IdedExpr, Vec<(&'static str, &'e IdedExpr)>) {
-        let Some((value, op_sql, duration)) = self.timestamp_move(e) else {
-            return (e, Vec::new());
-        };
-        let (base, mut shifts) = self.timestamp_shifts(value);
-        shifts.push((op_sql, duration));
-        (base, shifts)
-    }
-
     /// One move of a timestamp: for `x + d`, `d + x` or `x - d`, with `x` a
-    /// timestamp and `d` a duration or an interval, `x`, the operator and
-    /// `d`. A move is read as `addition` reads temporal arithmetic: for `+`,
-    /// the duration is the operand that is one when the other is not.
+    /// timestamp and `d` a duration or an interval that is not itself a
+    /// timestamp (`created_at + duration("1h")` holds a duration but is a
+    /// timestamp, never the duration of a move), `x`, the operator and `d`.
     fn timestamp_move<'e>(
         &self,
         e: &'e IdedExpr,
     ) -> Option<(&'e IdedExpr, &'static str, &'e IdedExpr)> {
-        let (op_sql, value, duration) = if let Some((l, r)) = ast::binary(e, op::ADD) {
-            if self.is_shift_duration(l) && !self.is_shift_duration(r) {
-                ("+", r, l)
-            } else {
-                ("+", l, r)
-            }
-        } else if let Some((l, r)) = ast::binary(e, op::SUBTRACT) {
-            ("-", l, r)
-        } else {
-            return None;
-        };
-        (self.is_shift_duration(duration) && self.is_timestamp_expression(value))
-            .then_some((value, op_sql, duration))
+        if let Some((l, r)) = ast::binary(e, op::ADD) {
+            return self.timestamp_move_of(op::ADD, l, r);
+        }
+        let (l, r) = ast::binary(e, op::SUBTRACT)?;
+        self.timestamp_move_of(op::SUBTRACT, l, r)
+    }
+
+    /// [`Converter::timestamp_move`] of `l <f> r`. Each operand is classified
+    /// once, so a chain of `n` moves is read in time polynomial in `n`
+    /// (classifying an operand twice at each level made it exponential).
+    pub(super) fn timestamp_move_of<'e>(
+        &self,
+        f: &str,
+        l: &'e IdedExpr,
+        r: &'e IdedExpr,
+    ) -> Option<(&'e IdedExpr, &'static str, &'e IdedExpr)> {
+        let is_duration = |e: &IdedExpr| self.is_duration_expression(e);
+        if self.is_timestamp_expression(l) {
+            let op_sql = if f == op::ADD { "+" } else { "-" };
+            return (is_duration(r) && !self.is_timestamp_expression(r)).then_some((l, op_sql, r));
+        }
+        // For +, the duration may come first; l is not a timestamp.
+        (f == op::ADD && is_duration(l) && self.is_timestamp_expression(r)).then_some((r, "+", l))
     }
 
     /// For `timestamp(x)` of an `x` that is already a timestamp, `x`.

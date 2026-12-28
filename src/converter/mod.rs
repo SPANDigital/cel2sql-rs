@@ -462,7 +462,7 @@ impl Converter {
         // timestamp arithmetic").
         if is_comparison(f)
             && !self.d.supports_duration_values()
-            && (is_duration_call(lhs) || is_duration_call(rhs))
+            && (self.is_duration_value(lhs) || self.is_duration_value(rhs))
         {
             return Err(Error::UnsupportedDialectFeature(format!(
                 "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
@@ -748,7 +748,10 @@ impl Converter {
             // Timestamps and durations first: a timestamp("...") holds a
             // string literal.
             if self.is_timestamp_or_duration_context(lhs, rhs) {
-                return if self.is_shift_duration(lhs) && !self.is_shift_duration(rhs) {
+                if let Some((value, _, duration)) = self.timestamp_move_of(f, lhs, rhs) {
+                    return self.write_temporal_arithmetic("+", value, duration);
+                }
+                return if self.is_duration_expression(lhs) && !self.is_duration_expression(rhs) {
                     self.write_temporal_arithmetic("+", rhs, lhs)
                 } else {
                     self.write_temporal_arithmetic("+", lhs, rhs)
@@ -1147,11 +1150,6 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
 }
 
 /// Whether a string literal appears anywhere in `e`.
-/// `duration(s)`.
-fn is_duration_call(e: &IdedExpr) -> bool {
-    matches!(ast::function(e), Some(("duration", _)))
-}
-
 fn contains_string_literal(e: &IdedExpr) -> bool {
     let mut found = false;
     ast::walk(e, &mut |x| {

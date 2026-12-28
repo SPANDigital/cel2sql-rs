@@ -1202,3 +1202,105 @@ fn size_of_a_map_filter_chain_is_guarded_on_its_source() {
         assert!(!sql.contains("CASE WHEN"), "{dialect:?}: {sql}");
     }
 }
+
+fn with_timestamps(dialect: Dialect) -> Options {
+    Options::new().dialect(dialect).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("string_list", "text").repeated(),
+            FieldSchema::new("created_at", "timestamp"),
+            FieldSchema::new("updated_at", "timestamp"),
+        ]),
+    )
+}
+
+#[test]
+fn compound_durations_are_duration_values() {
+    // A sum, difference or negation of durations, or a timestamp difference
+    // plus a duration, is a duration value; a timestamp plus or minus a
+    // duration is a timestamp.
+    let compound = [
+        r#"duration("10s") + duration("1s") == duration("9s") + duration("2s")"#,
+        r#"duration("10s") - duration("1s") > duration("1s")"#,
+        r#"-duration("1s") < duration("0s")"#,
+        r#"(updated_at - created_at) + duration("1s") > created_at - updated_at"#,
+    ];
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        for cel in compound {
+            let err = convert(cel, &with_timestamps(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedDialectFeature(_)),
+                "{dialect:?} {cel}: {err}"
+            );
+        }
+        for cel in [
+            r#"created_at + duration("1h") > updated_at"#,
+            r#"created_at - duration("1h") + duration("2m") < updated_at"#,
+            r#"duration("1h") + created_at > updated_at"#,
+        ] {
+            assert!(
+                convert(cel, &with_timestamps(dialect)).is_ok(),
+                "{dialect:?} {cel}"
+            );
+        }
+    }
+    assert_eq!(
+        convert(compound[0], &with_timestamps(Dialect::PostgreSql)).unwrap(),
+        "INTERVAL '10 SECOND' + INTERVAL '1 SECOND' = INTERVAL '9 SECOND' + INTERVAL '2 SECOND'"
+    );
+}
+
+#[test]
+fn a_long_chain_of_shifts_converts_quickly() {
+    // Each operand of a move is classified once: a chain of 50 shifts took
+    // time exponential in its length (about 4 s for 18 in a release build).
+    let cel = format!(
+        "created_at{} > updated_at",
+        r#" + duration("1h")"#.repeat(50)
+    );
+    for (dialect, prefix) in [
+        (Dialect::PostgreSql, "created_at + INTERVAL '1 HOUR' + "),
+        (Dialect::Sqlite, "julianday(created_at, '+1 hours', "),
+        (Dialect::BigQuery, "TIMESTAMP_ADD(TIMESTAMP_ADD("),
+    ] {
+        let start = std::time::Instant::now();
+        let sql = convert(&cel, &with_timestamps(dialect).max_depth(500)).unwrap();
+        let elapsed = start.elapsed();
+        assert!(sql.starts_with(prefix), "{dialect:?}: {sql}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "{dialect:?}: {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn int_valued_functions_and_methods_are_unix_seconds() {
+    // size() and the timestamp accessors return an int.
+    let pg = with_timestamps(Dialect::PostgreSql);
+    for (cel, want) in [
+        (
+            "timestamp(size(string_list)) < created_at",
+            "to_timestamp(CARDINALITY(string_list)) < created_at",
+        ),
+        (
+            "timestamp(name.size()) < created_at",
+            "to_timestamp(LENGTH(name)) < created_at",
+        ),
+        (
+            "timestamp(created_at.getSeconds()) < created_at",
+            "to_timestamp(FLOOR(EXTRACT(SECOND FROM created_at))) < created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    assert_eq!(
+        convert(
+            "timestamp(size(string_list)) < created_at",
+            &with_timestamps(Dialect::Sqlite)
+        )
+        .unwrap(),
+        "julianday(json_array_length(string_list), 'unixepoch') < julianday(created_at)"
+    );
+}

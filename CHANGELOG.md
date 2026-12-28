@@ -50,6 +50,15 @@ follows [Semantic Versioning](https://semver.org/).
   OpenSearch.
 - **Fixed:** `size()` of a `map()`/`filter()` chain is guarded on the list it
   starts from, `CASE WHEN t.arr IS NOT NULL THEN ... END`.
+- **Fixed:** a compound duration, `duration("10s") + duration("1s")`, a
+  difference or negation of durations, or a timestamp difference plus a
+  duration, is a duration value: refused in a comparison on MySQL, SQLite
+  and OpenSearch, as `duration()` alone was.
+- **Fixed:** a chain of timestamp shifts, `created_at + duration("1h") +
+  duration("1h") + ...`, is read in polynomial time (it was exponential: 4 s
+  for 18 shifts).
+- **Fixed:** `timestamp(n)` of `size(x)`, `x.size()` or a timestamp accessor
+  (`x.getSeconds()`, ...) is seconds after the epoch, as of any other int.
 
 ## [0.4.0] - 2026-12-28
 
