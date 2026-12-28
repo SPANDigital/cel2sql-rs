@@ -6,6 +6,43 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.20.0 (405 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 87 failing
+  units, all fixed below.
+- **SQL text change:** `timestamp(n)` of an int (an int or uint literal,
+  `int(x)`, a column declared with an integer type, or arithmetic of those)
+  is `n` seconds after the Unix epoch: PostgreSQL and DuckDB
+  `to_timestamp(n)`, MySQL and OpenSearch `FROM_UNIXTIME(n)`, SQLite
+  `datetime(n, 'unixepoch')` (`julianday(n, 'unixepoch')` in a comparison),
+  BigQuery `TIMESTAMP_SECONDS(n)`; Spark keeps `CAST(n AS TIMESTAMP)`. The
+  cast for a string it was fails or is NULL on every engine but Spark.
+  `FROM_UNIXTIME` is NULL for a negative `n`.
+- **SQL text change on Spark:** every list length is `array_size(...)`
+  (list columns, lists in JSON, `split()`, `filter()`/`transform()`), as
+  `size()` is -1 for a NULL array without ANSI mode, so `size(l) < 1`
+  selected a NULL list. Needs Spark 3.3 or later. `exists_one()` no longer
+  takes a list guard.
+- **SQL text change on Spark:** inside an `exists()` away from the top, the
+  element compared with any expression is null-safe
+  (`x <=> concat(name, '!')`), not only with a literal, a parameter or a
+  column.
+- **SQL text change:** on PostgreSQL, MySQL, SQLite and DuckDB, `size()` of
+  `map()` or `filter()` over a list that may be NULL is
+  `CASE WHEN L IS NOT NULL THEN <length> END`: the subquery over a NULL list
+  gave 0, where CEL fails.
+- **SQL text change on BigQuery:** a timestamp plus or minus `interval()` is
+  `created_at + INTERVAL 1 HOUR` (was `TIMESTAMP_ADD`), and timestamp −
+  timestamp is `updated_at - created_at` (was
+  `TIMESTAMP_SUB(updated_at, created_at)`, which BigQuery rejects).
+- **Newly refused with `UnsupportedDialectFeature`** on MySQL, SQLite and
+  OpenSearch: a duration outside timestamp arithmetic, a comparison with a
+  `duration()` operand (`duration("10s") > duration("9s")`) or the
+  difference of two timestamps (`updated_at - created_at`), whatever the
+  precision. None of the three has an interval value that compares by
+  length. PostgreSQL, DuckDB, BigQuery and Spark compare intervals.
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed
