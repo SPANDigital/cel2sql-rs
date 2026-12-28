@@ -6,6 +6,49 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.19.0 (389 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 91 failing
+  units, all fixed below.
+- **SQL text change on Spark:** every comprehension is a higher-order
+  function: `exists(L, x -> p)`, `forall(L, x -> p)`,
+  `size(filter(L, x -> p)) = 1`, `transform(L, x -> e)` and
+  `filter(L, x -> p)`, a list held in JSON as `from_json(..., 'ARRAY<STRING>')`.
+  The subquery over `EXPLODE` it was does not run on Spark. `exists()` and
+  `forall()` are NULL for a NULL array and take no list guard; away from
+  the top the predicate of `exists()` is null-safe (`x <=> v`);
+  `exists_one()` keeps its guard away from the top, and over a list of
+  objects is `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN ... END`.
+  `size()` of `map()`/`filter()` has no `COALESCE`.
+- **SQL text change:** `timestamp(x)` of a timestamp is `x` on every
+  dialect (was a cast; MySQL's `CAST(x AS DATETIME)` rounded the fraction).
+  On MySQL `timestamp(x)` of a non-literal string is
+  `CAST(x AS DATETIME(6))` (was `DATETIME`, which drops the fraction).
+- **SQL text change on SQLite:** timestamp arithmetic outside a comparison
+  (the operand of an accessor) is `strftime('%Y-%m-%d %H:%M:%f', x, m)`,
+  one call per move, whatever `x` and `m` are: `datetime(x, m)` dropped
+  the fraction of `x`, so `(updated_at + duration("1h")).getMilliseconds()`
+  was 0. The `replace(strftime(...), '.000', '')` form is gone. A date, time
+  or datetime keeps `date()`, `time()` and `datetime()`.
+- **Newly refused with `UnsupportedDialectFeature`:** a duration that is
+  not a whole number of microseconds, such as `duration("1ns")`, on every
+  dialect (it was `INTERVAL 0 MICROSECOND` or `1 NANOSECOND`, which add
+  nothing), and on SQLite, which computes to the millisecond, one that is
+  not a whole number of milliseconds, such as `duration("1500us")`.
+
+### Fixed
+
+- SQLite: in a `julianday()` comparison, `timestamp(ts)` of a timestamp
+  around or between moves is stepped through:
+  `timestamp(created_at + duration("1s")) == ...` was
+  `julianday(datetime(created_at, '+1 seconds'))`, which dropped the
+  fraction, and is `julianday(created_at, '+1 seconds')`.
+- SQLite: a `julianday()` comparison operand counts toward `max_depth` as
+  the normal visitor does, each move or identity cast stepped through one
+  level: `created_at + duration("1s") == updated_at` passed with
+  `max_depth(2)`, where PostgreSQL needs 3.
+
 ## [0.3.0] - 2026-12-28
 
 ### Changed

@@ -20,7 +20,7 @@ the original Go library; see [The cel2sql family](#the-cel2sql-family).
 
 **Released on crates.io as [`cel2sql`](https://crates.io/crates/cel2sql)**
 (`cargo add cel2sql`). All seven dialects pass every case of the shared
-conformance suite (v0.18.0) in SQL text, parameters and error kinds, and the
+conformance suite (v0.19.0) in SQL text, parameters and error kinds, and the
 generated SQL selects the expected rows on PostgreSQL, MySQL, SQLite, DuckDB
 and OpenSearch.
 
@@ -33,7 +33,7 @@ and OpenSearch.
 | SQLite 3.38+ | `Sqlite` | `?` | lists are JSON text; no regex, `split()` or `join()` |
 | DuckDB 1.4–2.0 | `DuckDb` | `$1` | native lists |
 | BigQuery | `BigQuery` | `@p1` | native arrays, `JSON_VALUE`/`JSON_QUERY` |
-| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object`; `split()` takes a literal delimiter |
+| Apache Spark SQL | `Spark` | `?` | native arrays, `get_json_object`; comprehensions are higher-order functions (`exists`, `forall`, `filter`, `transform`); `split()` takes a literal delimiter |
 | OpenSearch SQL (3.x) | `OpenSearch` | `?` | `NOT` pushed down to the leaves; `exists()` on multi-valued and `nested` fields |
 
 A feature a dialect has no faithful form for fails with
@@ -133,7 +133,7 @@ cel2sql is implemented in five languages. Every implementation converts CEL to S
 | .NET | [Cel2Sql.NET](https://github.com/SPANDigital/Cel2Sql.NET) | `Cel2Sql` (not yet on NuGet) | build from source |
 | Rust — this library | [cel2sql-rs](https://github.com/SPANDigital/cel2sql-rs) | [`cel2sql`](https://crates.io/crates/cel2sql) | `cargo add cel2sql` |
 
-This library pins suite [v0.18.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.18.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
+This library pins suite [v0.19.0](https://github.com/SPANDigital/cel2sql-conformance/releases/tag/v0.19.0) in `conformance/VERSION` and passes every case. See how every implementation does on each case on the [parity page](https://spandigital.github.io/cel2sql-conformance/parity.html), and this library's known gaps in [`conformance/gaps.yaml`](conformance/gaps.yaml).
 
 ## License
 
