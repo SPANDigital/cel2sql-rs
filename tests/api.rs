@@ -301,6 +301,53 @@ fn spark_split_delimiters_are_literal() {
 }
 
 #[test]
+fn spark_comprehensions_are_higher_order_functions() {
+    let spark = Options::new().dialect(Dialect::Spark).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("tags", "text").repeated(),
+        ]),
+    );
+    let cases = [
+        // map() with a filter filters first.
+        (
+            r#"tags.map(t, t != "a", t + "!").exists(y, y == "b!")"#,
+            "exists(transform(filter(tags, t -> NOT (t <=> 'a')), t -> concat(t, '!')), y -> y = 'b!')",
+        ),
+        // size() of map()/filter() has no COALESCE: NULL for a NULL list.
+        (
+            r#"size(tags.map(t, t + "!")) == 2"#,
+            "size(transform(tags, t -> concat(t, '!'))) = 2",
+        ),
+        (
+            r#"tags.filter(t, t == "a").size() == 1"#,
+            "size(filter(tags, t -> t = 'a')) = 1",
+        ),
+        // exists() and forall() take no list guard; away from the top the
+        // predicate of exists() is null-safe.
+        (
+            r#"!tags.exists(t, t == "a") && tags.all(t, t != "b")"#,
+            "NOT exists(tags, t -> t <=> 'a') AND forall(tags, t -> NOT (t <=> 'b'))",
+        ),
+        // exists_one() is guarded away from the top: size() of a NULL array
+        // is -1 without ANSI mode.
+        (
+            r#"!tags.exists_one(t, t == "a")"#,
+            "NOT (CASE WHEN tags IS NOT NULL THEN size(filter(tags, t -> t = 'a')) = 1 END)",
+        ),
+        // A lambda sees the variables of the lambdas around it.
+        (
+            r#"tags.exists(a, tags.all(b, a == b))"#,
+            "exists(tags, a -> forall(tags, b -> a <=> b))",
+        ),
+    ];
+    for (cel, want) in cases {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}
+
+#[test]
 fn sqlite_timestamp_literals_keep_milliseconds() {
     let sqlite = on(Dialect::Sqlite);
     assert_eq!(

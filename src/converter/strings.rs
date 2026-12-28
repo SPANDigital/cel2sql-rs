@@ -279,8 +279,9 @@ impl Converter {
         if matches!(ast::method(x), Some(("split", _, _))) {
             return d.write_split_length(self, &mut write_x);
         }
-        if self.is_native_list_column(x) {
-            // NULL for a NULL list (SPEC.md, "NULL list columns").
+        if self.is_native_list_column(x) || self.is_lambda_comprehension_result(x) {
+            // NULL for a NULL list (SPEC.md, "NULL list columns"); so is
+            // transform() or filter() of one.
             return d.write_list_column_length(self, &mut write_x);
         }
         if self.is_array_expression(x) {

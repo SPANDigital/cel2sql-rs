@@ -725,6 +725,22 @@ pub(crate) trait SqlDialect: Sync {
         Err(unsupported("a field of a list of objects", self.as_dyn()))
     }
 
+    /// Whether a comprehension is a higher-order function whose lambda takes
+    /// the iteration variable, rather than a subquery over the unnested list
+    /// (SPEC.md, "Comprehensions on Spark"): `exists(L, x -> p)`, `forall(L,
+    /// x -> p)`, `size(filter(L, x -> p)) = 1`, `transform(L, x -> e)` and
+    /// `filter(L, x -> p)`. A list held in JSON is written with
+    /// [`SqlDialect::write_json_array_as_list`].
+    fn comprehensions_as_lambdas(&self) -> bool {
+        false
+    }
+
+    /// A JSON array as a native list, the argument of a higher-order
+    /// function (see [`SqlDialect::comprehensions_as_lambdas`]).
+    fn write_json_array_as_list(&self, _c: &mut Converter, _array: F) -> R {
+        Err(unsupported("a JSON array as a list", self.as_dyn()))
+    }
+
     /// Whether a subquery can be a value (`exists_one`, `map`, `filter`).
     fn supports_subquery_expressions(&self) -> bool {
         true
