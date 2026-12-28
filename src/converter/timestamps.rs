@@ -101,6 +101,11 @@ impl Converter {
                     }
                     Ok(())
                 }
+                // timestamp(n) of an int is n seconds after the Unix epoch
+                // (SPEC.md, "Timestamps from numbers").
+                None if self.is_int_expression(x) => {
+                    d.write_timestamp_from_unix_seconds(self, &mut |c: &mut Converter| c.visit(x))
+                }
                 None => d.write_timestamp_cast(self, &mut |c: &mut Converter| c.visit(x)),
             },
             [x, tz] => {
@@ -300,6 +305,15 @@ impl Converter {
     ) -> R {
         let kind = self.date_kind(value).unwrap_or(DateKind::Timestamp);
         let d = self.d;
+        if kind == DateKind::Timestamp && matches!(ast::function(duration), Some(("interval", _))) {
+            // A CEL timestamp plus or minus interval() (SPEC.md, "Intervals").
+            return d.write_timestamp_interval_arithmetic(
+                self,
+                op_sql,
+                &mut |c: &mut Converter| c.visit(value),
+                &mut |c: &mut Converter| c.visit(duration),
+            );
+        }
         d.write_temporal_arithmetic(
             self,
             op_sql,
@@ -431,6 +445,7 @@ impl Converter {
             _ => None,
         };
         let literal = cast_arg.and_then(ast::string_literal);
+        let unix_seconds = literal.is_none() && cast_arg.is_some_and(|a| self.is_int_expression(a));
         let mut writers: Vec<_> = moves
             .iter()
             .map(|&(_, dur, depth)| {
@@ -457,6 +472,7 @@ impl Converter {
             },
             &mut shifts,
             literal,
+            unix_seconds,
         )
     }
 

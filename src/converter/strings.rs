@@ -285,9 +285,26 @@ impl Converter {
             return d.write_list_column_length(self, &mut write_x);
         }
         if self.is_array_expression(x) {
-            return d.write_array_length(self, 1, &mut write_x);
+            return self.write_array_length_guarded(x);
         }
         self.write_length(x)
+    }
+
+    /// The length of a list. Of `map()` or `filter()` (a subquery) over a
+    /// list that may be NULL it is `CASE WHEN L IS NOT NULL THEN <length>
+    /// END`: the subquery over a NULL list is an empty list, where CEL fails
+    /// (SPEC.md, "NULL list columns").
+    fn write_array_length_guarded(&mut self, x: &IdedExpr) -> R {
+        let guarded = match ast::comprehension(x) {
+            Some(comp) if comp.kind.gives_list() => self.write_null_list_guard(comp.range)?,
+            _ => false,
+        };
+        let d = self.d;
+        d.write_array_length(self, 1, &mut |c: &mut Converter| c.visit(x))?;
+        if guarded {
+            self.w(" END");
+        }
+        Ok(())
     }
 
     /// The length of a string in characters, or of bytes in bytes.

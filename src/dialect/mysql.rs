@@ -477,6 +477,14 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        // CAST(n AS DATETIME(6)) of an int is NULL.
+        c.w("FROM_UNIXTIME(");
+        n(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
         // A literal of a whole second is CAST(s AS DATETIME); one with a
         // fraction DATETIME(6), as any other string is.
@@ -636,6 +644,12 @@ impl SqlDialect for MySql {
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         self.write_array_membership(c, elem, array)
+    }
+
+    fn supports_duration_values(&self) -> bool {
+        // INTERVAL 10 SECOND > INTERVAL 9 SECOND is a syntax error, and
+        // updated_at - created_at is a number made of the digits of each value.
+        false
     }
 
     fn write_duration(&self, c: &mut Converter, value: i128, unit: &str) {

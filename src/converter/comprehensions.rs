@@ -204,7 +204,7 @@ impl Converter {
     /// A list that is NULL where CEL fails, and the guard `<list> IS NOT
     /// NULL` for it: a list read from a JSON key, or a native list column
     /// where the dialect stores NULL lists.
-    fn write_null_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
+    pub(super) fn write_null_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
         if let Some((src, steps)) = self.json_key_list(source) {
             self.w("CASE WHEN ");
             self.write_json_key_list_guard(&src, steps)?;
@@ -388,11 +388,11 @@ impl Converter {
     /// `exists()` is: away from the top a NULL predicate on an element makes
     /// it NULL, so `x == v` is `x <=> v` there. `all()` is `forall(L, x ->
     /// p)`, `p` never at the top. Both are NULL for a NULL list and take no
-    /// list guard. `exists_one()` is `size(filter(L, x -> p)) = 1`, guarded
-    /// away from the top, since `size()` of a NULL array is -1 without ANSI
-    /// mode; over a list of objects whose predicate reads a field of the
-    /// element it is `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN ...
-    /// END` wherever it is. `map()` is `transform(L, x -> e)`
+    /// list guard. `exists_one()` is `array_size(filter(L, x -> p)) = 1`,
+    /// with no list guard either: `array_size()` of a NULL array is NULL
+    /// (`size()` would be -1 without ANSI mode). Over a list of objects whose
+    /// predicate reads a field of the element it is `CASE WHEN forall(L, x ->
+    /// (p) IS NOT NULL) THEN ... END` wherever it is. `map()` is `transform(L, x -> e)`
     /// (`transform(filter(L, x -> p), x -> e)` with a filter) and `filter()`
     /// is `filter(L, x -> p)`.
     fn write_lambda_comprehension(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
@@ -401,9 +401,16 @@ impl Converter {
         match comp.kind {
             CompKind::Exists => {
                 let pred = comp.pred.expect("exists has a predicate");
-                self.write_lambda_call("exists", source, var, &body, &mut |c| {
+                if !top {
+                    self.below_exists_vars.push(var.to_string());
+                }
+                let result = self.write_lambda_call("exists", source, var, &body, &mut |c| {
                     c.visit_condition(pred, top)
-                })
+                });
+                if !top {
+                    self.below_exists_vars.pop();
+                }
+                result
             }
             CompKind::All => {
                 let pred = comp.pred.expect("all has a predicate");
@@ -434,8 +441,7 @@ impl Converter {
                 let pred = comp.pred.expect("exists_one has a predicate");
                 let objects =
                     reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
-                let guarded = !top && !objects && self.has_null_list_guard(source);
-                let parens = under_not && (objects || guarded);
+                let parens = under_not;
                 if parens {
                     self.w("(");
                 }
@@ -448,15 +454,13 @@ impl Converter {
                         Ok(())
                     })?;
                     self.w(" THEN ");
-                } else if guarded {
-                    self.write_null_list_guard(source)?;
                 }
-                self.w("size(");
+                self.w("array_size(");
                 self.write_lambda_call("filter", source, var, &body, &mut |c| {
                     c.visit_condition(pred, true)
                 })?;
                 self.w(") = 1");
-                if objects || guarded {
+                if objects {
                     self.w(" END");
                 }
                 if parens {

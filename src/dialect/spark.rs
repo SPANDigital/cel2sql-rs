@@ -420,14 +420,19 @@ impl SqlDialect for Spark {
                 "the length of a multi-dimensional array (dimension {dimension}) is not supported by Spark"
             )));
         }
-        c.w("COALESCE(size(");
+        // array_size(NULL) is NULL whatever the settings (size(NULL) is -1
+        // without ANSI mode); COALESCE converts that to 0.
+        c.w("COALESCE(array_size(");
         x(c)?;
         c.w("), 0)");
         Ok(())
     }
 
     fn write_split_length(&self, c: &mut Converter, split: F) -> R {
-        c.w("size(");
+        // The length of a list is array_size() (Spark 3.3 or later): NULL for
+        // a NULL array whatever the settings, where size() is -1 without ANSI
+        // mode (SPEC.md, "NULL list columns").
+        c.w("array_size(");
         split(c)?;
         c.w(")");
         Ok(())
@@ -516,7 +521,9 @@ impl SqlDialect for Spark {
     }
 
     fn write_json_array_length(&self, c: &mut Converter, x: F, _is_jsonb: bool) -> R {
-        c.w("size(from_json(");
+        // array_size(NULL) is NULL, so a missing list is not 0 (size(NULL) is
+        // -1 without ANSI mode).
+        c.w("array_size(from_json(");
         x(c)?;
         c.w(", 'ARRAY<STRING>'))");
         Ok(())

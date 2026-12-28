@@ -91,6 +91,9 @@ pub(crate) struct Converter {
     /// Iteration variables over a repeated field whose schema describes one
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
+    /// The iteration variables of the Spark `exists()` lambdas being written
+    /// away from the top (see `null_safe_operands`).
+    below_exists_vars: Vec<String>,
     /// Nodes (by id) that nothing precedes in the SQL.
     whole: HashSet<u64>,
     /// Nodes (by id) that are an operand of AND.
@@ -131,6 +134,7 @@ impl Converter {
             comprehension_vars: HashMap::new(),
             json_element_vars: HashMap::new(),
             iter_var_fields: HashMap::new(),
+            below_exists_vars: Vec::new(),
             whole: HashSet::new(),
             and_operands: HashSet::new(),
             top: HashSet::new(),
@@ -453,6 +457,19 @@ impl Converter {
             })?;
         }
 
+        // A duration compared with anything has no value that compares by
+        // length on MySQL, SQLite and OpenSearch (SPEC.md, "Durations outside
+        // timestamp arithmetic").
+        if is_comparison(f)
+            && !self.d.supports_duration_values()
+            && (is_duration_call(lhs) || is_duration_call(rhs))
+        {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
+                self.d.display_name()
+            )));
+        }
+
         // A comparison of two timestamps on SQLite compares the julianday()
         // of each side (SPEC.md, "Timestamp comparisons on SQLite").
         if is_comparison(f)
@@ -760,6 +777,18 @@ impl Converter {
             self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
             self.w(" + ");
             return self.visit_arith_operand(f, rhs, true, false, Some(lhs));
+        }
+        // The difference of two timestamps is a duration (SPEC.md, "Durations
+        // outside timestamp arithmetic").
+        if !self.is_duration_expression(rhs)
+            && self.is_timestamp_expression(lhs)
+            && self.is_timestamp_expression(rhs)
+        {
+            return d.write_timestamp_difference(
+                self,
+                &mut |c: &mut Converter| c.visit(lhs),
+                &mut |c: &mut Converter| c.visit(rhs),
+            );
         }
         if self.is_timestamp_or_duration_context(lhs, rhs) {
             return self.write_temporal_arithmetic("-", lhs, rhs);
@@ -1119,6 +1148,11 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
 }
 
 /// Whether a string literal appears anywhere in `e`.
+/// `duration(s)`.
+fn is_duration_call(e: &IdedExpr) -> bool {
+    matches!(ast::function(e), Some(("duration", _)))
+}
+
 fn contains_string_literal(e: &IdedExpr) -> bool {
     let mut found = false;
     ast::walk(e, &mut |x| {

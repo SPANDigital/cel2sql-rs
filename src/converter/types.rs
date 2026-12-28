@@ -17,6 +17,9 @@ const BOOL_METHODS: &[&str] = &["startsWith", "endsWith", "contains", "matches"]
 const BOOL_FUNCTIONS: &[&str] = &["bool", "matches"];
 const BOOL_TYPE_NAMES: &[&str] = &["bool", "boolean"];
 const BYTES_TYPE_NAMES: &[&str] = &["bytes", "bytea", "blob", "binary", "varbinary"];
+const INT_TYPE_NAMES: &[&str] = &[
+    "int", "integer", "bigint", "smallint", "tinyint", "int64", "int32", "uint", "long",
+];
 
 impl Converter {
     /// The declared type, lower-cased, of `ident` or `table.field`.
@@ -163,6 +166,28 @@ impl Converter {
             .is_some_and(|t| BYTES_TYPE_NAMES.contains(&t.as_str()))
     }
 
+    /// Whether `e` is known to be an integer: an int or uint literal,
+    /// `int(x)` or `uint(x)`, a column declared with an integer type, a
+    /// negation of one, or `*`, `/`, `%`, `+` or `-` of two.
+    pub(super) fn is_int_expression(&self, e: &IdedExpr) -> bool {
+        if let Some(l) = ast::literal(e) {
+            return matches!(l, LiteralValue::Int(_) | LiteralValue::UInt(_));
+        }
+        if let Some(x) = ast::unary(e, op::NEGATE) {
+            return self.is_int_expression(x);
+        }
+        for f in [op::MULTIPLY, op::DIVIDE, op::MODULO, op::ADD, op::SUBTRACT] {
+            if let Some((l, r)) = ast::binary(e, f) {
+                return self.is_int_expression(l) && self.is_int_expression(r);
+            }
+        }
+        if let Some((f, [_])) = ast::function(e) {
+            return matches!(f, "int" | "uint");
+        }
+        self.declared_type(e)
+            .is_some_and(|t| INT_TYPE_NAMES.contains(&t.as_str()))
+    }
+
     /// Whether `e` is a value whose NULL is CEL's `null` (SPEC.md, "NULL
     /// columns"): a column that is not JSON and not a list, or the iteration
     /// variable of a comprehension over a list of scalars.
@@ -203,12 +228,32 @@ impl Converter {
     }
 
     /// Whether a comparison of `lhs` and `rhs` is written null-safe: one is a
-    /// column and the other a literal (not `null` or a boolean) or a column.
+    /// column and the other a literal (not `null` or a boolean) or a column,
+    /// or one is the element of a Spark `exists()` away from the top and the
+    /// other anything but `null` or a boolean.
     pub(super) fn null_safe_operands(&self, lhs: &IdedExpr, rhs: &IdedExpr) -> bool {
         let is_literal = |e: &IdedExpr| matches!(ast::literal(e), Some(l) if !matches!(l, LiteralValue::Null | LiteralValue::Boolean(_)));
         let lhs_col = self.is_null_column(lhs);
         let rhs_col = self.is_null_column(rhs);
-        (lhs_col && (rhs_col || is_literal(rhs))) || (rhs_col && is_literal(lhs))
+        if (lhs_col && (rhs_col || is_literal(rhs))) || (rhs_col && is_literal(lhs)) {
+            return true;
+        }
+        // Inside a Spark exists() away from the top, an element compared with
+        // any expression (SPEC.md, "Comprehensions on Spark").
+        let is_null_or_bool = |e: &IdedExpr| {
+            matches!(
+                ast::literal(e),
+                Some(LiteralValue::Null | LiteralValue::Boolean(_))
+            )
+        };
+        (lhs_col && self.is_below_exists_element(lhs) && !is_null_or_bool(rhs))
+            || (rhs_col && self.is_below_exists_element(rhs) && !is_null_or_bool(lhs))
+    }
+
+    /// Whether `e` is the iteration variable of a Spark `exists()` written
+    /// away from the top.
+    fn is_below_exists_element(&self, e: &IdedExpr) -> bool {
+        ast::ident(e).is_some_and(|name| self.below_exists_vars.iter().any(|v| v == name))
     }
 
     /// Whether `e` is a column of a native list type (SPEC.md, "NULL list

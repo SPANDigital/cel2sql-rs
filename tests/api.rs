@@ -281,14 +281,14 @@ fn spark_split_delimiters_are_literal() {
     let spark = on(Dialect::Spark);
     assert_eq!(
         convert(r#"name.split(".").size() == 2"#, &spark).unwrap(),
-        r"size(split(name, '\\.')) = 2"
+        r"array_size(split(name, '\\.')) = 2"
     );
     assert_eq!(
         convert(r#"name.split("a|b", 2)[0] == "x""#, &spark).unwrap(),
         r"split(name, 'a\\|b', 2)[0] = 'x'"
     );
     let bound = convert_parameterized(r#"name.split("$(x)").size() == 2"#, &spark).unwrap();
-    assert_eq!(bound.sql, "size(split(name, ?)) = ?");
+    assert_eq!(bound.sql, "array_size(split(name, ?)) = ?");
     assert_eq!(bound.params[0], Value::String(r"\$\(x\)".into()));
     // A delimiter that is not a literal cannot be escaped.
     let err = convert("name.split(name).size() == 2", &spark).unwrap_err();
@@ -296,7 +296,7 @@ fn spark_split_delimiters_are_literal() {
     // A plain delimiter is written as it is.
     assert_eq!(
         convert(r#"name.split(" ").size() == 3"#, &spark).unwrap(),
-        "size(split(name, ' ')) = 3"
+        "array_size(split(name, ' ')) = 3"
     );
 }
 
@@ -318,11 +318,11 @@ fn spark_comprehensions_are_higher_order_functions() {
         // size() of map()/filter() has no COALESCE: NULL for a NULL list.
         (
             r#"size(tags.map(t, t + "!")) == 2"#,
-            "size(transform(tags, t -> concat(t, '!'))) = 2",
+            "array_size(transform(tags, t -> concat(t, '!'))) = 2",
         ),
         (
             r#"tags.filter(t, t == "a").size() == 1"#,
-            "size(filter(tags, t -> t = 'a')) = 1",
+            "array_size(filter(tags, t -> t = 'a')) = 1",
         ),
         // exists() and forall() take no list guard; away from the top the
         // predicate of exists() is null-safe.
@@ -330,11 +330,21 @@ fn spark_comprehensions_are_higher_order_functions() {
             r#"!tags.exists(t, t == "a") && tags.all(t, t != "b")"#,
             "NOT exists(tags, t -> t <=> 'a') AND forall(tags, t -> NOT (t <=> 'b'))",
         ),
-        // exists_one() is guarded away from the top: size() of a NULL array
-        // is -1 without ANSI mode.
+        // exists_one() takes no list guard: array_size() of a NULL array is
+        // NULL (size() would be -1 without ANSI mode).
         (
             r#"!tags.exists_one(t, t == "a")"#,
-            "NOT (CASE WHEN tags IS NOT NULL THEN size(filter(tags, t -> t = 'a')) = 1 END)",
+            "NOT (array_size(filter(tags, t -> t = 'a')) = 1)",
+        ),
+        // Away from the top, an element compared with any expression is
+        // null-safe; at the top it is not.
+        (
+            r#"!tags.exists(t, t == name + "!")"#,
+            "NOT exists(tags, t -> t <=> concat(name, '!'))",
+        ),
+        (
+            r#"tags.exists(t, t == name + "!")"#,
+            "exists(tags, t -> t = concat(name, '!'))",
         ),
         // A lambda sees the variables of the lambdas around it.
         (
@@ -439,9 +449,10 @@ fn sqlite_compares_timestamps_by_julian_day() {
     for (cel, want) in cases {
         assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
     }
-    // A timestamp minus a timestamp is a duration, not a timestamp.
-    let sql = convert(r#"created_at - updated_at > duration("1h")"#, &sqlite).unwrap();
-    assert!(!sql.contains("julianday"), "{sql}");
+    // A timestamp minus a timestamp is a duration, which SQLite has no value
+    // for (SPEC.md, "Durations outside timestamp arithmetic").
+    let err = convert(r#"created_at - updated_at > duration("1h")"#, &sqlite).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
     let bound = convert_parameterized(
         r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
         &sqlite,
@@ -1003,5 +1014,94 @@ fn mysql_timestamp_literals_keep_their_fraction() {
     assert_eq!(
         convert("timestamp(name) > created_at", &mysql).unwrap(),
         "CAST(name AS DATETIME(6)) > created_at"
+    );
+}
+
+#[test]
+fn timestamp_of_an_int_is_unix_seconds() {
+    // timestamp(n) of an int is n seconds after the epoch (SPEC.md,
+    // "Timestamps from numbers"): an int or uint literal, int(x), a negation,
+    // or arithmetic on ints. A string keeps the cast.
+    let cases = [
+        (Dialect::PostgreSql, "to_timestamp(1)"),
+        (Dialect::DuckDb, "to_timestamp(1)"),
+        (Dialect::MySql, "FROM_UNIXTIME(1)"),
+        (Dialect::OpenSearch, "FROM_UNIXTIME(1)"),
+        (Dialect::BigQuery, "TIMESTAMP_SECONDS(1)"),
+        (Dialect::Spark, "CAST(1 AS TIMESTAMP)"),
+    ];
+    for (dialect, want) in cases {
+        let sql = convert("timestamp(1).getFullYear() == 1970", &on(dialect)).unwrap();
+        assert!(sql.contains(want), "{dialect:?}: {sql}");
+    }
+    let with_age = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("age", "int"),
+            ]),
+        )
+    };
+    let pg = with_age(Dialect::PostgreSql);
+    for (cel, want) in [
+        ("timestamp(1u) < created_at", "to_timestamp(1) < created_at"),
+        (
+            "timestamp(int(name)) < created_at",
+            "to_timestamp(CAST(name AS BIGINT)) < created_at",
+        ),
+        (
+            "timestamp(-age) < created_at",
+            "to_timestamp(-age) < created_at",
+        ),
+        (
+            "timestamp(age % 7 + 1) < created_at",
+            "to_timestamp(MOD(age, 7) + 1) < created_at",
+        ),
+        (
+            "timestamp(name) < created_at",
+            "CAST(name AS TIMESTAMP WITH TIME ZONE) < created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    let sqlite = with_age(Dialect::Sqlite);
+    assert_eq!(
+        convert(r#"timestamp(age) + duration("1h") > created_at"#, &sqlite).unwrap(),
+        "julianday(age, 'unixepoch', '+1 hours') > julianday(created_at)"
+    );
+    assert_eq!(
+        convert("timestamp(age).getHours() == 1", &sqlite).unwrap(),
+        "CAST(strftime('%H', datetime(age, 'unixepoch')) AS INTEGER) = 1"
+    );
+}
+
+#[test]
+fn durations_outside_timestamp_arithmetic() {
+    // MySQL, SQLite and OpenSearch have no interval value that compares by
+    // length (SPEC.md, "Durations outside timestamp arithmetic").
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        for cel in [
+            r#"duration("1h") == duration("60m")"#,
+            r#"duration("1h") < duration("2h")"#,
+            r#"updated_at - created_at > duration("1h")"#,
+            r#"(updated_at - created_at).getHours() > 1"#,
+        ] {
+            let err = convert(cel, &on(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedDialectFeature(_)),
+                "{dialect:?} {cel}: {err}"
+            );
+        }
+        // Timestamp arithmetic is unchanged.
+        assert!(convert(r#"created_at + duration("1h") > updated_at"#, &on(dialect)).is_ok());
+    }
+    assert_eq!(
+        convert(
+            r#"updated_at - created_at > duration("1h")"#,
+            &on(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "updated_at - created_at > INTERVAL 1 HOUR"
     );
 }
