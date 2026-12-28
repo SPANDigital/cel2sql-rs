@@ -281,14 +281,14 @@ fn spark_split_delimiters_are_literal() {
     let spark = on(Dialect::Spark);
     assert_eq!(
         convert(r#"name.split(".").size() == 2"#, &spark).unwrap(),
-        r"size(split(name, '\\.')) = 2"
+        r"array_size(split(name, '\\.')) = 2"
     );
     assert_eq!(
         convert(r#"name.split("a|b", 2)[0] == "x""#, &spark).unwrap(),
         r"split(name, 'a\\|b', 2)[0] = 'x'"
     );
     let bound = convert_parameterized(r#"name.split("$(x)").size() == 2"#, &spark).unwrap();
-    assert_eq!(bound.sql, "size(split(name, ?)) = ?");
+    assert_eq!(bound.sql, "array_size(split(name, ?)) = ?");
     assert_eq!(bound.params[0], Value::String(r"\$\(x\)".into()));
     // A delimiter that is not a literal cannot be escaped.
     let err = convert("name.split(name).size() == 2", &spark).unwrap_err();
@@ -296,7 +296,7 @@ fn spark_split_delimiters_are_literal() {
     // A plain delimiter is written as it is.
     assert_eq!(
         convert(r#"name.split(" ").size() == 3"#, &spark).unwrap(),
-        "size(split(name, ' ')) = 3"
+        "array_size(split(name, ' ')) = 3"
     );
 }
 
@@ -318,11 +318,11 @@ fn spark_comprehensions_are_higher_order_functions() {
         // size() of map()/filter() has no COALESCE: NULL for a NULL list.
         (
             r#"size(tags.map(t, t + "!")) == 2"#,
-            "size(transform(tags, t -> concat(t, '!'))) = 2",
+            "array_size(transform(tags, t -> concat(t, '!'))) = 2",
         ),
         (
             r#"tags.filter(t, t == "a").size() == 1"#,
-            "size(filter(tags, t -> t = 'a')) = 1",
+            "array_size(filter(tags, t -> t = 'a')) = 1",
         ),
         // exists() and forall() take no list guard; away from the top the
         // predicate of exists() is null-safe.
@@ -330,11 +330,21 @@ fn spark_comprehensions_are_higher_order_functions() {
             r#"!tags.exists(t, t == "a") && tags.all(t, t != "b")"#,
             "NOT exists(tags, t -> t <=> 'a') AND forall(tags, t -> NOT (t <=> 'b'))",
         ),
-        // exists_one() is guarded away from the top: size() of a NULL array
-        // is -1 without ANSI mode.
+        // exists_one() takes no list guard: array_size() of a NULL array is
+        // NULL (size() would be -1 without ANSI mode).
         (
             r#"!tags.exists_one(t, t == "a")"#,
-            "NOT (CASE WHEN tags IS NOT NULL THEN size(filter(tags, t -> t = 'a')) = 1 END)",
+            "NOT (array_size(filter(tags, t -> t = 'a')) = 1)",
+        ),
+        // Away from the top, an element compared with any expression is
+        // null-safe; at the top it is not.
+        (
+            r#"!tags.exists(t, t == name + "!")"#,
+            "NOT exists(tags, t -> t <=> concat(name, '!'))",
+        ),
+        (
+            r#"tags.exists(t, t == name + "!")"#,
+            "exists(tags, t -> t = concat(name, '!'))",
         ),
         // A lambda sees the variables of the lambdas around it.
         (
@@ -439,9 +449,10 @@ fn sqlite_compares_timestamps_by_julian_day() {
     for (cel, want) in cases {
         assert_eq!(&convert(cel, &sqlite).unwrap(), want, "{cel}");
     }
-    // A timestamp minus a timestamp is a duration, not a timestamp.
-    let sql = convert(r#"created_at - updated_at > duration("1h")"#, &sqlite).unwrap();
-    assert!(!sql.contains("julianday"), "{sql}");
+    // A timestamp minus a timestamp is a duration, which SQLite has no value
+    // for (SPEC.md, "Durations outside timestamp arithmetic").
+    let err = convert(r#"created_at - updated_at > duration("1h")"#, &sqlite).unwrap_err();
+    assert!(matches!(err, Error::UnsupportedDialectFeature(_)), "{err}");
     let bound = convert_parameterized(
         r#"timestamp("2024-03-08T15:25:07.500Z") + duration("1s") == timestamp("2024-03-08T15:25:08.500Z")"#,
         &sqlite,
@@ -1004,4 +1015,515 @@ fn mysql_timestamp_literals_keep_their_fraction() {
         convert("timestamp(name) > created_at", &mysql).unwrap(),
         "CAST(name AS DATETIME(6)) > created_at"
     );
+}
+
+#[test]
+fn timestamp_of_an_int_is_unix_seconds() {
+    // timestamp(n) of an int is n seconds after the epoch (SPEC.md,
+    // "Timestamps from numbers"): an int or uint literal, int(x), a negation,
+    // or arithmetic on ints. A string keeps the cast.
+    let cases = [
+        (Dialect::PostgreSql, "to_timestamp(1)"),
+        (Dialect::DuckDb, "to_timestamp(1)"),
+        (Dialect::MySql, "FROM_UNIXTIME(1)"),
+        (Dialect::OpenSearch, "FROM_UNIXTIME(1)"),
+        (Dialect::BigQuery, "TIMESTAMP_SECONDS(1)"),
+        (Dialect::Spark, "CAST(1 AS TIMESTAMP)"),
+    ];
+    for (dialect, want) in cases {
+        let sql = convert("timestamp(1).getFullYear() == 1970", &on(dialect)).unwrap();
+        assert!(sql.contains(want), "{dialect:?}: {sql}");
+    }
+    let with_age = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("age", "int"),
+            ]),
+        )
+    };
+    let pg = with_age(Dialect::PostgreSql);
+    for (cel, want) in [
+        ("timestamp(1u) < created_at", "to_timestamp(1) < created_at"),
+        (
+            "timestamp(int(name)) < created_at",
+            "to_timestamp(CAST(name AS BIGINT)) < created_at",
+        ),
+        (
+            "timestamp(-age) < created_at",
+            "to_timestamp(-age) < created_at",
+        ),
+        (
+            "timestamp(age % 7 + 1) < created_at",
+            "to_timestamp(MOD(age, 7) + 1) < created_at",
+        ),
+        (
+            "timestamp(name) < created_at",
+            "CAST(name AS TIMESTAMP WITH TIME ZONE) < created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    let sqlite = with_age(Dialect::Sqlite);
+    assert_eq!(
+        convert(r#"timestamp(age) + duration("1h") > created_at"#, &sqlite).unwrap(),
+        "julianday(age, 'unixepoch', '+1 hours') > julianday(created_at)"
+    );
+    assert_eq!(
+        convert("timestamp(age).getHours() == 1", &sqlite).unwrap(),
+        "CAST(strftime('%H', datetime(age, 'unixepoch')) AS INTEGER) = 1"
+    );
+}
+
+#[test]
+fn durations_outside_timestamp_arithmetic() {
+    // MySQL, SQLite and OpenSearch have no interval value that compares by
+    // length (SPEC.md, "Durations outside timestamp arithmetic").
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        for cel in [
+            r#"duration("1h") == duration("60m")"#,
+            r#"duration("1h") < duration("2h")"#,
+            r#"updated_at - created_at > duration("1h")"#,
+            r#"(updated_at - created_at).getHours() > 1"#,
+        ] {
+            let err = convert(cel, &on(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedDialectFeature(_)),
+                "{dialect:?} {cel}: {err}"
+            );
+        }
+        // Timestamp arithmetic is unchanged.
+        assert!(convert(r#"created_at + duration("1h") > updated_at"#, &on(dialect)).is_ok());
+    }
+    assert_eq!(
+        convert(
+            r#"updated_at - created_at > duration("1h")"#,
+            &on(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "updated_at - created_at > INTERVAL 1 HOUR"
+    );
+}
+
+#[test]
+fn timestamp_minus_a_shifted_timestamp_is_a_difference() {
+    // created_at + duration("1h") is a timestamp, never the duration of a
+    // shift: updated_at minus it is a timestamp difference, its right operand
+    // in parentheses.
+    let cel = r#"updated_at - (created_at + duration("1h")) == updated_at - (created_at - duration("2h"))"#;
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("created_at", "timestamp"),
+                FieldSchema::new("updated_at", "timestamp"),
+            ]),
+        )
+    };
+    for (dialect, want) in [
+        (
+            Dialect::PostgreSql,
+            "updated_at - (created_at + INTERVAL '1 HOUR') = updated_at - (created_at - INTERVAL '2 HOUR')",
+        ),
+        (
+            Dialect::DuckDb,
+            "updated_at - (created_at + INTERVAL 1 HOUR) = updated_at - (created_at - INTERVAL 2 HOUR)",
+        ),
+        (
+            Dialect::Spark,
+            "updated_at - (created_at + INTERVAL 1 HOUR) = updated_at - (created_at - INTERVAL 2 HOUR)",
+        ),
+        (
+            Dialect::BigQuery,
+            "updated_at - (TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR)) = updated_at - (TIMESTAMP_SUB(created_at, INTERVAL 2 HOUR))",
+        ),
+    ] {
+        assert_eq!(
+            convert(cel, &options(dialect)).unwrap(),
+            want,
+            "{dialect:?}"
+        );
+    }
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(cel, &options(dialect)).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}: {err}"
+        );
+    }
+    // A duration plus a shifted timestamp is still a shift of the timestamp.
+    assert_eq!(
+        convert(
+            r#"duration("1h") + (created_at + duration("2h")) > updated_at"#,
+            &options(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "TIMESTAMP_ADD(TIMESTAMP_ADD(created_at, INTERVAL 2 HOUR), INTERVAL 1 HOUR) > updated_at"
+    );
+}
+
+#[test]
+fn size_of_a_map_filter_chain_is_guarded_on_its_source() {
+    // The NULL-list guard follows chained map()/filter() receivers back to
+    // the list they start from, in the function and the method form.
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "t",
+            Schema::new(vec![FieldSchema::new("arr", "text").repeated()]),
+        )
+    };
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+    ] {
+        for cel in [
+            r#"size(t.arr.filter(x, x != "bad").map(y, y)) == 0"#,
+            r#"t.arr.filter(x, x != "bad").map(y, y).size() == 0"#,
+            r#"size(t.arr.map(y, y).filter(x, x != "bad").map(z, z)) == 0"#,
+        ] {
+            let sql = convert(cel, &options(dialect)).unwrap();
+            assert!(
+                sql.starts_with("CASE WHEN t.arr IS NOT NULL THEN COALESCE(")
+                    && sql.ends_with(" END = 0"),
+                "{dialect:?} {cel}: {sql}"
+            );
+        }
+    }
+    // BigQuery stores no NULL array; Spark's array_size() is NULL for one.
+    for dialect in [Dialect::BigQuery, Dialect::Spark] {
+        let sql = convert(
+            r#"size(t.arr.filter(x, x != "bad").map(y, y)) == 0"#,
+            &options(dialect),
+        )
+        .unwrap();
+        assert!(!sql.contains("CASE WHEN"), "{dialect:?}: {sql}");
+    }
+}
+
+fn with_timestamps(dialect: Dialect) -> Options {
+    Options::new().dialect(dialect).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("string_list", "text").repeated(),
+            FieldSchema::new("created_at", "timestamp"),
+            FieldSchema::new("updated_at", "timestamp"),
+        ]),
+    )
+}
+
+#[test]
+fn compound_durations_are_duration_values() {
+    // A sum, difference or negation of durations, or a timestamp difference
+    // plus a duration, is a duration value; a timestamp plus or minus a
+    // duration is a timestamp.
+    let compound = [
+        r#"duration("10s") + duration("1s") == duration("9s") + duration("2s")"#,
+        r#"duration("10s") - duration("1s") > duration("1s")"#,
+        r#"-duration("1s") < duration("0s")"#,
+        r#"(updated_at - created_at) + duration("1s") > created_at - updated_at"#,
+    ];
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        for cel in compound {
+            let err = convert(cel, &with_timestamps(dialect)).unwrap_err();
+            assert!(
+                matches!(err, Error::UnsupportedDialectFeature(_)),
+                "{dialect:?} {cel}: {err}"
+            );
+        }
+        for cel in [
+            r#"created_at + duration("1h") > updated_at"#,
+            r#"created_at - duration("1h") + duration("2m") < updated_at"#,
+            r#"duration("1h") + created_at > updated_at"#,
+        ] {
+            assert!(
+                convert(cel, &with_timestamps(dialect)).is_ok(),
+                "{dialect:?} {cel}"
+            );
+        }
+    }
+    assert_eq!(
+        convert(compound[0], &with_timestamps(Dialect::PostgreSql)).unwrap(),
+        "INTERVAL '10 SECOND' + INTERVAL '1 SECOND' = INTERVAL '9 SECOND' + INTERVAL '2 SECOND'"
+    );
+}
+
+#[test]
+fn a_long_chain_of_shifts_converts_quickly() {
+    // Each operand of a move is classified once: a chain of 50 shifts took
+    // time exponential in its length (about 4 s for 18 in a release build).
+    let cel = format!(
+        "created_at{} > updated_at",
+        r#" + duration("1h")"#.repeat(50)
+    );
+    for (dialect, prefix) in [
+        (Dialect::PostgreSql, "created_at + INTERVAL '1 HOUR' + "),
+        (Dialect::Sqlite, "julianday(created_at, '+1 hours', "),
+        (Dialect::BigQuery, "TIMESTAMP_ADD(TIMESTAMP_ADD("),
+    ] {
+        let start = std::time::Instant::now();
+        let sql = convert(&cel, &with_timestamps(dialect).max_depth(500)).unwrap();
+        let elapsed = start.elapsed();
+        assert!(sql.starts_with(prefix), "{dialect:?}: {sql}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "{dialect:?}: {elapsed:?}"
+        );
+    }
+}
+
+#[test]
+fn int_valued_functions_and_methods_are_unix_seconds() {
+    // size() and the timestamp accessors return an int.
+    let pg = with_timestamps(Dialect::PostgreSql);
+    for (cel, want) in [
+        (
+            "timestamp(size(string_list)) < created_at",
+            "to_timestamp(CARDINALITY(string_list)) < created_at",
+        ),
+        (
+            "timestamp(name.size()) < created_at",
+            "to_timestamp(LENGTH(name)) < created_at",
+        ),
+        (
+            "timestamp(created_at.getSeconds()) < created_at",
+            "to_timestamp(FLOOR(EXTRACT(SECOND FROM created_at))) < created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    assert_eq!(
+        convert(
+            "timestamp(size(string_list)) < created_at",
+            &with_timestamps(Dialect::Sqlite)
+        )
+        .unwrap(),
+        "julianday(json_array_length(string_list), 'unixepoch') < julianday(created_at)"
+    );
+}
+
+#[test]
+fn exists_one_as_an_operand_of_a_comparison_is_parenthesized() {
+    // `... = 1` would chain with the comparison: `active = x = 1`.
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("string_list", "text").repeated(),
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("name", "text"),
+            ]),
+        )
+    };
+    let spark = options(Dialect::Spark);
+    for (cel, want) in [
+        (
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            "active = (array_size(filter(string_list, x -> x = 'a')) = 1)",
+        ),
+        (
+            r#"string_list.exists_one(x, x == "a") == active"#,
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) = active",
+        ),
+        // Already in parentheses, at the top, or under AND: unchanged.
+        (
+            r#"string_list.exists_one(x, x == "a") != false"#,
+            "(array_size(filter(string_list, x -> x = 'a')) = 1) != FALSE",
+        ),
+        (
+            r#"string_list.exists_one(x, x == "a") && name == "b""#,
+            "array_size(filter(string_list, x -> x = 'a')) = 1 AND name = 'b'",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+    // BigQuery's subquery form is unguarded and ends in = 1 too.
+    assert_eq!(
+        convert(
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            &options(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "active = ((SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1)"
+    );
+    // The guarded form is one term, CASE ... END.
+    assert_eq!(
+        convert(
+            r#"active == string_list.exists_one(x, x == "a")"#,
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "active = CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'a') = 1 END"
+    );
+}
+
+#[test]
+fn spark_length_of_a_computed_list_stays_null() {
+    // A NULL list stays NULL: no COALESCE(array_size(...), 0). A conditional
+    // with a list branch is a list, not a string.
+    let spark = Options::new().dialect(Dialect::Spark).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("string_list", "text").repeated(),
+            FieldSchema::new("active", "bool"),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"size(active ? string_list : ["a"]) == 0"#,
+            "CASE active WHEN TRUE THEN array_size(string_list) WHEN FALSE THEN array_size(array('a')) END = 0",
+        ),
+        (
+            r#"size(string_list + ["a"]) == 0"#,
+            "array_size(string_list || array('a')) = 0",
+        ),
+        (
+            r#"size(["a", "b"]) == 2"#,
+            "array_size(array('a', 'b')) = 2",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}
+
+#[test]
+fn spark_below_exists_element_is_the_nearest_binding() {
+    // The element of an exists() away from the top is compared null-safely
+    // in its predicate only, not in a receiver lambda that binds the same
+    // name, and an inner lambda rebinding the name shadows it.
+    let spark = Options::new().dialect(Dialect::Spark).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("name", "text"),
+            FieldSchema::new("string_list", "text").repeated(),
+        ]),
+    );
+    for (cel, want) in [
+        (
+            r#"![null].map(x, x == name + "!").exists(x, !x)"#,
+            "NOT exists(transform(array(NULL), x -> x = concat(name, '!')), x -> NOT x)",
+        ),
+        (
+            r#"!string_list.exists(x, x == name + "!")"#,
+            "NOT exists(string_list, x -> x <=> concat(name, '!'))",
+        ),
+        (
+            r#"!string_list.exists(x, string_list.all(x, x == name + "!"))"#,
+            "NOT exists(string_list, x -> forall(string_list, x -> x = concat(name, '!')))",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+}
+
+#[test]
+fn timestamp_of_a_conditional_int_is_unix_seconds() {
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("created_at", "timestamp"),
+            ]),
+        )
+    };
+    assert_eq!(
+        convert(
+            "timestamp(active ? 1704067200 : 1704153600) < created_at",
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "to_timestamp(CASE active WHEN TRUE THEN 1704067200 WHEN FALSE THEN 1704153600 END) < created_at"
+    );
+    // A branch that is not an int keeps the cast.
+    assert_eq!(
+        convert(
+            "timestamp(active ? 1704067200 : name) < created_at",
+            &options(Dialect::PostgreSql)
+        )
+        .unwrap(),
+        "CAST(CASE active WHEN TRUE THEN 1704067200 WHEN FALSE THEN name END AS TIMESTAMP WITH TIME ZONE) < created_at"
+    );
+}
+
+#[test]
+fn size_of_a_conditional_list_measures_each_branch() {
+    // CASE c WHEN TRUE THEN size(a) WHEN FALSE THEN size(b) END: NULL for a
+    // NULL condition or a NULL list column, 0 for an empty list (an empty
+    // literal is 0, as PostgreSQL's ARRAY[] does not parse; an empty
+    // map()/filter() is 0 through COALESCE), and the first dimension only
+    // of a nested list (not CARDINALITY on PostgreSQL).
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("string_list", "text").repeated(),
+                FieldSchema::new("active", "bool"),
+            ]),
+        )
+    };
+    let cases = [
+        (
+            Dialect::PostgreSql,
+            r#"size(active ? string_list : []) == 0"#,
+            "CASE active WHEN TRUE THEN CARDINALITY(string_list) WHEN FALSE THEN 0 END = 0",
+        ),
+        (
+            Dialect::PostgreSql,
+            r#"size(active ? [[1, 2], [3, 4]] : [[5, 6]]) == 2"#,
+            "CASE active WHEN TRUE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2], ARRAY[3, 4]], 1), 0) WHEN FALSE THEN COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[5, 6]], 1), 0) END = 2",
+        ),
+        (
+            Dialect::MySql,
+            r#"size(active ? ["a"].filter(x, x == "b") : ["c"]) == 0"#,
+            "CASE active WHEN TRUE THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'b')), 0) WHEN FALSE THEN COALESCE(JSON_LENGTH(JSON_ARRAY('c')), 0) END = 0",
+        ),
+        (
+            Dialect::Sqlite,
+            r#"size(active ? string_list : ["a"]) == 0"#,
+            "CASE active WHEN TRUE THEN json_array_length(string_list) WHEN FALSE THEN COALESCE(json_array_length(json_array('a')), 0) END = 0",
+        ),
+        (
+            Dialect::DuckDb,
+            r#"size(active ? string_list.filter(x, x == "z") : []) == 0"#,
+            "CASE active WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x = 'z')), 0) END WHEN FALSE THEN 0 END = 0",
+        ),
+    ];
+    for (dialect, cel, want) in cases {
+        assert_eq!(
+            convert(cel, &options(dialect)).unwrap(),
+            want,
+            "{dialect:?} {cel}"
+        );
+    }
+}
+
+#[test]
+fn size_of_nested_conditional_lists_counts_toward_the_depth_limit() {
+    // Each conditional level counts one level, as visiting it does: the
+    // same depth as indexing the same conditional. Up to now a depth limit
+    // of 4 passed.
+    let cel = r#"size(a ? (b ? [1] : [2]) : [3]) == 1"#;
+    let options = |depth| {
+        Options::new()
+            .dialect(Dialect::PostgreSql)
+            .max_depth(depth)
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("a", "bool"),
+                    FieldSchema::new("b", "bool"),
+                ]),
+            )
+    };
+    for depth in [4, 5] {
+        let err = convert(cel, &options(depth)).unwrap_err();
+        assert!(matches!(err, Error::LimitExceeded(_)), "{depth}: {err}");
+    }
+    assert!(convert(cel, &options(6)).is_ok());
+    assert!(convert(r#"(a ? (b ? [1] : [2]) : [3])[0] == 1"#, &options(5)).is_err());
 }

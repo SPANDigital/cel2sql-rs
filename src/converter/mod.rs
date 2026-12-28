@@ -91,12 +91,18 @@ pub(crate) struct Converter {
     /// Iteration variables over a repeated field whose schema describes one
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
+    /// The variables of the Spark lambdas whose body is being written,
+    /// innermost last, each with whether it is the element of an `exists()`
+    /// away from the top (see `null_safe_operands`).
+    lambda_bindings: Vec<(String, bool)>,
     /// Nodes (by id) that nothing precedes in the SQL.
     whole: HashSet<u64>,
     /// Nodes (by id) that are an operand of AND.
     and_operands: HashSet<u64>,
     /// Conditions (by id) at the top.
     top: HashSet<u64>,
+    /// Nodes (by id) that are an operand of a comparison or `in`.
+    relation_operands: HashSet<u64>,
     /// Nodes (by id) that are the operand of NOT.
     not_operands: HashSet<u64>,
     /// Nodes (by id) that are the operand of a NOT that is at the top.
@@ -131,9 +137,11 @@ impl Converter {
             comprehension_vars: HashMap::new(),
             json_element_vars: HashMap::new(),
             iter_var_fields: HashMap::new(),
+            lambda_bindings: Vec::new(),
             whole: HashSet::new(),
             and_operands: HashSet::new(),
             top: HashSet::new(),
+            relation_operands: HashSet::new(),
             not_operands: HashSet::new(),
             top_not_operands: HashSet::new(),
             case_conditions: HashSet::new(),
@@ -436,6 +444,8 @@ impl Converter {
         };
         let whole = self.whole.contains(&e.id);
         let top = !negated && self.is_top(e);
+        self.relation_operands.insert(lhs.id);
+        self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
             if self.is_json_text_access(lhs) && !top {
@@ -451,6 +461,19 @@ impl Converter {
             f = inverse_relation(f).ok_or_else(|| {
                 Error::UnsupportedExpression(format!("unsupported comparison operator {f}"))
             })?;
+        }
+
+        // A duration compared with anything has no value that compares by
+        // length on MySQL, SQLite and OpenSearch (SPEC.md, "Durations outside
+        // timestamp arithmetic").
+        if is_comparison(f)
+            && !self.d.supports_duration_values()
+            && (self.is_duration_value(lhs) || self.is_duration_value(rhs))
+        {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
+                self.d.display_name()
+            )));
         }
 
         // A comparison of two timestamps on SQLite compares the julianday()
@@ -731,6 +754,9 @@ impl Converter {
             // Timestamps and durations first: a timestamp("...") holds a
             // string literal.
             if self.is_timestamp_or_duration_context(lhs, rhs) {
+                if let Some((value, _, duration)) = self.timestamp_move_of(f, lhs, rhs) {
+                    return self.write_temporal_arithmetic("+", value, duration);
+                }
                 return if self.is_duration_expression(lhs) && !self.is_duration_expression(rhs) {
                     self.write_temporal_arithmetic("+", rhs, lhs)
                 } else {
@@ -760,6 +786,17 @@ impl Converter {
             self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
             self.w(" + ");
             return self.visit_arith_operand(f, rhs, true, false, Some(lhs));
+        }
+        // The difference of two timestamps is a duration (SPEC.md, "Durations
+        // outside timestamp arithmetic"), whatever either is: a shifted
+        // timestamp, `created_at + duration("1h")`, is a timestamp, and in
+        // parentheses on the right.
+        if self.is_timestamp_expression(lhs) && self.is_timestamp_expression(rhs) {
+            return d.write_timestamp_difference(
+                self,
+                &mut |c: &mut Converter| c.visit_maybe_nested(f, lhs, false),
+                &mut |c: &mut Converter| c.visit_maybe_nested(f, rhs, true),
+            );
         }
         if self.is_timestamp_or_duration_context(lhs, rhs) {
             return self.write_temporal_arithmetic("-", lhs, rhs);

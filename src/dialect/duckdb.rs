@@ -207,6 +207,13 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        c.w("to_timestamp(");
+        n(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_array_literal_open(&self, c: &mut Converter) {
         c.w("[");
     }

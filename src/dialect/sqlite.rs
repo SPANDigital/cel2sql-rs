@@ -373,6 +373,14 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        // datetime(n) reads n as a Julian day number.
+        c.w("datetime(");
+        n(c)?;
+        c.w(", 'unixepoch')");
+        Ok(())
+    }
+
     fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, text: &str) -> R {
         // datetime() drops the fraction of a second, so getMilliseconds() of
         // timestamp("...T10:00:00.500Z") was 0. strftime's %f keeps
@@ -397,6 +405,7 @@ impl SqlDialect for Sqlite {
         value: F,
         shifts: &mut [(&str, F)],
         literal: Option<&str>,
+        unix_seconds: bool,
     ) -> R {
         // Text compares as time only when both sides have the same number of
         // fraction digits ('...07.1' < '...07.100'), and datetime(x, m) drops
@@ -408,6 +417,10 @@ impl SqlDialect for Sqlite {
         }
         c.w("julianday(");
         value(c)?;
+        if unix_seconds {
+            // julianday(n) reads n as a Julian day number.
+            c.w(", 'unixepoch'");
+        }
         for (op, dur) in shifts.iter_mut() {
             c.w(", ");
             write_modifier(c, op, &mut **dur)?;
@@ -566,6 +579,11 @@ impl SqlDialect for Sqlite {
         // SQLite computes a time to the millisecond: '+0.0015 seconds' adds
         // 2 milliseconds.
         1_000_000
+    }
+
+    fn supports_duration_values(&self) -> bool {
+        // A duration is a modifier string, which compares as text.
+        false
     }
 
     fn write_duration(&self, c: &mut Converter, value: i128, unit: &str) {

@@ -322,6 +322,14 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_timestamp_cast(&self, c: &mut Converter, x: F) -> R;
 
+    /// `timestamp(n)` of an int: the instant `n` seconds after the Unix
+    /// epoch (SPEC.md, "Timestamps from numbers"). The default is
+    /// [`SqlDialect::write_timestamp_cast`], which reads seconds only on
+    /// Spark; every other dialect overrides it.
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        self.write_timestamp_cast(c, n)
+    }
+
     /// `timestamp(text)` of a string literal, written by `x`.
     fn write_timestamp_literal_cast(&self, c: &mut Converter, x: F, _text: &str) -> R {
         self.write_timestamp_cast(c, x)
@@ -341,12 +349,15 @@ pub(crate) trait SqlDialect: Sync {
     /// subtracted (`"-"`) in order. For `timestamp(x)`, `value` writes `x`,
     /// not the cast. `literal` is the text of a timestamp literal, whose
     /// string `value` then writes, and `None` for any other timestamp.
+    /// `unix_seconds` is true when `value` writes an int, the argument of
+    /// `timestamp(n)`: seconds after the Unix epoch.
     fn write_timestamp_comparison_operand(
         &self,
         _c: &mut Converter,
         _value: F,
         _shifts: &mut [(&str, F)],
         _literal: Option<&str>,
+        _unix_seconds: bool,
     ) -> R {
         Err(Error::UnsupportedDialectFeature(format!(
             "{} does not compare timestamps by another value",
@@ -556,6 +567,44 @@ pub(crate) trait SqlDialect: Sync {
             DateKind::Date | DateKind::DateTime => self.write_date_arithmetic(c, op, value, dur),
             _ => self.write_timestamp_arithmetic(c, op, value, dur),
         }
+    }
+
+    /// Whether a duration outside timestamp arithmetic (either side of
+    /// `duration("10s") > duration("9s")`, or `ts1 - ts2`) is a value that
+    /// compares by length. False for MySQL, SQLite and OpenSearch (SPEC.md,
+    /// "Durations outside timestamp arithmetic").
+    fn supports_duration_values(&self) -> bool {
+        true
+    }
+
+    /// The difference of two timestamps, a duration: the interval `lhs -
+    /// rhs`. Where there is no interval value
+    /// ([`SqlDialect::supports_duration_values`] is false) it fails (SPEC.md,
+    /// "Durations outside timestamp arithmetic").
+    fn write_timestamp_difference(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
+        if !self.supports_duration_values() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "the difference of two timestamps is not supported: {} has no interval value for timestamp - timestamp",
+                self.display_name()
+            )));
+        }
+        lhs(c)?;
+        c.w(" - ");
+        rhs(c)
+    }
+
+    /// A CEL timestamp plus or minus `interval()` (the `sql-datetime`
+    /// environment). Default: [`SqlDialect::write_temporal_arithmetic`] of a
+    /// timestamp. BigQuery overrides it with the operators (SPEC.md,
+    /// "Intervals").
+    fn write_timestamp_interval_arithmetic(
+        &self,
+        c: &mut Converter,
+        op: &str,
+        ts: F,
+        interval: F,
+    ) -> R {
+        self.write_temporal_arithmetic(c, op, DateKind::Timestamp, ts, interval)
     }
 
     // --- Strings ---

@@ -238,6 +238,14 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        // GoogleSQL has no cast from INT64 to TIMESTAMP.
+        c.w("TIMESTAMP_SECONDS(");
+        n(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_array_literal_open(&self, c: &mut Converter) {
         c.w("[");
     }
@@ -417,6 +425,20 @@ impl SqlDialect for BigQuery {
         date(c)?;
         c.w(&format!(" {op} "));
         dur(c)
+    }
+
+    fn write_timestamp_interval_arithmetic(
+        &self,
+        c: &mut Converter,
+        op: &str,
+        ts: F,
+        interval: F,
+    ) -> R {
+        // TIMESTAMP + INTERVAL and TIMESTAMP - INTERVAL are operators of their
+        // own (SPEC.md, "Intervals").
+        ts(c)?;
+        c.w(&format!(" {op} "));
+        interval(c)
     }
 
     fn write_temporal_arithmetic(

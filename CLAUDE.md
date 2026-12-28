@@ -26,7 +26,7 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   NULL columns, list columns), `json.rs`, `strings.rs` (methods, functions,
   `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs` (subqueries,
   or higher-order functions where `SqlDialect::comprehensions_as_lambdas`:
-  Spark's `exists(L, x -> p)`, `forall`, `size(filter(...)) = 1`,
+  Spark's `exists(L, x -> p)`, `forall`, `array_size(filter(...)) = 1`,
   `transform`, `filter`).
 - `src/dialect/mod.rs` — the `SqlDialect` trait; default methods mirror
   Python's `dialect/_base.py` hooks. One module per dialect
@@ -77,6 +77,22 @@ and Python's schema-based decisions (`_converter.py`):
 - Timestamps in arithmetic are recognised by function (`timestamp()`,
   `duration()`, `interval()`, `date()`, ...) and by a few column names, as
   in Python.
+- `timestamp(n)` of an int (`is_int_expression`: an int or uint literal,
+  `int(x)`, a column declared with an integer type, a negation or arithmetic
+  of those) is seconds after the epoch, through
+  `SqlDialect::write_timestamp_from_unix_seconds` (`unix_seconds` of
+  `write_timestamp_comparison_operand` on SQLite).
+- A duration outside timestamp arithmetic (a comparison with a `duration()`
+  operand, or timestamp − timestamp via `write_timestamp_difference`) is
+  refused where `SqlDialect::supports_duration_values` is false (MySQL,
+  SQLite, OpenSearch). A timestamp ± `interval()` goes through
+  `write_timestamp_interval_arithmetic` (BigQuery: the operators).
+- Lists that may be NULL: Spark's list length is always `array_size()`
+  (`size()` is -1 for NULL without ANSI mode), and `exists_one()` takes no
+  list guard there; elsewhere `size()` of `map()`/`filter()` over such a list
+  is `CASE WHEN L IS NOT NULL THEN <length> END`. Inside a Spark `exists()`
+  away from the top (`below_exists_vars`), the element compared with any
+  expression is `<=>`.
 
 ## Running
 

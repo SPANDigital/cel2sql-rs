@@ -382,6 +382,14 @@ impl SqlDialect for OpenSearch {
         Ok(())
     }
 
+    fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
+        // CAST takes a string, a date, a time or a timestamp, not an int.
+        c.w("FROM_UNIXTIME(");
+        n(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_array_literal_open(&self, c: &mut Converter) {
         c.w("(");
     }
@@ -464,6 +472,12 @@ impl SqlDialect for OpenSearch {
 
     fn write_nested_json_array_membership(&self, _c: &mut Converter, _elem: F, _array: F) -> R {
         Err(unsupported("a membership test on a multi-value field"))
+    }
+
+    fn supports_duration_values(&self) -> bool {
+        // An interval of microseconds compares wrongly, and there is no - of
+        // two timestamps.
+        false
     }
 
     fn write_duration(&self, c: &mut Converter, value: i128, unit: &str) {

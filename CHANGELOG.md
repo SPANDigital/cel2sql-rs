@@ -6,6 +6,81 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.20.0 (405 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 87 failing
+  units, all fixed below.
+- **SQL text change:** `timestamp(n)` of an int (an int or uint literal,
+  `int(x)`, a column declared with an integer type, or arithmetic of those)
+  is `n` seconds after the Unix epoch: PostgreSQL and DuckDB
+  `to_timestamp(n)`, MySQL and OpenSearch `FROM_UNIXTIME(n)`, SQLite
+  `datetime(n, 'unixepoch')` (`julianday(n, 'unixepoch')` in a comparison),
+  BigQuery `TIMESTAMP_SECONDS(n)`; Spark keeps `CAST(n AS TIMESTAMP)`. The
+  cast for a string it was fails or is NULL on every engine but Spark.
+  `FROM_UNIXTIME` is NULL for a negative `n`.
+- **SQL text change on Spark:** every list length is `array_size(...)`
+  (list columns, lists in JSON, `split()`, `filter()`/`transform()`), as
+  `size()` is -1 for a NULL array without ANSI mode, so `size(l) < 1`
+  selected a NULL list. Needs Spark 3.3 or later. `exists_one()` no longer
+  takes a list guard.
+- **SQL text change on Spark:** inside an `exists()` away from the top, the
+  element compared with any expression is null-safe
+  (`x <=> concat(name, '!')`), not only with a literal, a parameter or a
+  column.
+- **SQL text change:** on PostgreSQL, MySQL, SQLite and DuckDB, `size()` of
+  `map()` or `filter()` over a list that may be NULL is
+  `CASE WHEN L IS NOT NULL THEN <length> END`: the subquery over a NULL list
+  gave 0, where CEL fails.
+- **SQL text change on BigQuery:** a timestamp plus or minus `interval()` is
+  `created_at + INTERVAL 1 HOUR` (was `TIMESTAMP_ADD`), and timestamp −
+  timestamp is `updated_at - created_at` (was
+  `TIMESTAMP_SUB(updated_at, created_at)`, which BigQuery rejects).
+- **Newly refused with `UnsupportedDialectFeature`** on MySQL, SQLite and
+  OpenSearch: a duration outside timestamp arithmetic, a comparison with a
+  `duration()` operand (`duration("10s") > duration("9s")`) or the
+  difference of two timestamps (`updated_at - created_at`), whatever the
+  precision. None of the three has an interval value that compares by
+  length. PostgreSQL, DuckDB, BigQuery and Spark compare intervals.
+- **Fixed:** a timestamp minus a shifted timestamp,
+  `updated_at - (created_at + duration("1h"))`, is a timestamp difference:
+  `updated_at - (created_at + INTERVAL '1 HOUR')` (the parentheses were
+  dropped on PostgreSQL, DuckDB and Spark, changing the value), BigQuery
+  `updated_at - (TIMESTAMP_ADD(...))`, refused on MySQL, SQLite and
+  OpenSearch.
+- **Fixed:** `size()` of a `map()`/`filter()` chain is guarded on the list it
+  starts from, `CASE WHEN t.arr IS NOT NULL THEN ... END`.
+- **Fixed:** a compound duration, `duration("10s") + duration("1s")`, a
+  difference or negation of durations, or a timestamp difference plus a
+  duration, is a duration value: refused in a comparison on MySQL, SQLite
+  and OpenSearch, as `duration()` alone was.
+- **Fixed:** a chain of timestamp shifts, `created_at + duration("1h") +
+  duration("1h") + ...`, is read in polynomial time (it was exponential: 4 s
+  for 18 shifts).
+- **Fixed:** `timestamp(n)` of `size(x)`, `x.size()` or a timestamp accessor
+  (`x.getSeconds()`, ...) is seconds after the epoch, as of any other int.
+- **Fixed (Spark, BigQuery):** `exists_one()` as an operand of a comparison
+  is parenthesized: `active = (array_size(filter(...)) = 1)`, not
+  `active = array_size(filter(...)) = 1` (BigQuery's unguarded
+  `(SELECT COUNT(*) ...) = 1` likewise).
+- **Fixed (Spark):** the length of a computed list is `array_size(...)`
+  without `COALESCE(..., 0)`, so a NULL list stays NULL.
+- **Fixed:** `size(c ? a : b)` of lists is
+  `CASE c WHEN TRUE THEN size(a) WHEN FALSE THEN size(b) END`, each branch in
+  its own `size()` form: NULL for a NULL condition or a NULL list column, 0
+  for an empty list (an empty literal is `0`; an empty `map()`/`filter()`
+  through `COALESCE`), the first dimension of a nested list. It was the
+  length of the `CASE` (`COALESCE(..., 0)`, so 0 where CEL fails;
+  `ARRAY[]` did not parse on PostgreSQL), and on Spark `LENGTH(...)`, the
+  string length.
+- **Fixed:** `timestamp(c ? 1704067200 : 1704153600)`, a conditional whose
+  branches are both ints, is seconds after the epoch.
+- **Fixed (Spark):** the element of an `exists()` away from the top is
+  compared null-safely in its predicate only: not in a receiver lambda that
+  binds the same name (`![null].map(x, x == name + "!").exists(x, !x)` had
+  `<=>` inside `transform`), and an inner lambda rebinding the name shadows
+  it.
+
 ## [0.4.0] - 2026-12-28
 
 ### Changed

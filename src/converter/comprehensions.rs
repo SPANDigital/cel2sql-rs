@@ -31,6 +31,9 @@ impl Converter {
         // A negation pushed down puts the comprehension below NOT.
         let top = !negated && self.is_top(e);
         let under_not = self.not_operands.contains(&e.id);
+        // An operand of a comparison, not already in parentheses: exists_one()
+        // ending in `= 1` is parenthesized there (`active = (... = 1)`).
+        let operand = self.relation_operands.contains(&e.id) && !self.whole.contains(&e.id);
         let top_not_operand = self.top_not_operands.contains(&e.id);
         // Over [] the macro is a constant (SPEC.md, "Empty lists").
         if let Some(value) = comp.kind.empty_value() {
@@ -61,7 +64,7 @@ impl Converter {
         }
         if d.comprehensions_as_lambdas() {
             self.comprehension_depth += 1;
-            let result = self.write_lambda_comprehension(&comp, top, under_not);
+            let result = self.write_lambda_comprehension(&comp, top, under_not, operand);
             self.comprehension_depth -= 1;
             return result;
         }
@@ -82,7 +85,7 @@ impl Converter {
             CompKind::Exists => {
                 self.write_exists_or_all(&comp, false, top, under_not, top_not_operand)
             }
-            CompKind::ExistsOne => self.write_exists_one(&comp, top, under_not),
+            CompKind::ExistsOne => self.write_exists_one(&comp, top, under_not, operand),
             CompKind::Map | CompKind::MapFilter | CompKind::Filter => self.write_map_filter(&comp),
         };
         self.comprehension_depth -= 1;
@@ -204,7 +207,7 @@ impl Converter {
     /// A list that is NULL where CEL fails, and the guard `<list> IS NOT
     /// NULL` for it: a list read from a JSON key, or a native list column
     /// where the dialect stores NULL lists.
-    fn write_null_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
+    pub(super) fn write_null_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
         if let Some((src, steps)) = self.json_key_list(source) {
             self.w("CASE WHEN ");
             self.write_json_key_list_guard(&src, steps)?;
@@ -310,13 +313,22 @@ impl Converter {
     /// list of objects whose predicate reads a field of the element:
     /// `(SELECT CASE WHEN COUNT(*) = COUNT(p) THEN COUNT(CASE WHEN p THEN 1
     /// END) = 1 END FROM ...)`, NULL unless `p` is not NULL on every element.
-    fn write_exists_one(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
+    fn write_exists_one(
+        &mut self,
+        comp: &Comp<'_>,
+        top: bool,
+        under_not: bool,
+        operand: bool,
+    ) -> R {
         let (source, var) = (comp.range, comp.var);
         let pred = comp.pred.expect("exists_one has a predicate");
         let objects =
             reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
         let guarded = !top && self.has_null_list_guard(source);
-        let parens = under_not && guarded;
+        // `(SELECT COUNT(*) ...) = 1` is parenthesized under NOT when guarded,
+        // and as an operand of a comparison when not (the guard's CASE ... END
+        // is one term).
+        let parens = (under_not && guarded) || (operand && !guarded);
         if parens {
             self.w("(");
         }
@@ -388,20 +400,28 @@ impl Converter {
     /// `exists()` is: away from the top a NULL predicate on an element makes
     /// it NULL, so `x == v` is `x <=> v` there. `all()` is `forall(L, x ->
     /// p)`, `p` never at the top. Both are NULL for a NULL list and take no
-    /// list guard. `exists_one()` is `size(filter(L, x -> p)) = 1`, guarded
-    /// away from the top, since `size()` of a NULL array is -1 without ANSI
-    /// mode; over a list of objects whose predicate reads a field of the
-    /// element it is `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN ...
-    /// END` wherever it is. `map()` is `transform(L, x -> e)`
+    /// list guard. `exists_one()` is `array_size(filter(L, x -> p)) = 1`,
+    /// with no list guard either: `array_size()` of a NULL array is NULL
+    /// (`size()` would be -1 without ANSI mode). Over a list of objects whose
+    /// predicate reads a field of the element it is `CASE WHEN forall(L, x ->
+    /// (p) IS NOT NULL) THEN ... END` wherever it is. `map()` is `transform(L, x -> e)`
     /// (`transform(filter(L, x -> p), x -> e)` with a filter) and `filter()`
     /// is `filter(L, x -> p)`.
-    fn write_lambda_comprehension(&mut self, comp: &Comp<'_>, top: bool, under_not: bool) -> R {
+    fn write_lambda_comprehension(
+        &mut self,
+        comp: &Comp<'_>,
+        top: bool,
+        under_not: bool,
+        operand: bool,
+    ) -> R {
         let (source, var) = (comp.range, comp.var);
         let body = comp.body();
         match comp.kind {
             CompKind::Exists => {
                 let pred = comp.pred.expect("exists has a predicate");
-                self.write_lambda_call("exists", source, var, &body, &mut |c| {
+                // Away from the top, the element is compared null-safely in
+                // the predicate (and only there: not in the receiver).
+                self.write_lambda_call_as("exists", source, var, &body, !top, &mut |c| {
                     c.visit_condition(pred, top)
                 })
             }
@@ -434,8 +454,9 @@ impl Converter {
                 let pred = comp.pred.expect("exists_one has a predicate");
                 let objects =
                     reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
-                let guarded = !top && !objects && self.has_null_list_guard(source);
-                let parens = under_not && (objects || guarded);
+                // `array_size(...) = 1` is parenthesized under NOT and as an
+                // operand of a comparison.
+                let parens = under_not || operand;
                 if parens {
                     self.w("(");
                 }
@@ -448,15 +469,13 @@ impl Converter {
                         Ok(())
                     })?;
                     self.w(" THEN ");
-                } else if guarded {
-                    self.write_null_list_guard(source)?;
                 }
-                self.w("size(");
+                self.w("array_size(");
                 self.write_lambda_call("filter", source, var, &body, &mut |c| {
                     c.visit_condition(pred, true)
                 })?;
                 self.w(") = 1");
-                if objects || guarded {
+                if objects {
                     self.w(" END");
                 }
                 if parens {
@@ -476,10 +495,24 @@ impl Converter {
         body: &[&IdedExpr],
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
+        self.write_lambda_call_as(func, source, var, body, false, write_body)
+    }
+
+    /// `func(L, var -> body)`, with `var` the element of an `exists()` away
+    /// from the top while the body is written when `below_exists`.
+    fn write_lambda_call_as(
+        &mut self,
+        func: &str,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        below_exists: bool,
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
         self.w(func);
         self.w("(");
         self.write_lambda_list(source)?;
-        self.write_lambda(source, var, body, write_body)?;
+        self.write_lambda_as(source, var, body, below_exists, write_body)?;
         self.w(")");
         Ok(())
     }
@@ -493,11 +526,27 @@ impl Converter {
         body: &[&IdedExpr],
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
+        self.write_lambda_as(source, var, body, false, write_body)
+    }
+
+    /// [`Converter::write_lambda`]; the binding of `var` goes on the lambda
+    /// binding stack, marked `below_exists`, and the nearest binding of a
+    /// name wins (see `null_safe_operands`).
+    fn write_lambda_as(
+        &mut self,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        below_exists: bool,
+        write_body: &mut dyn FnMut(&mut Converter) -> R,
+    ) -> R {
         self.w(", ");
         self.w(var);
         self.w(" -> ");
         self.bind_iter_var(var, source, body);
+        self.lambda_bindings.push((var.to_string(), below_exists));
         let result = write_body(self);
+        self.lambda_bindings.pop();
         self.unbind_iter_var(var);
         result
     }
