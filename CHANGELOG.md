@@ -42,6 +42,14 @@ follows [Semantic Versioning](https://semver.org/).
   difference of two timestamps (`updated_at - created_at`), whatever the
   precision. None of the three has an interval value that compares by
   length. PostgreSQL, DuckDB, BigQuery and Spark compare intervals.
+- **Fixed:** a timestamp minus a shifted timestamp,
+  `updated_at - (created_at + duration("1h"))`, is a timestamp difference:
+  `updated_at - (created_at + INTERVAL '1 HOUR')` (the parentheses were
+  dropped on PostgreSQL, DuckDB and Spark, changing the value), BigQuery
+  `updated_at - (TIMESTAMP_ADD(...))`, refused on MySQL, SQLite and
+  OpenSearch.
+- **Fixed:** `size()` of a `map()`/`filter()` chain is guarded on the list it
+  starts from, `CASE WHEN t.arr IS NOT NULL THEN ... END`.
 
 ## [0.4.0] - 2026-12-28
 
