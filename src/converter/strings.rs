@@ -316,7 +316,18 @@ impl Converter {
     /// where the selected branch is a NULL list, as CEL fails there; 0 for an
     /// empty list, including an empty map()/filter() (a NULL subquery result
     /// on MySQL); the first dimension only of a nested list.
+    /// The conditional counts one level toward the depth limit, as visiting
+    /// it would.
     fn write_conditional_list_size(&mut self, cond: &IdedExpr, a: &IdedExpr, b: &IdedExpr) -> R {
+        self.deeper(|c| c.write_conditional_list_size_inner(cond, a, b))
+    }
+
+    fn write_conditional_list_size_inner(
+        &mut self,
+        cond: &IdedExpr,
+        a: &IdedExpr,
+        b: &IdedExpr,
+    ) -> R {
         self.value_depth += 1;
         self.case_conditions.insert(cond.id);
         let result = (|| {

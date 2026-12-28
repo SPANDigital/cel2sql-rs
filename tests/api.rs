@@ -1501,3 +1501,29 @@ fn size_of_a_conditional_list_measures_each_branch() {
         );
     }
 }
+
+#[test]
+fn size_of_nested_conditional_lists_counts_toward_the_depth_limit() {
+    // Each conditional level counts one level, as visiting it does: the
+    // same depth as indexing the same conditional. Up to now a depth limit
+    // of 4 passed.
+    let cel = r#"size(a ? (b ? [1] : [2]) : [3]) == 1"#;
+    let options = |depth| {
+        Options::new()
+            .dialect(Dialect::PostgreSql)
+            .max_depth(depth)
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("a", "bool"),
+                    FieldSchema::new("b", "bool"),
+                ]),
+            )
+    };
+    for depth in [4, 5] {
+        let err = convert(cel, &options(depth)).unwrap_err();
+        assert!(matches!(err, Error::LimitExceeded(_)), "{depth}: {err}");
+    }
+    assert!(convert(cel, &options(6)).is_ok());
+    assert!(convert(r#"(a ? (b ? [1] : [2]) : [3])[0] == 1"#, &options(5)).is_err());
+}
