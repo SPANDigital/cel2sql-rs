@@ -1105,3 +1105,100 @@ fn durations_outside_timestamp_arithmetic() {
         "updated_at - created_at > INTERVAL 1 HOUR"
     );
 }
+
+#[test]
+fn timestamp_minus_a_shifted_timestamp_is_a_difference() {
+    // created_at + duration("1h") is a timestamp, never the duration of a
+    // shift: updated_at minus it is a timestamp difference, its right operand
+    // in parentheses.
+    let cel = r#"updated_at - (created_at + duration("1h")) == updated_at - (created_at - duration("2h"))"#;
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("created_at", "timestamp"),
+                FieldSchema::new("updated_at", "timestamp"),
+            ]),
+        )
+    };
+    for (dialect, want) in [
+        (
+            Dialect::PostgreSql,
+            "updated_at - (created_at + INTERVAL '1 HOUR') = updated_at - (created_at - INTERVAL '2 HOUR')",
+        ),
+        (
+            Dialect::DuckDb,
+            "updated_at - (created_at + INTERVAL 1 HOUR) = updated_at - (created_at - INTERVAL 2 HOUR)",
+        ),
+        (
+            Dialect::Spark,
+            "updated_at - (created_at + INTERVAL 1 HOUR) = updated_at - (created_at - INTERVAL 2 HOUR)",
+        ),
+        (
+            Dialect::BigQuery,
+            "updated_at - (TIMESTAMP_ADD(created_at, INTERVAL 1 HOUR)) = updated_at - (TIMESTAMP_SUB(created_at, INTERVAL 2 HOUR))",
+        ),
+    ] {
+        assert_eq!(
+            convert(cel, &options(dialect)).unwrap(),
+            want,
+            "{dialect:?}"
+        );
+    }
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(cel, &options(dialect)).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}: {err}"
+        );
+    }
+    // A duration plus a shifted timestamp is still a shift of the timestamp.
+    assert_eq!(
+        convert(
+            r#"duration("1h") + (created_at + duration("2h")) > updated_at"#,
+            &options(Dialect::BigQuery)
+        )
+        .unwrap(),
+        "TIMESTAMP_ADD(TIMESTAMP_ADD(created_at, INTERVAL 2 HOUR), INTERVAL 1 HOUR) > updated_at"
+    );
+}
+
+#[test]
+fn size_of_a_map_filter_chain_is_guarded_on_its_source() {
+    // The NULL-list guard follows chained map()/filter() receivers back to
+    // the list they start from, in the function and the method form.
+    let options = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "t",
+            Schema::new(vec![FieldSchema::new("arr", "text").repeated()]),
+        )
+    };
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+    ] {
+        for cel in [
+            r#"size(t.arr.filter(x, x != "bad").map(y, y)) == 0"#,
+            r#"t.arr.filter(x, x != "bad").map(y, y).size() == 0"#,
+            r#"size(t.arr.map(y, y).filter(x, x != "bad").map(z, z)) == 0"#,
+        ] {
+            let sql = convert(cel, &options(dialect)).unwrap();
+            assert!(
+                sql.starts_with("CASE WHEN t.arr IS NOT NULL THEN COALESCE(")
+                    && sql.ends_with(" END = 0"),
+                "{dialect:?} {cel}: {sql}"
+            );
+        }
+    }
+    // BigQuery stores no NULL array; Spark's array_size() is NULL for one.
+    for dialect in [Dialect::BigQuery, Dialect::Spark] {
+        let sql = convert(
+            r#"size(t.arr.filter(x, x != "bad").map(y, y)) == 0"#,
+            &options(dialect),
+        )
+        .unwrap();
+        assert!(!sql.contains("CASE WHEN"), "{dialect:?}: {sql}");
+    }
+}

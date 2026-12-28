@@ -293,11 +293,18 @@ impl Converter {
     /// The length of a list. Of `map()` or `filter()` (a subquery) over a
     /// list that may be NULL it is `CASE WHEN L IS NOT NULL THEN <length>
     /// END`: the subquery over a NULL list is an empty list, where CEL fails
-    /// (SPEC.md, "NULL list columns").
+    /// (SPEC.md, "NULL list columns"). A chain, `L.filter(...).map(...)`, is
+    /// guarded on the list it starts from.
     fn write_array_length_guarded(&mut self, x: &IdedExpr) -> R {
-        let guarded = match ast::comprehension(x) {
-            Some(comp) if comp.kind.gives_list() => self.write_null_list_guard(comp.range)?,
-            _ => false,
+        let mut source = None;
+        let mut cur = x;
+        while let Some(comp) = ast::comprehension(cur).filter(|c| c.kind.gives_list()) {
+            source = Some(comp.range);
+            cur = comp.range;
+        }
+        let guarded = match source {
+            Some(list) => self.write_null_list_guard(list)?,
+            None => false,
         };
         let d = self.d;
         d.write_array_length(self, 1, &mut |c: &mut Converter| c.visit(x))?;
