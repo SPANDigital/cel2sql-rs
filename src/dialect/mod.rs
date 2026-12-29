@@ -107,6 +107,33 @@ pub(crate) trait SqlDialect: Sync {
         rhs(c)
     }
 
+    /// `map()` or `filter()` (`list`) as an operand of a list concatenation:
+    /// where the result of an empty one is NULL (MySQL's JSON_ARRAYAGG), an
+    /// empty list instead, so that the concatenation is not NULL.
+    fn write_comprehension_list_in_concat(&self, _c: &mut Converter, list: F) -> R {
+        list(_c)
+    }
+
+    /// Whether [`SqlDialect::write_comprehension_list_in_concat`] changes
+    /// anything, and so a list that may be NULL needs its own guard.
+    fn empty_comprehension_list_is_null(&self) -> bool {
+        false
+    }
+
+    /// `size()` of a concatenation `list` that may hold lists: the length of
+    /// its first dimension, NULL where it is NULL. The default is
+    /// [`SqlDialect::write_list_column_length`].
+    fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
+        self.write_list_column_length(c, list)
+    }
+
+    /// Whether `MOD()` is an integer. False for SQLite, whose `MOD()` is a
+    /// REAL: as an operand of integer `/` it is cast, or `(7 % 4) / 2` would
+    /// be 1.5.
+    fn modulo_is_integer(&self) -> bool {
+        true
+    }
+
     /// Whether a JSON access on the right of `||` is parenthesized
     /// (PostgreSQL reads `'x' || j->>'k'` as `('x' || j)->>'k'`).
     fn json_concat_right_operand_needs_parentheses(&self) -> bool {

@@ -1794,3 +1794,89 @@ fn integer_division_of_accessors_and_json_uints() {
         assert_eq!(convert("u.big / 2u == 1u", &opts(dialect)).unwrap(), want);
     }
 }
+
+#[test]
+fn review_fixes_for_suite_v0_21_0() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("m", Some("int"))
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("age", "int"),
+                    FieldSchema::new("active", "bool"),
+                    FieldSchema::new("created_at", "timestamp"),
+                    FieldSchema::new("string_list", "text").repeated(),
+                    FieldSchema::new("tags", "text").repeated(),
+                    FieldSchema::new("members", "record")
+                        .repeated()
+                        .with_schema(vec![FieldSchema::new("name", "text")]),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // size() of a concatenation of nested lists counts the first dimension
+    // on PostgreSQL (CARDINALITY counts every element).
+    assert_eq!(
+        at(Dialect::PostgreSql, "size([[1, 2]] + [[5, 6]]) == 2"),
+        "CASE WHEN ARRAY[ARRAY[1, 2]] || ARRAY[ARRAY[5, 6]] IS NULL THEN NULL ELSE COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2]] || ARRAY[ARRAY[5, 6]], 1), 0) END = 2"
+    );
+    // On MySQL an empty filter() in a concatenation is an empty list, and a
+    // NULL list it starts from stays NULL.
+    assert_eq!(
+        at(
+            Dialect::MySql,
+            r#"size(string_list.filter(x, x != "a") + tags) == 0"#
+        ),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a')), JSON_ARRAY()) END, tags)) = 0"
+    );
+    // A conditional of durations in `in` is a duration value.
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(
+            r#"(active ? duration("1h") : duration("2h")) in [duration("1h")]"#,
+            &opts(dialect),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}"
+        );
+    }
+    // Spark: a field of a row-typed element has no failure test; a `!`
+    // condition is parenthesized in its test.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"!["a"].exists(x, people.members.exists(m, x == m.name))"#
+        ),
+        "NOT exists(array('a'), x -> exists(people.members, m -> x <=> m.name))"
+    );
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"!["a"].exists(x, x == (!active ? name : "x"))"#
+        ),
+        "NOT exists(array('a'), x -> CASE WHEN (NOT active) IS NOT NULL THEN x <=> (CASE NOT active WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)"
+    );
+    // SQLite's MOD() is a REAL: cast in integer /. The suite's MOD text is
+    // unchanged elsewhere.
+    assert_eq!(
+        at(Dialect::Sqlite, "(age % 4 + 1) / 2 == 1"),
+        "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1"
+    );
+    assert_eq!(at(Dialect::Sqlite, "age % 4 == 1"), "MOD(age, 4) = 1");
+    // A conditional of JSON ints keeps the cast in its branches.
+    assert_eq!(
+        at(Dialect::PostgreSql, "(active ? m.one : m.two) / 2 == 0"),
+        "(CASE active WHEN TRUE THEN CAST(m->>'one' AS BIGINT) WHEN FALSE THEN CAST(m->>'two' AS BIGINT) END) / 2 = 0"
+    );
+    assert_eq!(
+        at(
+            Dialect::BigQuery,
+            "timestamp(active ? m.one : m.two) < created_at"
+        ),
+        "TIMESTAMP_SECONDS(CASE active WHEN TRUE THEN CAST(JSON_VALUE(m, '$.one') AS INT64) WHEN FALSE THEN CAST(JSON_VALUE(m, '$.two') AS INT64) END) < created_at"
+    );
+}

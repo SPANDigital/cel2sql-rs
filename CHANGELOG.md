@@ -40,7 +40,15 @@ follows [Semantic Versioning](https://semver.org/).
 - **SQL text change on Spark:** an element compared by `!=` anywhere, or by
   `==` inside an `exists()` away from the top, any `forall()` or a lambda
   inside one, is `<=>`, and where the other operand may fail in CEL it is
-  `CASE WHEN F(e) THEN x <=> e END` (SPEC.md's failure test).
+  `CASE WHEN F(e) THEN x <=> e END` (SPEC.md's failure test). A field of
+  a row-typed element takes no test, and a `!` condition is parenthesized
+  in its test.
+- `size(a + b)` of nested lists counts the first dimension on PostgreSQL
+  (`CARDINALITY` counts every element); on MySQL an empty `map()`/`filter()`
+  in a concatenation is `JSON_ARRAY()`, not NULL. SQLite's `MOD()`, a REAL,
+  is cast to `INTEGER` as an operand of integer `/`. A conditional of JSON
+  ints keeps the integer cast in its branches, and a conditional of
+  durations in `in` fails on MySQL, SQLite and OpenSearch.
 
 ## [0.5.0] - 2026-12-28
 

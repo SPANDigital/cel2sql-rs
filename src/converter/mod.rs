@@ -680,10 +680,11 @@ impl Converter {
                 return true;
             }
             return match ast::ident(obj) {
+                // A field of an element whose schema describes it, a
+                // row-typed value, has no test.
+                Some(var) if self.is_comprehension_var(var) => self.object_path_field(e).is_none(),
                 Some(table) => {
-                    self.is_comprehension_var(table)
-                        || self.is_json_variable_root(Some(table))
-                        || self.schema(table).is_none()
+                    self.is_json_variable_root(Some(table)) || self.schema(table).is_none()
                 }
                 None => true,
             };
@@ -706,7 +707,9 @@ impl Converter {
         self.deeper(|c| {
             let (a_test, b_test) = (c.has_failure_test(a), c.has_failure_test(b));
             if !a_test && !b_test {
-                let parens = matches!(ast::call(cond), Some((g, None, args)) if args.len() >= 2 && ast::precedence(g) > 0);
+                // An operator binds more loosely than IS NOT NULL, `!` too.
+                let parens =
+                    matches!(ast::call(cond), Some((g, None, _)) if ast::precedence(g) > 0);
                 if parens {
                     c.w("(");
                     c.mark_whole(cond);
@@ -721,7 +724,10 @@ impl Converter {
             c.case_conditions.insert(cond.id);
             c.w("CASE ");
             c.visit_predicate(cond)?;
-            for (when, branch, test) in [(" WHEN TRUE THEN ", a, a_test), (" WHEN FALSE THEN ", b, b_test)] {
+            for (when, branch, test) in [
+                (" WHEN TRUE THEN ", a, a_test),
+                (" WHEN FALSE THEN ", b, b_test),
+            ] {
                 c.w(when);
                 if test {
                     c.write_failure_test(branch, &mut |c: &mut Converter| {
@@ -927,8 +933,8 @@ impl Converter {
             if self.is_array_expression(lhs) || self.is_array_expression(rhs) {
                 return d.write_list_concat(
                     self,
-                    &mut |c: &mut Converter| c.visit_maybe_nested(f, lhs, false),
-                    &mut |c: &mut Converter| c.visit_maybe_nested(f, rhs, true),
+                    &mut |c: &mut Converter| c.write_list_concat_operand(f, lhs, false),
+                    &mut |c: &mut Converter| c.write_list_concat_operand(f, rhs, true),
                 );
             }
             if contains_string_literal(lhs) || contains_string_literal(rhs) {
@@ -964,6 +970,29 @@ impl Converter {
         self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
         self.w(" - ");
         self.visit_arith_operand(f, rhs, true, false, Some(lhs))
+    }
+
+    /// An operand of list concatenation. A `map()` or `filter()` whose empty
+    /// result is NULL (MySQL) is an empty list instead, guarded on the list
+    /// it starts from where that may be NULL, so that the concatenation is
+    /// NULL only where CEL fails.
+    fn write_list_concat_operand(&mut self, f: &str, e: &IdedExpr, right: bool) -> R {
+        let comprehension_list = ast::comprehension(e).is_some_and(|c| c.kind.gives_list())
+            && !self.is_lambda_comprehension_result(e);
+        if !comprehension_list || !self.d.empty_comprehension_list_is_null() {
+            return self.visit_maybe_nested(f, e, right);
+        }
+        let mut source = e;
+        while let Some(comp) = ast::comprehension(source).filter(|c| c.kind.gives_list()) {
+            source = comp.range;
+        }
+        let guarded = self.write_size_list_guard(source)?;
+        let d = self.d;
+        d.write_comprehension_list_in_concat(self, &mut |c: &mut Converter| c.visit(e))?;
+        if guarded {
+            self.w(" END");
+        }
+        Ok(())
     }
 
     /// The right operand of string concatenation; a JSON access there is
@@ -1026,6 +1055,23 @@ impl Converter {
             )));
         }
         let d = self.d;
+        if f == op::MODULO
+            && self.int_division_operand
+            && !d.modulo_is_integer()
+            && d.modulo_operator().is_none()
+        {
+            // MOD() as an operand of integer / is cast where it is not an
+            // integer (SQLite's is a REAL): one term.
+            self.int_division_operand = false;
+            self.w("CAST(");
+            let result = self.write_int_division(f, lhs, rhs);
+            self.int_division_operand = true;
+            let t = d.type_name("int");
+            self.w(" AS ");
+            self.w(&t);
+            self.w(")");
+            return result;
+        }
         let operator = if f == op::MODULO {
             d.modulo_operator()
         } else {
@@ -1389,8 +1435,9 @@ impl Converter {
 }
 
 /// Whether `e` is a node through which a JSON int stays cast: arithmetic, an
-/// index, a timestamp accessor (which ends it for its own operand), or a node
-/// that is not a call (a field, an identifier, a literal).
+/// index, a conditional (its branches; its condition is a comparison or a
+/// column), a timestamp accessor (which ends it for its own operand), or a
+/// node that is not a call (a field, an identifier, a literal).
 fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
     match &e.expr {
         Expr::Call(c) if c.target.is_some() => timestamps::accessor_part(&c.func_name).is_some(),
@@ -1403,6 +1450,7 @@ fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
                 | op::MODULO
                 | op::NEGATE
                 | op::INDEX
+                | op::CONDITIONAL
         ),
         Expr::Comprehension(_) | Expr::List(_) | Expr::Map(_) => false,
         _ => true,

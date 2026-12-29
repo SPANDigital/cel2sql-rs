@@ -339,6 +339,9 @@ impl Converter {
         if let Some(x) = ast::unary(e, op::NEGATE) {
             return self.is_duration_value(x);
         }
+        if let Some((op::CONDITIONAL, None, [_, a, b])) = ast::call(e) {
+            return self.is_duration_value(a) && self.is_duration_value(b);
+        }
         false
     }
 

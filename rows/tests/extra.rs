@@ -272,3 +272,15 @@ fn integer_division_of_accessors_truncates() {
     check("created_at.getMonth() / 2 == 0", people(), &[1, 2]);
     check("12 / (created_at.getMonth() + 1) == 12", people(), &[1, 2]);
 }
+
+#[test]
+fn integer_division_of_a_modulo_truncates() {
+    // SQLite's MOD() is a REAL: (MOD(age, 4) + 1) / 2 would not truncate,
+    // and would select only the ages whose remainder is 1. Row 29 has no age.
+    check(
+        "(age % 4 + 1) / 2 == 1",
+        people(),
+        &[1, 2, 3, 5, 6, 9, 10, 13, 14, 17, 18, 21, 22],
+    );
+    check("(7 % 4) / 2 == 1", people(), &(1..=29).collect::<Vec<_>>());
+}

@@ -19,6 +19,17 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
+        // CARDINALITY counts every element of every dimension; the first
+        // dimension's ARRAY_LENGTH is NULL for an empty array too.
+        c.w("CASE WHEN ");
+        list(c)?;
+        c.w(" IS NULL THEN NULL ELSE COALESCE(ARRAY_LENGTH(");
+        list(c)?;
+        c.w(", 1), 0) END");
+        Ok(())
+    }
+
     fn accessor_is_integer(&self) -> bool {
         // EXTRACT is a numeric (PostgreSQL 14 and later).
         false

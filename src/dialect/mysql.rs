@@ -335,6 +335,19 @@ impl SqlDialect for MySql {
         self.write_string_concat(c, lhs, rhs)
     }
 
+    fn write_comprehension_list_in_concat(&self, c: &mut Converter, list: F) -> R {
+        // JSON_ARRAYAGG over no rows is NULL, and JSON_MERGE_PRESERVE of a
+        // NULL is NULL.
+        c.w("COALESCE(");
+        list(c)?;
+        c.w(", JSON_ARRAY())");
+        Ok(())
+    }
+
+    fn empty_comprehension_list_is_null(&self) -> bool {
+        true
+    }
+
     fn write_list_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
         // Lists are JSON arrays; CONCAT of two is not JSON.
         c.w("JSON_MERGE_PRESERVE(");
