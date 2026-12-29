@@ -268,14 +268,17 @@ pub(crate) trait SqlDialect: Sync {
         })
     }
 
-    /// A JSON value whose CEL type is `int`, extracted as text, as an operand
-    /// of integer `/` or `%` or in the argument of `timestamp()`: cast to the
-    /// integer type, `CAST(x->>'k' AS BIGINT)` (SPEC.md, "JSON numbers").
-    fn write_json_int(&self, c: &mut Converter, access: F) -> R {
+    /// A JSON value whose CEL type is `int` or `uint` (`cel_type`), extracted
+    /// as text, as an operand of integer `/` or `%` or in the argument of
+    /// `timestamp()`: cast to the dialect's type of `cel_type`,
+    /// `CAST(x->>'k' AS BIGINT)` (SPEC.md, "JSON numbers"); a uint to the
+    /// unsigned type where there is one (MySQL's SIGNED overflows above
+    /// 2^63 - 1).
+    fn write_json_int(&self, c: &mut Converter, cel_type: &str, access: F) -> R {
         c.w("CAST(");
         access(c)?;
         c.w(" AS ");
-        let t = self.type_name("int");
+        let t = self.type_name(cel_type);
         c.w(&t);
         c.w(")");
         Ok(())
@@ -284,6 +287,13 @@ pub(crate) trait SqlDialect: Sync {
     /// Whether [`SqlDialect::write_json_int`] is one term, which takes no
     /// parentheses of its own as an operand of `/` or `%`.
     fn json_int_is_one_term(&self) -> bool {
+        true
+    }
+
+    /// Whether a timestamp accessor's SQL is an integer. False for
+    /// PostgreSQL, whose EXTRACT is a numeric: as an operand of integer `/`
+    /// it is cast, or `EXTRACT(YEAR FROM x) / 100` would not truncate.
+    fn accessor_is_integer(&self) -> bool {
         true
     }
 

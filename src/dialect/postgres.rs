@@ -19,6 +19,11 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn accessor_is_integer(&self) -> bool {
+        // EXTRACT is a numeric (PostgreSQL 14 and later).
+        false
+    }
+
     fn display_name(&self) -> &'static str {
         "PostgreSQL"
     }

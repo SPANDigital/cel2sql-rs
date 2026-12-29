@@ -201,7 +201,7 @@ impl SqlDialect for OpenSearch {
         Some("%")
     }
 
-    fn write_json_int(&self, c: &mut Converter, access: F) -> R {
+    fn write_json_int(&self, c: &mut Converter, _cel_type: &str, access: F) -> R {
         // A long already: the numeric form.
         self.write_json_number(c, access)
     }

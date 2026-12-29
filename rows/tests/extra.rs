@@ -29,6 +29,7 @@ fn people() -> Options {
             FieldSchema::new("age", "int"),
             FieldSchema::new("salary", "double"),
             FieldSchema::new("null_var", "text"),
+            FieldSchema::new("created_at", "timestamp"),
         ]),
     )
 }
@@ -254,4 +255,20 @@ fn timestamp_of_a_string_keeps_its_fraction_in_a_comparison() {
     ] {
         check(cel, options.clone(), &[1]);
     }
+}
+
+#[test]
+fn integer_division_of_accessors_truncates() {
+    // Every created_at is in 2021 to 2024; getMonth() is zero-based, so only
+    // January (rows 1 and 2) gives 0 / 2. An accessor of more than one term
+    // keeps its grouping: on SQLite `... - 1 / 2` would be the month itself.
+    let all: Vec<i64> = (1..=29).collect();
+    check("created_at.getFullYear() / 100 == 20", people(), &all);
+    check(
+        "created_at.getFullYear() / 1000 * 1000 == 2000",
+        people(),
+        &all,
+    );
+    check("created_at.getMonth() / 2 == 0", people(), &[1, 2]);
+    check("12 / (created_at.getMonth() + 1) == 12", people(), &[1, 2]);
 }

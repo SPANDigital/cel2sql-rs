@@ -1721,3 +1721,76 @@ fn spark_failure_test_of_the_other_operand() {
     );
     assert_eq!(got.params.len(), 2);
 }
+
+#[test]
+fn integer_division_of_accessors_and_json_uints() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("u", Some("uint"))
+            .schema(
+                "people",
+                Schema::new(vec![FieldSchema::new("created_at", "timestamp")]),
+            )
+    };
+    // PostgreSQL's EXTRACT is a numeric, which / divides exactly: as an
+    // operand of integer / (through arithmetic) it is cast, so that
+    // created_at.getFullYear() / 100 is 20, not 20.24.
+    for (cel, want) in [
+        (
+            "created_at.getFullYear() / 100 == 20",
+            "CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100 = 20",
+        ),
+        (
+            "(created_at.getFullYear() + 1) / 100 == 20",
+            "(CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) + 1) / 100 = 20",
+        ),
+        (
+            "created_at.getMonth() / 2 == 1",
+            "CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT) / 2 = 1",
+        ),
+        (
+            "100 / created_at.getMonth() == 1",
+            "100 / NULLIF(CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT), 0) = 1",
+        ),
+        // Outside / and % the accessor is unchanged.
+        (
+            "created_at.getFullYear() + 1 == 2025",
+            "EXTRACT(YEAR FROM created_at) + 1 = 2025",
+        ),
+    ] {
+        assert_eq!(
+            convert(cel, &opts(Dialect::PostgreSql)).unwrap(),
+            want,
+            "{cel}"
+        );
+    }
+    // An accessor of more than one term keeps its grouping in /.
+    for (dialect, want) in [
+        (
+            Dialect::Sqlite,
+            "(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2 = 1",
+        ),
+        (
+            Dialect::MySql,
+            "(EXTRACT(MONTH FROM created_at) - 1) DIV 2 = 1",
+        ),
+        (
+            Dialect::DuckDb,
+            "(EXTRACT(MONTH FROM created_at) - 1) // 2 = 1",
+        ),
+    ] {
+        assert_eq!(
+            convert("created_at.getMonth() / 2 == 1", &opts(dialect)).unwrap(),
+            want
+        );
+    }
+    // A JSON uint is cast to the unsigned type where there is one: SIGNED
+    // overflows 9223372036854775808 on MySQL.
+    for (dialect, want) in [
+        (Dialect::MySql, "CAST(u->>'$.big' AS UNSIGNED) DIV 2 = 1"),
+        (Dialect::DuckDb, "CAST(u->>'big' AS UBIGINT) // 2 = 1"),
+    ] {
+        assert_eq!(convert("u.big / 2u == 1u", &opts(dialect)).unwrap(), want);
+    }
+}

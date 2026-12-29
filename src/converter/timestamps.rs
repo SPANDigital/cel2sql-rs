@@ -248,6 +248,36 @@ impl Converter {
         args: &[IdedExpr],
         arithmetic_operand: bool,
     ) -> R {
+        // The operand of the accessor is not an operand of the division.
+        let saved = (self.json_int_cast, self.int_division_operand);
+        let cast = self.int_division_operand && !self.d.accessor_is_integer();
+        self.json_int_cast = false;
+        self.int_division_operand = false;
+        let result = if cast {
+            // An operand of integer / or % whose SQL is not an integer
+            // (PostgreSQL's EXTRACT is a numeric) is cast, so that the
+            // division truncates: one term, which takes no parentheses.
+            self.w("CAST(");
+            let r = self.write_timestamp_extract(obj, method, args, false);
+            let t = self.d.type_name("int");
+            self.w(" AS ");
+            self.w(&t);
+            self.w(")");
+            r
+        } else {
+            self.write_timestamp_extract(obj, method, args, arithmetic_operand)
+        };
+        (self.json_int_cast, self.int_division_operand) = saved;
+        result
+    }
+
+    fn write_timestamp_extract(
+        &mut self,
+        obj: &IdedExpr,
+        method: &str,
+        args: &[IdedExpr],
+        arithmetic_operand: bool,
+    ) -> R {
         let tz_arg = args.first();
         let wrap = arithmetic_operand && self.accessor_is_compound(method, tz_arg.is_some())?;
         if wrap {

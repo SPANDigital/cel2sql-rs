@@ -249,13 +249,10 @@ impl Converter {
         let root_is_column = self.is_json_variable_root(root);
         if root_is_column && self.is_json_number(root.unwrap_or_default(), &parts) {
             let d = self.d;
-            if self.json_int_cast
-                && matches!(
-                    self.json_value_type(root.unwrap_or_default(), &parts),
-                    Some("int" | "uint")
-                )
-            {
-                return d.write_json_int(self, &mut |c: &mut Converter| {
+            let value_type = self.json_value_type(root.unwrap_or_default(), &parts);
+            if let (true, Some(t @ ("int" | "uint"))) = (self.json_int_cast, value_type) {
+                let t = t.to_string();
+                return d.write_json_int(self, &t, &mut |c: &mut Converter| {
                     c.emit_json_path(root_node, &parts, true, false)
                 });
             }

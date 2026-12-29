@@ -119,6 +119,11 @@ pub(crate) struct Converter {
     /// of `timestamp()` of an int, through arithmetic only: a JSON int there
     /// is cast to the integer type (SPEC.md, "JSON numbers").
     json_int_cast: bool,
+    /// True while writing an operand of integer `/` or `%`, through
+    /// arithmetic only: a timestamp accessor whose SQL is not an integer
+    /// (PostgreSQL's EXTRACT is a numeric) is cast to the integer type, so
+    /// that the division truncates.
+    int_division_operand: bool,
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
@@ -156,6 +161,7 @@ impl Converter {
             julian_operands: HashSet::new(),
             value_depth: 0,
             json_int_cast: false,
+            int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
@@ -270,10 +276,12 @@ impl Converter {
     fn visit_inner(&mut self, e: &IdedExpr) -> R {
         // A JSON int is cast through arithmetic only: any other call, or a
         // comprehension, ends it.
-        if self.json_int_cast && !is_arithmetic_or_index(e) {
+        if (self.json_int_cast || self.int_division_operand) && !is_arithmetic_or_index(e) {
+            let saved = (self.json_int_cast, self.int_division_operand);
             self.json_int_cast = false;
+            self.int_division_operand = false;
             let result = self.visit_node(e);
-            self.json_int_cast = true;
+            (self.json_int_cast, self.int_division_operand) = saved;
             return result;
         }
         self.visit_node(e)
@@ -1023,8 +1031,9 @@ impl Converter {
         } else {
             d.int_division_operator()
         };
-        let saved = self.json_int_cast;
+        let saved = (self.json_int_cast, self.int_division_operand);
         self.json_int_cast = true;
+        self.int_division_operand = true;
         let result = (|| match operator {
             Some(operator) => {
                 self.visit_arith_operand(f, lhs, false, true, None)?;
@@ -1050,7 +1059,7 @@ impl Converter {
                 Ok(())
             }
         })();
-        self.json_int_cast = saved;
+        (self.json_int_cast, self.int_division_operand) = saved;
         result
     }
 
@@ -1379,12 +1388,12 @@ impl Converter {
     }
 }
 
-/// The field that `obj.field` reads of the table its chain starts from: the
-/// field selected directly on the root identifier, or `fallback`.
 /// Whether `e` is a node through which a JSON int stays cast: arithmetic, an
-/// index, or a node that is not a call (a field, an identifier, a literal).
+/// index, a timestamp accessor (which ends it for its own operand), or a node
+/// that is not a call (a field, an identifier, a literal).
 fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
     match &e.expr {
+        Expr::Call(c) if c.target.is_some() => timestamps::accessor_part(&c.func_name).is_some(),
         Expr::Call(c) => matches!(
             c.func_name.as_str(),
             op::ADD
@@ -1400,6 +1409,8 @@ fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
     }
 }
 
+/// The field that `obj.field` reads of the table its chain starts from: the
+/// field selected directly on the root identifier, or `fallback`.
 fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
     let mut e = obj;
     while let Some((operand, field)) = ast::select(e) {
