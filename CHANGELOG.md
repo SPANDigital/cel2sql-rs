@@ -6,6 +6,59 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.23.0 (538 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 120 failing
+  units in 41 cases, all fixed below. The runner names a `dyn` variable to
+  the JSON-variables option, as it names a `map<K,V>` variable.
+- **SQL text change:** a `dyn` JSON variable (a JSON variable given with no
+  value type) used as a list is read as a JSON list under a key is, with
+  the column in place of the path: `'z' = ANY(ARRAY(SELECT
+  jsonb_array_elements_text(labels)))`, guarded below `NOT`; comprehensions
+  range over it as over any JSON list; `labels[0]` is `labels->>0`. An
+  index into a JSON list whose element type is not declared (a `dyn`
+  variable, a repeated JSON column with none) is a JSON number compared
+  with a number, `(ranks->>0)::numeric > 2`, and text compared with a
+  string; a repeated JSON column is indexed as JSON, `product.keywords->>0`.
+- **SQL text change:** a JSON list of declared numbers (`list<int>`,
+  `list<double>`) is a typed native array in membership and in a
+  concatenation: `CAST(ARRAY(SELECT jsonb_array_elements_text(x)) AS
+  BIGINT[])`, `CAST(x AS BIGINT[])`, `ARRAY(SELECT CAST(e AS INT64) FROM
+  UNNEST(JSON_VALUE_ARRAY(x)) AS e)`, `from_json(x, 'ARRAY<BIGINT>')`.
+  Before, those concatenations were refused. A `dyn` variable in a
+  concatenation is refused on PostgreSQL, DuckDB, BigQuery and Spark.
+- **SQL text change:** a comprehension's list is read in the scope around
+  it, so an iteration variable named like a JSON variable no longer hides
+  it there; on PostgreSQL a JSON list's alias names the column too where
+  the variable has the name of an environment variable, `AS page(page)`.
+- **SQL text change:** DuckDB duration accessors are `epoch_us(d) // N`,
+  exact where `EXTRACT(EPOCH ...)` lost a millisecond, and in parentheses
+  as an operand of arithmetic. A JSON uint keeps its exact division
+  through `+`, `-` and `*`: `DIV(CAST(x->>'big' AS NUMERIC) - 1, 2)`,
+  refused on Spark.
+- **SQL text change:** `+` is concatenation where an operand is a column
+  declared with a text type or a JSON value declared `string`:
+  `name || (page->>'title')`. On MySQL an element of a list of strings is
+  read as text: `string_list->>'$[0]'` for a list column at a literal
+  index, `JSON_UNQUOTE(JSON_EXTRACT(...))` otherwise, and for an index
+  that is an operand of a string concatenation.
+- **SQL text change:** `(ARRAY[ARRAY['a']])[1][1]` on PostgreSQL; a literal
+  list of lists is refused on BigQuery. An empty list that is a branch of
+  a conditional is `'{}'` on PostgreSQL. In the guard of membership in a
+  concatenation a list column branch of a conditional is tested on
+  BigQuery too. On DuckDB a JSON list cast is parenthesized as an operand
+  of `||`, and a chain's own parentheses serve the `::DOUBLE` cast.
+- **SQL text change:** a Spark `filter()` whose predicate can fail is
+  `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN
+  TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)`,
+  `L` and `p` each written once, so nested filters grow linearly.
+- **SQL text change:** membership in a conditional of lists puts the
+  `CASE` in parentheses, `'u' = ANY((CASE ... END))`, and is refused on
+  OpenSearch at any depth. In the parameterized conversion the bound
+  string and bytes values count toward the output length limit, so a
+  70,000-character literal is `limit-exceeded` there too.
+
 ### Fixed
 
 - Deeply nested input no longer overflows the stack. The cel crate's parser

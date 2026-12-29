@@ -205,10 +205,29 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
-    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+    fn write_json_array_in_concat(
+        &self,
+        c: &mut Converter,
+        array: F,
+        _is_jsonb: bool,
+        number: Option<&str>,
+    ) -> R {
+        let cast = number.map(|t| match t {
+            "double" => "FLOAT64",
+            "uint" => "NUMERIC",
+            _ => "INT64",
+        });
+        if let Some(t) = cast {
+            c.w("ARRAY(SELECT CAST(e AS ");
+            c.w(t);
+            c.w(") FROM UNNEST(");
+        }
         c.w("JSON_VALUE_ARRAY(");
         array(c)?;
         c.w(")");
+        if cast.is_some() {
+            c.w(") AS e)");
+        }
         Ok(())
     }
 
@@ -319,6 +338,13 @@ impl SqlDialect for BigQuery {
 
     fn write_empty_typed_array(&self, c: &mut Converter, type_name: &str) {
         c.w(&format!("ARRAY<{}>[]", normalize_type(type_name)));
+    }
+
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("JSON_VALUE(");
+        base(c)?;
+        c.w(&format!(", '$[{index}]')"));
+        Ok(())
     }
 
     fn write_json_field_access(

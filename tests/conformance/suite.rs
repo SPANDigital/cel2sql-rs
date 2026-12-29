@@ -389,13 +389,15 @@ fn schema_field(raw: &Yaml) -> FieldSchema {
 ///   from `variables` without a dataset): a `list<T>` is a repeated field and
 ///   a `map<K,V>` a JSON field;
 /// - `json_variable`: every `map<K,V>` variable, with `V`, the CEL type of
-///   its values.
+///   its values, and every `dyn` variable, with no value type.
 pub fn build_options(suite: &Suite, env_name: &str, dialect: Dialect) -> Options {
     let env = &suite.environments[env_name];
     let mut options = Options::new().dialect(dialect);
     for (name, t) in &env.variables {
         if t.trim().starts_with("map<") {
             options = options.json_variable(name, Some(&map_value_type(t)));
+        } else if t.trim() == "dyn" {
+            options = options.json_variable(name, None);
         }
     }
     if let Some(schemas) = &env.schemas {

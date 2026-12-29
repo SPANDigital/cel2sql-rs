@@ -275,6 +275,10 @@ fn write_modifier(c: &mut Converter, op: &str, dur: F) -> R {
 }
 
 impl SqlDialect for Sqlite {
+    fn has_typed_json_arrays(&self) -> bool {
+        false
+    }
+
     fn modulo_operator(&self) -> Option<&'static str> {
         // MOD() is a REAL (MOD(9007199254741025, 4) is 0.0); % takes two
         // INTEGERs and keeps the sign of the dividend.
@@ -482,6 +486,13 @@ impl SqlDialect for Sqlite {
 
     fn write_empty_typed_array(&self, c: &mut Converter, _type_name: &str) {
         c.w("json_array()");
+    }
+
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("json_extract(");
+        base(c)?;
+        c.w(&format!(", '$[{index}]')"));
+        Ok(())
     }
 
     fn write_json_field_access(

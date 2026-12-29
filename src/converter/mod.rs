@@ -83,6 +83,11 @@ pub(crate) struct Converter {
     parameterize: bool,
     params: Vec<Value>,
     param_count: usize,
+    /// The length the bound string and bytes values would have written
+    /// inline: they count toward the output length limit, so that a long
+    /// literal is refused by the parameterized conversion as by the inline
+    /// one (SPEC.md, "Limits").
+    param_text_length: usize,
     depth: usize,
     comprehension_depth: usize,
     /// Iteration variables in scope, with how many comprehensions bind each.
@@ -133,9 +138,18 @@ pub(crate) struct Converter {
     failure_tests: usize,
     /// `has_list_null_test` by (node id, iteration variables in scope).
     list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// True while writing the guard of membership in a concatenation: a
+    /// native list column that is a branch of a conditional is tested there
+    /// on every dialect, BigQuery too (SPEC.md, "NULL lists in a
+    /// concatenation").
+    test_list_columns: bool,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
     /// (SPEC.md, "NULL lists in a concatenation").
     covered_concats: HashSet<u64>,
+    /// Operands (by id) of a `+` written as string concatenation: an index
+    /// there is a string, by the other operand (SPEC.md, "Addition and
+    /// concatenation").
+    concat_operands: HashSet<u64>,
     /// The last id given to a node the converter built itself.
     synthetic_id: u64,
 }
@@ -154,6 +168,7 @@ impl Converter {
             parameterize,
             params: Vec::new(),
             param_count: opts.param_start_index.max(1) - 1,
+            param_text_length: 0,
             depth: 0,
             comprehension_depth: 0,
             comprehension_vars: HashMap::new(),
@@ -173,8 +188,10 @@ impl Converter {
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
+            test_list_columns: false,
             failure_tests: 0,
             covered_concats: HashSet::new(),
+            concat_operands: HashSet::new(),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
         })
@@ -217,7 +234,7 @@ impl Converter {
                 self.depth, self.opts.max_depth
             )));
         }
-        if self.out.len() > self.opts.max_output_length {
+        if self.out.len() + self.param_text_length > self.opts.max_output_length {
             return Err(Error::LimitExceeded(format!(
                 "output length exceeds limit {}",
                 self.opts.max_output_length
@@ -227,6 +244,11 @@ impl Converter {
     }
 
     fn add_param(&mut self, value: Value) -> usize {
+        self.param_text_length += match &value {
+            Value::String(s) => s.len(),
+            Value::Bytes(b) => b.len(),
+            _ => 0,
+        };
         self.param_count += 1;
         self.params.push(value);
         self.param_count
@@ -312,6 +334,7 @@ impl Converter {
                 self.member_dot(e, &s.operand, &s.field)
             }
             Expr::List(l) => {
+                self.check_list_of_lists(e)?;
                 let d = self.d;
                 d.write_array_literal_open(self);
                 for (i, x) in l.elements.iter().enumerate() {
@@ -419,6 +442,16 @@ impl Converter {
     }
 
     fn conditional_branch(&mut self, branch: &IdedExpr, other: &IdedExpr) -> R {
+        // An empty list branch takes the type of the other branches (SPEC.md,
+        // "NULL lists in a concatenation": `'{}'` on PostgreSQL).
+        if ast::is_empty_list(branch) && !ast::is_empty_list(other) {
+            if let Some(text) = self.d.empty_list_branch() {
+                return self.deeper(|c| {
+                    c.w(text);
+                    Ok(())
+                });
+            }
+        }
         if ast::int_literal(branch).is_some() && ast::int_literal(other).is_none() {
             let d = self.d;
             return d.write_conditional_int_literal(self, &mut |c: &mut Converter| c.visit(branch));
@@ -819,8 +852,12 @@ impl Converter {
         sql_op: &str,
         whole: bool,
     ) -> R {
-        let lhs_number = self.is_json_text_access(lhs) && self.says_number(rhs);
-        let rhs_number = self.is_json_text_access(rhs) && self.says_number(lhs);
+        // So is an element of a JSON list whose type says nothing of its
+        // elements ("JSON lists", "An element compared with a value").
+        let lhs_number = (self.is_json_text_access(lhs) || self.is_untyped_json_list_index(lhs))
+            && self.says_number(rhs);
+        let rhs_number = (self.is_json_text_access(rhs) || self.is_untyped_json_list_index(rhs))
+            && self.says_number(lhs);
         if lhs_number {
             self.write_as_json_number(lhs)?;
         } else {
@@ -940,14 +977,22 @@ impl Converter {
         // Membership in a concatenation below the top, where the dialect's
         // form is false for a NULL list (DuckDB's = ANY, BigQuery's IN
         // UNNEST): guarded by its NULL test.
-        if !top
+        let concat_guard = !top
             && d.concat_membership_needs_guard()
             && ast::binary(rhs, op::ADD).is_some()
             && self.is_array_expression(rhs)
-            && self.has_list_null_test(rhs)
-        {
+            && {
+                let saved = std::mem::replace(&mut self.test_list_columns, true);
+                let found = self.has_list_null_test(rhs);
+                self.test_list_columns = saved;
+                found
+            };
+        if concat_guard {
             self.w("CASE WHEN ");
-            self.write_list_null_test(rhs)?;
+            let saved = std::mem::replace(&mut self.test_list_columns, true);
+            let result = self.write_list_null_test(rhs);
+            self.test_list_columns = saved;
+            result?;
             self.w(" THEN ");
             d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))?;
             self.w(" END");
@@ -966,11 +1011,32 @@ impl Converter {
         }
         if self.is_json_value(lhs) {
             d.write_json_value_membership(self, &mut write_elem, &mut |c: &mut Converter| {
-                c.visit(rhs)
+                c.visit_membership_list(rhs)
             })
         } else {
-            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))
+            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| {
+                c.visit_membership_list(rhs)
+            })
         }
+    }
+
+    /// The list of a membership test; a conditional is in parentheses, as
+    /// any `CASE` the list function takes (SPEC.md, "Limits":
+    /// `'unique' = ANY((CASE ... END))`).
+    fn visit_membership_list(&mut self, rhs: &IdedExpr) -> R {
+        if ast::func_name(rhs) == Some(op::CONDITIONAL) {
+            if !self.d.supports_membership_in_conditional() {
+                return Err(Error::UnsupportedDialectFeature(format!(
+                    "membership in a conditional of lists is not supported by {}",
+                    self.d.display_name()
+                )));
+            }
+            self.w("(");
+            self.visit(rhs)?;
+            self.w(")");
+            return Ok(());
+        }
+        self.visit(rhs)
     }
 
     // ---- Arithmetic ----
@@ -1003,6 +1069,8 @@ impl Converter {
             if self.may_give_string(lhs, &mut Vec::new())
                 || self.may_give_string(rhs, &mut Vec::new())
             {
+                self.concat_operands.insert(lhs.id);
+                self.concat_operands.insert(rhs.id);
                 return d.write_string_concat(
                     self,
                     &mut |c: &mut Converter| {
@@ -1099,7 +1167,7 @@ impl Converter {
         let d = self.d;
         let operator = if f == op::MODULO {
             d.modulo_operator()
-        } else if self.is_json_uint_access(lhs) || self.is_json_uint_access(rhs) {
+        } else if self.has_json_uint(lhs) || self.has_json_uint(rhs) {
             d.json_uint_division_operator()?
         } else {
             d.int_division_operator()
@@ -1134,6 +1202,28 @@ impl Converter {
         })();
         (self.json_int_cast, self.int_division_operand) = saved;
         result
+    }
+
+    /// Whether `e` is a JSON uint, or arithmetic with one: it keeps its exact
+    /// type through `+`, `-` and `*` before a division (SPEC.md, "JSON
+    /// uints", "Through arithmetic"). One level per operator, as visiting
+    /// would count; the operands are few, so this stays linear in practice.
+    fn has_json_uint(&self, e: &IdedExpr) -> bool {
+        let mut stack = vec![e];
+        while let Some(x) = stack.pop() {
+            if self.is_json_uint_access(x) {
+                return true;
+            }
+            match ast::call(x) {
+                Some((op::ADD | op::SUBTRACT | op::MULTIPLY, None, [l, r])) => {
+                    stack.push(l);
+                    stack.push(r);
+                }
+                Some((op::NEGATE, None, [y])) => stack.push(y),
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `NULLIF(d, 0)` of a divisor that is not an int literal.
@@ -1190,8 +1280,8 @@ impl Converter {
             // A cast is one term: CAST(x->>'k' AS BIGINT) / 2.
             return self.visit(e);
         }
-        let as_number =
-            self.is_json_text_access(e) && (tight || other.is_some_and(|o| self.says_number(o)));
+        let as_number = (self.is_json_text_access(e) || self.is_untyped_json_list_index(e))
+            && (tight || other.is_some_and(|o| self.says_number(o)));
         if as_number || self.is_json_number_access(e) {
             if tight {
                 self.w("(");
@@ -1278,10 +1368,26 @@ impl Converter {
             if self.json_list_index(e)? {
                 return Ok(());
             }
+            if self.is_string_element(e, obj) {
+                let column = self.is_native_list_column(obj);
+                return d.write_string_list_index_const(
+                    self,
+                    &mut |c: &mut Converter| c.visit_subscript_operand(obj),
+                    i,
+                    column,
+                );
+            }
             return d.write_list_index_const(
                 self,
                 &mut |c: &mut Converter| c.visit_subscript_operand(obj),
                 i,
+            );
+        }
+        if self.is_string_element(e, obj) {
+            return d.write_string_list_index(
+                self,
+                &mut |c: &mut Converter| c.visit_subscript_operand(obj),
+                &mut |c: &mut Converter| c.visit(index),
             );
         }
         d.write_list_index(
@@ -1291,9 +1397,31 @@ impl Converter {
         )
     }
 
+    /// Whether the element `e` of the list `obj` is a string: the list's
+    /// elements may be strings and are not lists, or `e` is an operand of a
+    /// string concatenation (SPEC.md, "Indexes into lists of strings on
+    /// MySQL").
+    fn is_string_element(&self, e: &IdedExpr, obj: &IdedExpr) -> bool {
+        if self.is_list_of_lists_column(obj)
+            || ast::list(obj)
+                .is_some_and(|l| !l.is_empty() && l.iter().all(|x| ast::list(x).is_some()))
+        {
+            return false;
+        }
+        self.concat_operands.contains(&e.id) || self.elements_may_be_strings(obj, &mut Vec::new())
+    }
+
     /// The list being subscripted, parenthesized where the dialect subscripts
     /// only a column without them, and where it is a `CASE` expression.
     fn visit_subscript_operand(&mut self, obj: &IdedExpr) -> R {
+        // An element of a list of lists takes its subscript after the
+        // other: `(ARRAY[ARRAY['a']])[1][1]`, where `(...)[1]` of a
+        // two-dimensional array is NULL (SPEC.md, "Lists of lists").
+        let nested_index =
+            matches!(ast::binary(obj, op::INDEX), Some((_, i)) if ast::string_literal(i).is_none());
+        if nested_index && self.d.subscript_needs_parentheses() {
+            return self.visit(obj);
+        }
         if (self.d.subscript_needs_parentheses() && !self.is_column_reference(obj))
             || ast::is_binary_or_ternary(obj)
             || self.split_with_case_limit(obj)
@@ -1461,10 +1589,49 @@ impl Converter {
     fn may_give_string<'e>(&self, e: &'e IdedExpr, shadow: &mut Vec<&'e str>) -> bool {
         match &e.expr {
             Expr::Literal(LiteralValue::String(_)) => true,
-            Expr::Literal(_) | Expr::Ident(_) | Expr::Struct(_) | Expr::Unspecified => false,
+            Expr::Literal(_) | Expr::Struct(_) | Expr::Unspecified => false,
+            // A column declared with a text type.
+            Expr::Ident(name) => {
+                !shadow.contains(&name.as_str())
+                    && !self.is_comprehension_var(name)
+                    && !self.is_json_variable_name(name)
+                    && self.find_any_field(name).is_some_and(is_text_field)
+            }
             // A comprehension gives a boolean or a list.
             Expr::Comprehension(_) => false,
-            Expr::Select(s) => !s.test && self.may_give_string(&s.operand, shadow),
+            Expr::Select(s) if s.test => false,
+            Expr::Select(s) => {
+                if self.root_ident(e).is_some_and(|r| shadow.contains(&r)) {
+                    return false;
+                }
+                // A value of a JSON variable whose values are strings, or a
+                // field of a table declared with a text type.
+                let (root, parts) = json::collect_json_chain(e);
+                if let Some(r) = ast::ident(root) {
+                    if self.is_json_variable_root(Some(r)) && !self.is_comprehension_var(r) {
+                        return self
+                            .opts
+                            .json_variables
+                            .iter()
+                            .any(|(n, t)| n == r && t.as_deref() == Some("string"))
+                            && parts.len() == 1;
+                    }
+                    if !self.is_comprehension_var(r)
+                        && parts.len() == 1
+                        && self
+                            .schema(r)
+                            .and_then(|sc| sc.find_field(&parts[0]))
+                            .is_some_and(is_text_field)
+                    {
+                        return true;
+                    }
+                    // A field of a column, a JSON value or an element: not
+                    // known to be a string. Not looked into again, so that
+                    // a chain is read once.
+                    return false;
+                }
+                self.may_give_string(&s.operand, shadow)
+            }
             Expr::List(l) => l.elements.iter().any(|x| self.may_give_string(x, shadow)),
             Expr::Map(m) => m.entries.iter().any(|entry| match &entry.expr {
                 EntryExpr::MapEntry(me) => self.may_give_string(&me.value, shadow),
@@ -1639,6 +1806,18 @@ fn int_literal_value(e: &IdedExpr) -> Option<i128> {
         LiteralValue::UInt(u) => Some(i128::from(*u.inner())),
         _ => None,
     }
+}
+
+/// Whether a schema field is a single value of a text type (not a list,
+/// not JSON).
+fn is_text_field(f: &FieldSchema) -> bool {
+    if f.repeated || f.is_json || f.is_jsonb {
+        return false;
+    }
+    let t = f.type_lower();
+    matches!(t.as_str(), "text" | "string" | "char")
+        || t.starts_with("varchar")
+        || t.starts_with("character")
 }
 
 /// Whether the function or method `f` always gives a string: `string(x)`

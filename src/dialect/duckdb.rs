@@ -178,15 +178,46 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
-    fn duration_total_is_integer(&self) -> bool {
-        false
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        // EXTRACT(EPOCH ...) is a DOUBLE and loses the last digit of a
+        // fraction; epoch_us() is a BIGINT, and // truncates it (SPEC.md,
+        // "Duration accessors").
+        c.w("epoch_us(");
+        d(c)?;
+        c.w(&format!(") // {micros}"));
+        Ok(())
     }
 
-    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
-        // NULL for a NULL value, as the comprehension source reads it.
+    fn write_json_array_in_concat(
+        &self,
+        c: &mut Converter,
+        array: F,
+        is_jsonb: bool,
+        number: Option<&str>,
+    ) -> R {
+        // NULL for a NULL value, as the comprehension source reads it; in
+        // parentheses as an operand of || (SPEC.md, "JSON lists").
+        c.w("(");
+        self.write_typed_json_array(c, array, is_jsonb, number.unwrap_or("string"))?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_typed_json_array(
+        &self,
+        c: &mut Converter,
+        array: F,
+        _is_jsonb: bool,
+        number: &str,
+    ) -> R {
         c.w("CAST(");
         array(c)?;
-        c.w(" AS VARCHAR[])");
+        c.w(match number {
+            "int" => " AS BIGINT[])",
+            "uint" => " AS UBIGINT[])",
+            "double" => " AS DOUBLE[])",
+            _ => " AS VARCHAR[])",
+        });
         Ok(())
     }
 
@@ -214,6 +245,23 @@ impl SqlDialect for DuckDb {
             other => return other.to_ascii_uppercase(),
         }
         .to_string()
+    }
+
+    fn write_json_number(&self, c: &mut Converter, access: F) -> R {
+        // A chain is in parentheses already, which serve the cast:
+        // (nums_doc->'nums'->>0)::DOUBLE (SPEC.md, "JSON lists").
+        let start = c.len();
+        access(c)?;
+        let written = c.take_from(start);
+        if util::is_single_paren_group(&written) {
+            c.w(&written);
+        } else {
+            c.w("(");
+            c.w(&written);
+            c.w(")");
+        }
+        c.w("::DOUBLE");
+        Ok(())
     }
 
     fn write_cast_to_numeric(&self, c: &mut Converter, x: F) -> R {
@@ -323,7 +371,17 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        // One step: parenthesized as an operand where needed by the caller.
+        base(c)?;
+        c.w(&format!("->>{index}"));
+        Ok(())
+    }
+
     fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        if keys.is_empty() {
+            return self.write_json_root_index(c, base, index);
+        }
         // A chain of more than one step, parenthesized: (doc->'labels'->>0).
         c.w("(");
         self.json_path_steps(c, base, keys, false)?;

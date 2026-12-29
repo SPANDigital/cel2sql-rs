@@ -287,6 +287,10 @@ fn json_path(keys: &[String]) -> String {
 }
 
 impl SqlDialect for MySql {
+    fn has_typed_json_arrays(&self) -> bool {
+        false
+    }
+
     fn supports_conditional_durations(&self) -> bool {
         // CASE ... THEN INTERVAL 1 HOUR ... END is a syntax error.
         false
@@ -348,7 +352,13 @@ impl SqlDialect for MySql {
         false
     }
 
-    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+    fn write_json_array_in_concat(
+        &self,
+        c: &mut Converter,
+        array: F,
+        _is_jsonb: bool,
+        _number: Option<&str>,
+    ) -> R {
         // Lists are JSON arrays already.
         array(c)
     }
@@ -582,8 +592,41 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn write_string_list_index_const(
+        &self,
+        c: &mut Converter,
+        array: F,
+        index: i64,
+        column: bool,
+    ) -> R {
+        // JSON_EXTRACT keeps the JSON quotes of a string, which CONCAT
+        // keeps too (SPEC.md, "Indexes into lists of strings on MySQL").
+        if column {
+            array(c)?;
+            c.w(&format!("->>'$[{index}]'"));
+            return Ok(());
+        }
+        c.w("JSON_UNQUOTE(");
+        self.write_list_index_const(c, array, index)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_string_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
+        c.w("JSON_UNQUOTE(");
+        self.write_list_index(c, array, index)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn write_empty_typed_array(&self, c: &mut Converter, _type_name: &str) {
         c.w("JSON_ARRAY()");
+    }
+
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        base(c)?;
+        c.w(&format!("->>'$[{index}]'"));
+        Ok(())
     }
 
     fn write_json_field_access(

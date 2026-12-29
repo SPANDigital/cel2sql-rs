@@ -137,12 +137,39 @@ pub(crate) trait SqlDialect: Sync {
 
     /// A list held in JSON as an operand of a concatenation, written as the
     /// dialect's native list of its elements as text (PostgreSQL has no
-    /// `jsonb || text[]`). Refused by default.
-    fn write_json_array_in_concat(&self, _c: &mut Converter, _array: F, _is_jsonb: bool) -> R {
+    /// `jsonb || text[]`), or with `number` (`int`, `uint`, `double`), the
+    /// declared element type, as a native list of that type (SPEC.md, "JSON
+    /// lists", "JSON lists of numbers"). Refused by default.
+    fn write_json_array_in_concat(
+        &self,
+        _c: &mut Converter,
+        _array: F,
+        _is_jsonb: bool,
+        _number: Option<&str>,
+    ) -> R {
         Err(unsupported(
             "a concatenation with a list held in JSON",
             self.as_dyn(),
         ))
+    }
+
+    /// Whether membership in a JSON list of numbers reads it as a native
+    /// array of its type; false where lists are JSON (MySQL) or the JSON
+    /// functions give numbers (SQLite's `json_each`), and on OpenSearch.
+    fn has_typed_json_arrays(&self) -> bool {
+        true
+    }
+
+    /// A JSON list of numbers as a native list of `number`, for membership:
+    /// [`SqlDialect::write_json_array_in_concat`] by default.
+    fn write_typed_json_array(
+        &self,
+        c: &mut Converter,
+        array: F,
+        is_jsonb: bool,
+        number: &str,
+    ) -> R {
+        self.write_json_array_in_concat(c, array, is_jsonb, Some(number))
     }
 
     /// Whether [`SqlDialect::write_json_array_in_concat`] makes a native
@@ -511,6 +538,31 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R;
 
+    /// [`SqlDialect::write_list_index_const`] of a list of strings, the
+    /// element read as text; `column` where the list is a list column.
+    fn write_string_list_index_const(
+        &self,
+        c: &mut Converter,
+        array: F,
+        index: i64,
+        _column: bool,
+    ) -> R {
+        self.write_list_index_const(c, array, index)
+    }
+
+    /// [`SqlDialect::write_list_index`] of a list of strings, the element
+    /// read as text.
+    fn write_string_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
+        self.write_list_index(c, array, index)
+    }
+
+    /// An empty list literal that is a branch of a conditional, where it is
+    /// written untyped (PostgreSQL's `'{}'`, since `ARRAY[]` has no type);
+    /// `None` to write it as any list literal.
+    fn empty_list_branch(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Whether a subscripted list that is not a column is parenthesized.
     fn subscript_needs_parentheses(&self) -> bool {
         false
@@ -537,10 +589,22 @@ pub(crate) trait SqlDialect: Sync {
     /// Element `index` of the JSON list at `keys` (at least one) inside
     /// `base`, as text: the index is part of the path (`'$.labels[0]'`).
     fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        if keys.is_empty() {
+            return self.write_json_root_index(c, base, index);
+        }
         let mut keys = keys.to_vec();
         let last = keys.last_mut().expect("at least one key");
         last.push_str(&format!("[{index}]"));
         self.write_json_path(c, base, &keys)
+    }
+
+    /// Element `index` of the JSON list `base` itself (a `dyn` variable, a
+    /// repeated JSON column), as text.
+    fn write_json_root_index(&self, _c: &mut Converter, _base: F, _index: i64) -> R {
+        Err(Error::UnsupportedDialectFeature(format!(
+            "an index into a list held in JSON is not supported by {}",
+            self.display_name()
+        )))
     }
 
     /// One [`SqlDialect::write_json_field_access`] per key.
@@ -611,6 +675,13 @@ pub(crate) trait SqlDialect: Sync {
     /// Whether membership in a native list column below the top is guarded.
     fn list_column_membership_needs_guard(&self) -> bool {
         false
+    }
+
+    /// Whether membership in a conditional of lists is supported. OpenSearch
+    /// runs a `CASE` as a script, which reads only the first value of a
+    /// list field (SPEC.md, "Limits").
+    fn supports_membership_in_conditional(&self) -> bool {
+        true
     }
 
     /// Whether membership in a concatenation below the top is guarded by
@@ -706,8 +777,8 @@ pub(crate) trait SqlDialect: Sync {
     }
 
     /// Whether [`SqlDialect::write_duration_total`] is an integer. False for
-    /// PostgreSQL (a numeric) and DuckDB (a DOUBLE, which `//` divides
-    /// exactly): as an operand of integer `/` or `%` it is cast.
+    /// PostgreSQL (a numeric): as an operand of integer `/` or `%` it is
+    /// cast.
     fn duration_total_is_integer(&self) -> bool {
         true
     }

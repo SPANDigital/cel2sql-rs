@@ -1703,9 +1703,9 @@ fn spark_failure_test_of_the_other_operand() {
         ),
         (
             r#"!string_list.exists(y, string_list.filter(x, x == y + "!").size() > 0)"#,
-            // filter() whose predicate has a failure test is guarded by
-            // forall(..., (p) IS NOT NULL) (suite v0.22.0).
-            "NOT exists(string_list, y -> array_size(CASE WHEN forall(string_list, x -> (CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END) IS NOT NULL) THEN filter(string_list, x -> CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END) END) > 0)",
+            // filter() whose predicate has a failure test is one pass of
+            // aggregate() (suite v0.23.0).
+            "NOT exists(string_list, y -> array_size(aggregate(string_list, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END)) > 0)",
         ),
         // At the top == keeps =.
         (
@@ -2065,7 +2065,7 @@ fn review_fixes_for_suite_v0_22_0() {
             Dialect::Spark,
             "size(string_list.filter(x, x != page.title).filter(y, true)) == 0"
         ),
-        "array_size(filter(CASE WHEN forall(string_list, x -> (CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) IS NOT NULL) THEN filter(string_list, x -> CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) END, y -> TRUE)) = 0"
+        "array_size(filter(aggregate(string_list, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END), y -> TRUE)) = 0"
     );
     // A concatenation written more than once is guarded each time.
     let split = at(
@@ -2092,7 +2092,7 @@ fn review_fixes_for_suite_v0_22_0() {
     // A duration total that is not an integer is cast in integer / and %.
     assert_eq!(
         at(Dialect::DuckDb, r#"duration("5s").getSeconds() / 2 == 2"#),
-        "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 5 SECOND)) AS BIGINT) // 2 = 2"
+        "(epoch_us(INTERVAL 5 SECOND) // 1000000) // 2 = 2"
     );
     assert_eq!(
         at(
@@ -2103,7 +2103,7 @@ fn review_fixes_for_suite_v0_22_0() {
     );
     assert_eq!(
         at(Dialect::DuckDb, r#"duration("90m").getMinutes() == 90"#),
-        "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) = 90"
+        "epoch_us(INTERVAL 90 MINUTE) // 60000000 = 90"
     );
 }
 
@@ -2232,7 +2232,7 @@ fn json_lists_in_concatenations_and_map_transform_scope() {
     );
     assert_eq!(
         at(Dialect::DuckDb, r#"size(product.notes + ["x"]) == 1"#),
-        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1"
+        "array_length((CAST(product.notes AS VARCHAR[])) || ['x']) = 1"
     );
     assert_eq!(
         at(Dialect::MySql, r#"size(product.notes + ["x"]) == 1"#),
@@ -2293,7 +2293,7 @@ fn membership_in_a_concatenation_below_the_top_is_guarded() {
     );
     assert_eq!(
         at(Dialect::DuckDb, r#"!("y" in doc.labels + ["z"])"#),
-        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)"
+        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY((CAST(doc->'labels' AS VARCHAR[])) || ['z']) END)"
     );
     assert_eq!(
         at(Dialect::DuckDb, r#"!("y" in ["a"] + ["z"])"#),
@@ -2311,12 +2311,13 @@ fn membership_in_a_concatenation_below_the_top_is_guarded() {
 }
 
 #[test]
-fn a_json_list_of_numbers_is_refused_in_a_native_concatenation() {
+fn a_json_list_of_numbers_is_a_typed_native_array() {
     let opts = |dialect| {
         Options::new()
             .dialect(dialect)
             .json_variable("nd", Some("list<int>"))
             .json_variable("doc", Some("list<string>"))
+            .json_variable("ranks", None)
             .schema(
                 "product",
                 Schema::new(vec![
@@ -2327,26 +2328,49 @@ fn a_json_list_of_numbers_is_refused_in_a_native_concatenation() {
                 ]),
             )
     };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // Declared numbers: a native array of their type (suite v0.23.0).
+    assert_eq!(
+        at(Dialect::PostgreSql, "size(nd.nums + [1]) == 2"),
+        "CARDINALITY(CASE WHEN nd->'nums' IS NOT NULL THEN CAST(ARRAY(SELECT jsonb_array_elements_text(nd->'nums')) AS BIGINT[]) || ARRAY[1] END) = 2"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, "size(product.nums + [1]) == 2"),
+        "array_length((CAST(product.nums AS BIGINT[])) || [1]) = 2"
+    );
+    assert_eq!(
+        at(Dialect::BigQuery, "1 in nd.nums"),
+        "1 IN UNNEST(ARRAY(SELECT CAST(e AS INT64) FROM UNNEST(JSON_VALUE_ARRAY(JSON_QUERY(nd, '$.nums'))) AS e))"
+    );
+    assert_eq!(
+        at(Dialect::Spark, "size(nd.nums + [1]) == 2"),
+        "array_size(from_json(get_json_object(nd, '$.nums'), 'ARRAY<BIGINT>') || array(1)) = 2"
+    );
     for dialect in [
         Dialect::PostgreSql,
         Dialect::DuckDb,
         Dialect::BigQuery,
         Dialect::Spark,
     ] {
-        for cel in ["size(nd.nums + [1]) == 2", "size(product.nums + [1]) == 2"] {
-            assert_eq!(
-                convert(cel, &opts(dialect)).unwrap_err().kind(),
-                "unsupported-dialect-feature",
-                "{cel} on {dialect:?}"
-            );
-        }
+        // A dyn variable has no element type for a native array.
+        assert_eq!(
+            convert("size(ranks + [1]) == 2", &opts(dialect))
+                .unwrap_err()
+                .kind(),
+            "unsupported-dialect-feature",
+            "{dialect:?}"
+        );
         // A list of strings is concatenated.
         assert!(convert(r#"size(doc.labels + ["x"]) == 2"#, &opts(dialect)).is_ok());
     }
     // MySQL's lists are JSON arrays: no conversion, no refusal.
     assert_eq!(
-        convert("size(nd.nums + [1]) == 2", &opts(Dialect::MySql)).unwrap(),
+        at(Dialect::MySql, "size(nd.nums + [1]) == 2"),
         "JSON_LENGTH(JSON_MERGE_PRESERVE(nd->'$.nums', JSON_ARRAY(1))) = 2"
+    );
+    assert_eq!(
+        at(Dialect::MySql, "size(ranks + [1]) == 2"),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(ranks, JSON_ARRAY(1))) = 2"
     );
 }
 
@@ -2366,7 +2390,7 @@ fn an_int_from_a_call_on_a_string_is_added_not_concatenated() {
         (
             minutes,
             Dialect::DuckDb,
-            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) + 1 > 0",
+            "(epoch_us(INTERVAL 90 MINUTE) // 60000000) + 1 > 0",
         ),
         (
             minutes,
@@ -2386,7 +2410,7 @@ fn an_int_from_a_call_on_a_string_is_added_not_concatenated() {
         (
             seconds,
             Dialect::DuckDb,
-            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 SECOND)) + 2 > 0",
+            "(epoch_us(INTERVAL 90 SECOND) // 1000000) + 2 > 0",
         ),
         (
             seconds,
@@ -2600,4 +2624,71 @@ fn an_index_is_a_string_where_its_list_holds_strings() {
         convert("scores[0] + age > 1", &options).unwrap(),
         "scores[1] + age > 1"
     );
+}
+
+#[test]
+fn suite_v0_23_0_forms() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("labels", None)
+            .json_variable("page", Some("string"))
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("page", "jsonb"),
+                    FieldSchema::new("string_list", "text").repeated(),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // A dyn JSON variable is read as a list under a key.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#""z" in labels"#),
+        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "labels[0] > 2"),
+        "(labels->>0)::numeric > 2"
+    );
+    // A JSON string value beside a text column is concatenated.
+    assert_eq!(
+        at(Dialect::Spark, r#"name + page.title == "x""#),
+        "concat(name, get_json_object(page, '$.title')) = 'x'"
+    );
+    // On PostgreSQL an iteration variable with the name of a variable of the
+    // environment names the column of jsonb_array_elements_text too.
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            r#"doc.labels.exists(page, page == "x")"#
+        ),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(doc->'labels') AS page(page) WHERE page = 'x')"
+    );
+    // A Spark filter() whose predicate can fail grows linearly with depth.
+    let filters = |n: usize| {
+        format!(
+            "size(string_list{}) == 0",
+            ".filter(x, x != page.title)".repeat(n)
+        )
+    };
+    let one = at(Dialect::Spark, &filters(1)).len();
+    let three = at(Dialect::Spark, &filters(3)).len();
+    assert!(three < 4 * one, "{one} {three}");
+    // A long literal is refused by the parameterized conversion too.
+    let long = format!(r#"name == "{}""#, "a".repeat(60_000));
+    for dialect in Dialect::ALL {
+        assert_eq!(
+            convert(&long, &opts(*dialect)).unwrap_err().kind(),
+            "limit-exceeded"
+        );
+        assert_eq!(
+            convert_parameterized(&long, &opts(*dialect))
+                .unwrap_err()
+                .kind(),
+            "limit-exceeded"
+        );
+    }
 }

@@ -88,6 +88,22 @@ impl Converter {
         self.is_json_variable_name(name)
     }
 
+    /// Whether `e` is a JSON variable whose type says nothing of its value
+    /// (`dyn`), not hidden by an iteration variable: used as a list, it is
+    /// read as a list under a key is, with the column in place of the path
+    /// (SPEC.md, "JSON lists", "A JSON list that is a variable").
+    pub(super) fn is_json_list_variable(&self, e: &IdedExpr) -> bool {
+        let Some(name) = ast::ident(e) else {
+            return false;
+        };
+        !self.is_comprehension_var(name)
+            && self
+                .opts
+                .json_variables
+                .iter()
+                .any(|(n, t)| n == name && matches!(t.as_deref(), None | Some("dyn")))
+    }
+
     pub(super) fn is_field_json(&self, table: &str, field: &str) -> bool {
         self.schema(table)
             .and_then(|s| s.find_field(field))
@@ -319,6 +335,10 @@ impl Converter {
     pub(super) fn json_list_element_type(&self, e: &IdedExpr) -> Option<String> {
         let src = self.json_array_source(e, true)?;
         let root = ast::ident(src.root)?;
+        if src.parts.is_empty() {
+            // A dyn variable.
+            return Some("dyn".to_string());
+        }
         if src.root_is_column {
             let t = self.json_value_type(root, &src.parts)?.trim();
             return Some(
@@ -346,6 +366,14 @@ impl Converter {
         )
     }
 
+    /// The declared element type of a list held in JSON whose elements are
+    /// numbers: `int`, `uint` or `double` (SPEC.md, "JSON lists", "JSON
+    /// lists of numbers").
+    pub(super) fn json_number_list_type(&self, e: &IdedExpr) -> Option<String> {
+        self.json_list_element_type(e)
+            .filter(|t| matches!(t.as_str(), "int" | "uint" | "double"))
+    }
+
     /// `obj[i]`, an int literal index into a list read from a JSON key: the
     /// root, the keys, whether the root is a JSON variable, and the index.
     fn json_list_index_source<'e>(
@@ -354,6 +382,9 @@ impl Converter {
     ) -> Option<(&'e IdedExpr, Vec<String>, bool, i64)> {
         let (obj, index) = ast::binary(e, op::INDEX)?;
         let index = ast::int_literal(index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))?;
+        if self.is_json_list_variable(obj) {
+            return Some((obj, Vec::new(), true, index));
+        }
         if !is_json_step(obj) {
             return None;
         }
@@ -365,10 +396,13 @@ impl Converter {
                 return None;
             }
         } else {
+            // A path inside a JSON column, or a JSON column declared
+            // repeated, itself a list held in JSON.
             let table = root?;
-            if parts.len() < 2
+            if parts.is_empty()
                 || self.is_comprehension_var(table)
                 || !self.is_field_json(table, &parts[0])
+                || (parts.len() == 1 && !self.is_field_array(table, &parts[0]))
             {
                 return None;
             }
@@ -382,7 +416,14 @@ impl Converter {
     fn json_list_index_element_type(&self, e: &IdedExpr) -> Option<String> {
         let (root_node, parts, root_is_column, _) = self.json_list_index_source(e)?;
         if !root_is_column {
-            return None;
+            // A repeated JSON column: its declared element type.
+            if parts.len() != 1 {
+                return None;
+            }
+            let (obj, _) = ast::binary(e, op::INDEX)?;
+            return self
+                .json_list_element_type(obj)
+                .filter(|t| t != "dyn" && t != "string");
         }
         let t = self.json_value_type(ast::ident(root_node)?, &parts)?.trim();
         Some(
@@ -391,6 +432,18 @@ impl Converter {
                 .trim()
                 .to_string(),
         )
+    }
+
+    /// Whether `e` is an index into a list held in JSON whose type says
+    /// nothing of its elements (a `dyn` variable, a repeated JSON column
+    /// with no element type): it is taken as the value it is compared with
+    /// says (SPEC.md, "JSON lists", "An element compared with a value").
+    pub(super) fn is_untyped_json_list_index(&self, e: &IdedExpr) -> bool {
+        self.json_list_index_source(e).is_some()
+            && matches!(
+                self.json_list_index_element_type(e).as_deref(),
+                None | Some("dyn")
+            )
     }
 
     /// Writes a JSON value written by `write_path` as its declared CEL type
@@ -518,6 +571,14 @@ impl Converter {
         e: &'e IdedExpr,
         require_list: bool,
     ) -> Option<JsonArraySource<'e>> {
+        if self.is_json_list_variable(e) {
+            return Some(JsonArraySource {
+                root: e,
+                parts: Vec::new(),
+                root_is_column: true,
+                is_jsonb: true,
+            });
+        }
         if !is_json_step(e) {
             return None;
         }
@@ -573,7 +634,8 @@ impl Converter {
         } else {
             src.parts.len() - 1
         };
-        (steps >= 1).then_some((src, steps))
+        // A dyn variable is NULL where the row has no list, as a key is.
+        (steps >= 1 || src.parts.is_empty()).then_some((src, steps))
     }
 
     /// A JSON column declared repeated, `table.col` itself: NULL where the
@@ -614,15 +676,18 @@ impl Converter {
         rhs: &IdedExpr,
         top: bool,
     ) -> Result<bool, crate::Error> {
-        let Some((obj, field)) = ast::select(rhs) else {
-            return Ok(false);
+        let list_variable = self.is_json_list_variable(rhs);
+        let (obj, field) = match ast::select(rhs) {
+            Some(x) => x,
+            None if list_variable => (rhs, ""),
+            None => return Ok(false),
         };
         let Some(table) = self.root_ident(obj) else {
             return Ok(false);
         };
         let d = self.d;
         let json_elem = self.is_json_value(lhs);
-        let json_variable = self.is_json_variable_root(Some(table));
+        let json_variable = list_variable || self.is_json_variable_root(Some(table));
         let json_func = if json_variable {
             None
         } else {
@@ -640,6 +705,9 @@ impl Converter {
             })
         };
         let bare_root = ast::ident(obj).is_some();
+        // A JSON list of numbers is a native array of its type (SPEC.md,
+        // "JSON lists", "JSON lists of numbers").
+        let number = self.json_number_list_type(rhs);
         let mut write_elem =
             |c: &mut Converter| c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false);
         // A list inside a JSON value is extracted as JSON, not text.
@@ -661,9 +729,14 @@ impl Converter {
                     &mut write_elem,
                     &mut write_array,
                 ),
-                (true, false) => {
-                    d.write_nested_json_array_membership(c, &mut write_elem, &mut write_array)
-                }
+                (true, false) => match number.as_deref() {
+                    Some(t) if d.has_typed_json_arrays() => {
+                        d.write_array_membership(c, &mut write_elem, &mut |c: &mut Converter| {
+                            d.write_typed_json_array(c, &mut write_array, true, t)
+                        })
+                    }
+                    _ => d.write_nested_json_array_membership(c, &mut write_elem, &mut write_array),
+                },
                 (false, false) => d.write_json_array_membership(
                     c,
                     json_func.unwrap_or_default(),
