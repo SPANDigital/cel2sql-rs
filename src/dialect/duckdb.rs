@@ -99,6 +99,11 @@ fn json_path(keys: &[String]) -> String {
 }
 
 impl SqlDialect for DuckDb {
+    fn int_division_operator(&self) -> Option<&'static str> {
+        // / of two ints is a DOUBLE; // truncates, exactly beyond 2^53.
+        Some("//")
+    }
+
     fn display_name(&self) -> &'static str {
         "DuckDB"
     }

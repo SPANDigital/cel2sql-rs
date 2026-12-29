@@ -27,6 +27,7 @@ mod strings;
 mod timestamps;
 mod types;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use cel::IdedExpr;
@@ -92,8 +93,8 @@ pub(crate) struct Converter {
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
     /// The variables of the Spark lambdas whose body is being written,
-    /// innermost last, each with whether it is the element of an `exists()`
-    /// away from the top (see `null_safe_operands`).
+    /// innermost last, each with whether its body is in null-safe scope (see
+    /// `in_null_safe_scope`).
     lambda_bindings: Vec<(String, bool)>,
     /// Nodes (by id) that nothing precedes in the SQL.
     whole: HashSet<u64>,
@@ -114,6 +115,18 @@ pub(crate) struct Converter {
     julian_operands: HashSet<u64>,
     /// Above zero while writing a value rather than a condition.
     value_depth: usize,
+    /// True while writing an operand of integer `/` or `%`, or the argument
+    /// of `timestamp()` of an int, through arithmetic only: a JSON int there
+    /// is cast to the integer type (SPEC.md, "JSON numbers").
+    json_int_cast: bool,
+    /// True while writing an operand of integer `/` or `%`, through
+    /// arithmetic only: a timestamp accessor whose SQL is not an integer
+    /// (PostgreSQL's EXTRACT is a numeric) is cast to the integer type, so
+    /// that the division truncates.
+    int_division_operand: bool,
+    /// `is_int_expression` by (node id, iteration variables in scope), so
+    /// that asking at every level of nested arithmetic stays linear.
+    int_memo: RefCell<HashMap<(u64, usize), bool>>,
     /// The last id given to a node the converter built itself.
     synthetic_id: u64,
 }
@@ -147,6 +160,9 @@ impl Converter {
             case_conditions: HashSet::new(),
             julian_operands: HashSet::new(),
             value_depth: 0,
+            json_int_cast: false,
+            int_division_operand: false,
+            int_memo: RefCell::new(HashMap::new()),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
         })
@@ -258,6 +274,20 @@ impl Converter {
     }
 
     fn visit_inner(&mut self, e: &IdedExpr) -> R {
+        // A JSON int is cast through arithmetic only: any other call, or a
+        // comprehension, ends it.
+        if (self.json_int_cast || self.int_division_operand) && !is_arithmetic_or_index(e) {
+            let saved = (self.json_int_cast, self.int_division_operand);
+            self.json_int_cast = false;
+            self.int_division_operand = false;
+            let result = self.visit_node(e);
+            (self.json_int_cast, self.int_division_operand) = saved;
+            return result;
+        }
+        self.visit_node(e)
+    }
+
+    fn visit_node(&mut self, e: &IdedExpr) -> R {
         match &e.expr {
             Expr::Literal(l) => self.literal(l, true),
             Expr::Ident(name) => self.ident(name),
@@ -448,6 +478,14 @@ impl Converter {
         self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
+            // A duration in a list is a duration outside timestamp
+            // arithmetic (SPEC.md, "Durations outside timestamp arithmetic").
+            if !self.d.supports_duration_values()
+                && (self.is_duration_value(lhs)
+                    || ast::list(rhs).is_some_and(|l| l.iter().any(|x| self.is_duration_value(x))))
+            {
+                return Err(self.duration_value_error());
+            }
             if self.is_json_text_access(lhs) && !top {
                 // x in list is false for a JSON null x.
                 return self.write_json_null_guarded(lhs, false, &mut |c: &mut Converter| {
@@ -470,10 +508,7 @@ impl Converter {
             && !self.d.supports_duration_values()
             && (self.is_duration_value(lhs) || self.is_duration_value(rhs))
         {
-            return Err(Error::UnsupportedDialectFeature(format!(
-                "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
-                self.d.display_name()
-            )));
+            return Err(self.duration_value_error());
         }
 
         // A comparison of two timestamps on SQLite compares the julianday()
@@ -526,6 +561,14 @@ impl Converter {
                     value,
                     is_not,
                 );
+            }
+            // On Spark, an element compared with anything: != everywhere, ==
+            // in a lambda in null-safe scope, null-safe and NULL where the
+            // other operand fails in CEL (SPEC.md, "Comprehensions on Spark").
+            if let Some(other) = self.lambda_element_other(lhs, rhs) {
+                if is_not || self.in_null_safe_scope() {
+                    return self.write_element_comparison(f, lhs, rhs, other, whole);
+                }
             }
             // A column whose NULL is CEL's null compared with a literal or
             // another column: != everywhere, == below the top, null-safe
@@ -581,6 +624,129 @@ impl Converter {
             return self.write_negated_in(lhs, rhs);
         }
         self.visit_in(lhs, rhs, whole, top)
+    }
+
+    /// `lhs <=> rhs` or `NOT (lhs <=> rhs)` of an element and `other`, the
+    /// other operand: `CASE WHEN F(other) THEN ... END` where `other` has a
+    /// failure test (SPEC.md, "Comprehensions on Spark", "The other
+    /// operand").
+    fn write_element_comparison(
+        &mut self,
+        f: &str,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+        other: &IdedExpr,
+        whole: bool,
+    ) -> R {
+        let d = self.d;
+        let tested = self.has_failure_test(other);
+        if tested {
+            self.w("CASE WHEN ");
+            let (elem, right) = if std::ptr::eq(other, rhs) {
+                (lhs, true)
+            } else {
+                (rhs, false)
+            };
+            self.write_failure_test(other, &mut |c: &mut Converter| {
+                c.write_comparison_operand(other, elem, false, Some(f), right)
+            })?;
+            self.w(" THEN ");
+        }
+        let mut write_lhs = |c: &mut Converter| {
+            c.write_comparison_operand(lhs, rhs, whole && !tested, Some(f), false)
+        };
+        let mut write_rhs =
+            |c: &mut Converter| c.write_comparison_operand(rhs, lhs, false, Some(f), true);
+        if f == op::NOT_EQUALS {
+            d.write_null_safe_ne(self, &mut write_lhs, &mut write_rhs)?;
+        } else {
+            d.write_null_safe_eq(self, &mut write_lhs, &mut write_rhs)?;
+        }
+        if tested {
+            self.w(" END");
+        }
+        Ok(())
+    }
+
+    /// Whether `e`, compared with an element, has a failure test: it is not
+    /// a literal, an identifier (a column, a variable or an element) or a
+    /// field of a row-typed variable. A conditional always has one.
+    fn has_failure_test(&self, e: &IdedExpr) -> bool {
+        if ast::literal(e).is_some() || ast::ident(e).is_some() {
+            return false;
+        }
+        if let Some((obj, _)) = ast::select(e) {
+            if ast::has_test(e).is_some() {
+                return true;
+            }
+            return match ast::ident(obj) {
+                // A field of an element whose schema describes it, a
+                // row-typed value, has no test.
+                Some(var) if self.is_comprehension_var(var) => self.object_path_field(e).is_none(),
+                Some(table) => {
+                    self.is_json_variable_root(Some(table)) || self.schema(table).is_none()
+                }
+                None => true,
+            };
+        }
+        true
+    }
+
+    /// Writes `F(e)` of an `e` that has a failure test, `e` written by
+    /// `write_e` as in the comparison: `e IS NOT NULL`, or for a conditional
+    /// `c IS NOT NULL` when neither branch has a test, and otherwise `CASE c
+    /// WHEN TRUE THEN F(a) WHEN FALSE THEN F(b) END`, `TRUE` for a branch
+    /// that has none. The conditional counts one level toward the depth
+    /// limit, as visiting it would.
+    fn write_failure_test(&mut self, e: &IdedExpr, write_e: F) -> R {
+        let Some((op::CONDITIONAL, None, [cond, a, b])) = ast::call(e) else {
+            write_e(self)?;
+            self.w(" IS NOT NULL");
+            return Ok(());
+        };
+        self.deeper(|c| {
+            let (a_test, b_test) = (c.has_failure_test(a), c.has_failure_test(b));
+            if !a_test && !b_test {
+                // An operator binds more loosely than IS NOT NULL, `!` too.
+                let parens =
+                    matches!(ast::call(cond), Some((g, None, _)) if ast::precedence(g) > 0);
+                if parens {
+                    c.w("(");
+                    c.mark_whole(cond);
+                }
+                c.visit_predicate(cond)?;
+                if parens {
+                    c.w(")");
+                }
+                c.w(" IS NOT NULL");
+                return Ok(());
+            }
+            c.case_conditions.insert(cond.id);
+            c.w("CASE ");
+            c.visit_predicate(cond)?;
+            for (when, branch, test) in [
+                (" WHEN TRUE THEN ", a, a_test),
+                (" WHEN FALSE THEN ", b, b_test),
+            ] {
+                c.w(when);
+                if test {
+                    c.write_failure_test(branch, &mut |c: &mut Converter| {
+                        c.visit_maybe_nested(op::EQUALS, branch, false)
+                    })?;
+                } else {
+                    c.w("TRUE");
+                }
+            }
+            c.w(" END");
+            Ok(())
+        })
+    }
+
+    fn duration_value_error(&self) -> Error {
+        Error::UnsupportedDialectFeature(format!(
+            "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
+            self.d.display_name()
+        ))
     }
 
     /// `CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison> END`.
@@ -767,8 +933,8 @@ impl Converter {
             if self.is_array_expression(lhs) || self.is_array_expression(rhs) {
                 return d.write_list_concat(
                     self,
-                    &mut |c: &mut Converter| c.visit_maybe_nested(f, lhs, false),
-                    &mut |c: &mut Converter| c.visit_maybe_nested(f, rhs, true),
+                    &mut |c: &mut Converter| c.write_list_concat_operand(f, lhs, false),
+                    &mut |c: &mut Converter| c.write_list_concat_operand(f, rhs, true),
                 );
             }
             if contains_string_literal(lhs) || contains_string_literal(rhs) {
@@ -806,6 +972,29 @@ impl Converter {
         self.visit_arith_operand(f, rhs, true, false, Some(lhs))
     }
 
+    /// An operand of list concatenation. A `map()` or `filter()` whose empty
+    /// result is NULL (MySQL) is an empty list instead, guarded on the list
+    /// it starts from where that may be NULL, so that the concatenation is
+    /// NULL only where CEL fails.
+    fn write_list_concat_operand(&mut self, f: &str, e: &IdedExpr, right: bool) -> R {
+        let comprehension_list = ast::comprehension(e).is_some_and(|c| c.kind.gives_list())
+            && !self.is_lambda_comprehension_result(e);
+        if !comprehension_list || !self.d.empty_comprehension_list_is_null() {
+            return self.visit_maybe_nested(f, e, right);
+        }
+        let mut source = e;
+        while let Some(comp) = ast::comprehension(source).filter(|c| c.kind.gives_list()) {
+            source = comp.range;
+        }
+        let guarded = self.write_size_list_guard(source)?;
+        let d = self.d;
+        d.write_comprehension_list_in_concat(self, &mut |c: &mut Converter| c.visit(e))?;
+        if guarded {
+            self.w(" END");
+        }
+        Ok(())
+    }
+
     /// The right operand of string concatenation; a JSON access there is
     /// parenthesized where the dialect reads `a || j->>'k'` as `(a || j)->>'k'`.
     fn write_concat_right_operand(&mut self, f: &str, rhs: &IdedExpr) -> R {
@@ -835,17 +1024,116 @@ impl Converter {
     }
 
     fn multiplication(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
-        if f == op::MODULO {
-            self.w("MOD(");
-            self.visit(lhs)?;
-            self.w(", ");
-            self.visit(rhs)?;
-            self.w(")");
-            return Ok(());
+        // CEL has % of ints only, and no arithmetic between an int and a
+        // double: one int operand makes / integer division (a double literal
+        // on either side keeps /).
+        let is_double = |e: &IdedExpr| matches!(ast::literal(e), Some(LiteralValue::Double(_)));
+        if f == op::MODULO
+            || (f == op::DIVIDE
+                && !is_double(lhs)
+                && !is_double(rhs)
+                && (self.is_int_expression(lhs) || self.is_int_expression(rhs)))
+        {
+            return self.write_int_division(f, lhs, rhs);
         }
         self.visit_arith_operand(f, lhs, false, true, None)?;
         self.w(if f == op::MULTIPLY { " * " } else { " / " });
         self.visit_arith_operand(f, rhs, true, true, None)
+    }
+
+    /// CEL's `/` between ints, or `%`, in the dialect's form that truncates
+    /// toward zero (SPEC.md, "Integer division"). A literal 0 divisor fails,
+    /// as CEL does on every row; any other divisor but an int literal is
+    /// `NULLIF(d, 0)`, NULL where CEL fails. A JSON int in either operand,
+    /// through its arithmetic, is cast to the integer type.
+    fn write_int_division(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+        let divisor = int_literal_value(rhs);
+        if divisor == Some(0) {
+            let sym = if f == op::MODULO { "%" } else { "/" };
+            return Err(Error::InvalidArguments(format!(
+                "integer {sym} by the literal 0 always fails"
+            )));
+        }
+        let d = self.d;
+        if f == op::MODULO
+            && self.int_division_operand
+            && !d.modulo_is_integer()
+            && d.modulo_operator().is_none()
+        {
+            // MOD() as an operand of integer / is cast where it is not an
+            // integer (SQLite's is a REAL): one term.
+            self.int_division_operand = false;
+            self.w("CAST(");
+            let result = self.write_int_division(f, lhs, rhs);
+            self.int_division_operand = true;
+            let t = d.type_name("int");
+            self.w(" AS ");
+            self.w(&t);
+            self.w(")");
+            return result;
+        }
+        let operator = if f == op::MODULO {
+            d.modulo_operator()
+        } else {
+            d.int_division_operator()
+        };
+        let saved = (self.json_int_cast, self.int_division_operand);
+        self.json_int_cast = true;
+        self.int_division_operand = true;
+        let result = (|| match operator {
+            Some(operator) => {
+                self.visit_arith_operand(f, lhs, false, true, None)?;
+                self.w(" ");
+                self.w(operator);
+                self.w(" ");
+                if divisor.is_some() {
+                    self.visit_arith_operand(f, rhs, true, true, None)
+                } else {
+                    self.write_int_divisor(rhs)
+                }
+            }
+            None => {
+                self.w(if f == op::MODULO { "MOD(" } else { "DIV(" });
+                self.write_division_argument(lhs)?;
+                self.w(", ");
+                if divisor.is_some() {
+                    self.write_division_argument(rhs)?;
+                } else {
+                    self.write_int_divisor(rhs)?;
+                }
+                self.w(")");
+                Ok(())
+            }
+        })();
+        (self.json_int_cast, self.int_division_operand) = saved;
+        result
+    }
+
+    /// `NULLIF(d, 0)` of a divisor that is not an int literal.
+    fn write_int_divisor(&mut self, divisor: &IdedExpr) -> R {
+        self.w("NULLIF(");
+        self.write_division_argument(divisor)?;
+        self.w(", 0)");
+        Ok(())
+    }
+
+    /// An operand of `/` or `%` written as a function argument (`DIV(a, b)`,
+    /// `MOD(a, b)`, `NULLIF(d, 0)`): without parentheses of its own, a JSON
+    /// value read as text made a number.
+    fn write_division_argument(&mut self, e: &IdedExpr) -> R {
+        if self.is_json_text_access(e) {
+            return self.write_as_json_number(e);
+        }
+        self.visit(e)
+    }
+
+    /// Writes `e` with a JSON int in its arithmetic cast to the integer type.
+    pub(super) fn visit_json_int_cast(&mut self, e: &IdedExpr) -> R {
+        let saved = self.json_int_cast;
+        self.json_int_cast = true;
+        let result = self.visit(e);
+        self.json_int_cast = saved;
+        result
     }
 
     fn unary_minus(&mut self, x: &IdedExpr) -> R {
@@ -871,6 +1159,10 @@ impl Converter {
         tight: bool,
         other: Option<&IdedExpr>,
     ) -> R {
+        if self.json_int_cast && self.d.json_int_is_one_term() && self.is_json_int_access(e) {
+            // A cast is one term: CAST(x->>'k' AS BIGINT) / 2.
+            return self.visit(e);
+        }
         let as_number =
             self.is_json_text_access(e) && (tight || other.is_some_and(|o| self.says_number(o)));
         if as_number || self.is_json_number_access(e) {
@@ -1142,6 +1434,29 @@ impl Converter {
     }
 }
 
+/// Whether `e` is a node through which a JSON int stays cast: arithmetic, an
+/// index, a conditional (its branches; its condition is a comparison or a
+/// column), a timestamp accessor (which ends it for its own operand), or a
+/// node that is not a call (a field, an identifier, a literal).
+fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
+    match &e.expr {
+        Expr::Call(c) if c.target.is_some() => timestamps::accessor_part(&c.func_name).is_some(),
+        Expr::Call(c) => matches!(
+            c.func_name.as_str(),
+            op::ADD
+                | op::SUBTRACT
+                | op::MULTIPLY
+                | op::DIVIDE
+                | op::MODULO
+                | op::NEGATE
+                | op::INDEX
+                | op::CONDITIONAL
+        ),
+        Expr::Comprehension(_) | Expr::List(_) | Expr::Map(_) => false,
+        _ => true,
+    }
+}
+
 /// The field that `obj.field` reads of the table its chain starts from: the
 /// field selected directly on the root identifier, or `fallback`.
 fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
@@ -1156,6 +1471,18 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
 }
 
 /// Whether a string literal appears anywhere in `e`.
+/// The value of `e` if it is an int or uint literal, or the negation of one.
+fn int_literal_value(e: &IdedExpr) -> Option<i128> {
+    if let Some(x) = ast::unary(e, op::NEGATE) {
+        return int_literal_value(x).map(|v| -v);
+    }
+    match ast::literal(e)? {
+        LiteralValue::Int(i) => Some(i128::from(*i.inner())),
+        LiteralValue::UInt(u) => Some(i128::from(*u.inner())),
+        _ => None,
+    }
+}
+
 fn contains_string_literal(e: &IdedExpr) -> bool {
     let mut found = false;
     ast::walk(e, &mut |x| {

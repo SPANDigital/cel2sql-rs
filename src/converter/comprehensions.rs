@@ -223,6 +223,31 @@ impl Converter {
         Ok(false)
     }
 
+    /// The guard of `size()` of `map()` or `filter()` over `source`, which
+    /// covers any list that may be NULL (SPEC.md, "NULL list columns"): as
+    /// [`Converter::write_null_list_guard`], and also a repeated JSON column
+    /// and a split, on every dialect (BigQuery included: a JSON value or a
+    /// split may be NULL there, and UNNEST of NULL gives no rows).
+    pub(super) fn write_size_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
+        if self.write_null_list_guard(source)? {
+            return Ok(true);
+        }
+        if let Some(src) = self.json_array_source(source, true) {
+            // A JSON column itself (a key read from one is a JSON key list).
+            self.w("CASE WHEN ");
+            self.write_json_array(&src, true)?;
+            self.w(" IS NOT NULL THEN ");
+            return Ok(true);
+        }
+        if matches!(ast::method(source), Some(("split", _, _))) {
+            self.w("CASE WHEN ");
+            self.visit(source)?;
+            self.w(" IS NOT NULL THEN ");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn has_null_list_guard(&self, source: &IdedExpr) -> bool {
         self.json_key_list(source).is_some()
             || (self.is_native_list_column(source) && self.d.list_columns_can_be_null())
@@ -427,7 +452,7 @@ impl Converter {
             }
             CompKind::All => {
                 let pred = comp.pred.expect("all has a predicate");
-                self.write_lambda_call("forall", source, var, &body, &mut |c| {
+                self.write_lambda_call_as("forall", source, var, &body, true, &mut |c| {
                     c.visit_condition(pred, false)
                 })
             }
@@ -498,21 +523,22 @@ impl Converter {
         self.write_lambda_call_as(func, source, var, body, false, write_body)
     }
 
-    /// `func(L, var -> body)`, with `var` the element of an `exists()` away
-    /// from the top while the body is written when `below_exists`.
+    /// `func(L, var -> body)`; with `null_safe`, the body is in null-safe
+    /// scope (the predicate of an `exists()` away from the top, or of a
+    /// `forall()`).
     fn write_lambda_call_as(
         &mut self,
         func: &str,
         source: &IdedExpr,
         var: &str,
         body: &[&IdedExpr],
-        below_exists: bool,
+        null_safe: bool,
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
         self.w(func);
         self.w("(");
         self.write_lambda_list(source)?;
-        self.write_lambda_as(source, var, body, below_exists, write_body)?;
+        self.write_lambda_as(source, var, body, null_safe, write_body)?;
         self.w(")");
         Ok(())
     }
@@ -530,21 +556,23 @@ impl Converter {
     }
 
     /// [`Converter::write_lambda`]; the binding of `var` goes on the lambda
-    /// binding stack, marked `below_exists`, and the nearest binding of a
-    /// name wins (see `null_safe_operands`).
+    /// binding stack, marked in null-safe scope with `null_safe` or when the
+    /// lambda around it is (see `in_null_safe_scope`).
     fn write_lambda_as(
         &mut self,
         source: &IdedExpr,
         var: &str,
         body: &[&IdedExpr],
-        below_exists: bool,
+        null_safe: bool,
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
         self.w(", ");
         self.w(var);
         self.w(" -> ");
         self.bind_iter_var(var, source, body);
-        self.lambda_bindings.push((var.to_string(), below_exists));
+        // Null-safe scope holds in every lambda inside one that has it.
+        let scope = null_safe || self.in_null_safe_scope();
+        self.lambda_bindings.push((var.to_string(), scope));
         let result = write_body(self);
         self.lambda_bindings.pop();
         self.unbind_iter_var(var);

@@ -340,7 +340,7 @@ fn spark_comprehensions_are_higher_order_functions() {
         // null-safe; at the top it is not.
         (
             r#"!tags.exists(t, t == name + "!")"#,
-            "NOT exists(tags, t -> t <=> concat(name, '!'))",
+            "NOT exists(tags, t -> CASE WHEN concat(name, '!') IS NOT NULL THEN t <=> concat(name, '!') END)",
         ),
         (
             r#"tags.exists(t, t == name + "!")"#,
@@ -1025,7 +1025,10 @@ fn timestamp_of_an_int_is_unix_seconds() {
     let cases = [
         (Dialect::PostgreSql, "to_timestamp(1)"),
         (Dialect::DuckDb, "to_timestamp(1)"),
-        (Dialect::MySql, "FROM_UNIXTIME(1)"),
+        (
+            Dialect::MySql,
+            "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL 1 SECOND",
+        ),
         (Dialect::OpenSearch, "FROM_UNIXTIME(1)"),
         (Dialect::BigQuery, "TIMESTAMP_SECONDS(1)"),
         (Dialect::Spark, "CAST(1 AS TIMESTAMP)"),
@@ -1390,10 +1393,11 @@ fn spark_length_of_a_computed_list_stays_null() {
 }
 
 #[test]
-fn spark_below_exists_element_is_the_nearest_binding() {
-    // The element of an exists() away from the top is compared null-safely
-    // in its predicate only, not in a receiver lambda that binds the same
-    // name, and an inner lambda rebinding the name shadows it.
+fn spark_null_safe_scope() {
+    // An element is compared null-safely in the predicate of an exists()
+    // away from the top, of every forall(), and in every lambda inside one,
+    // whichever lambda binds it; not in a receiver lambda written before the
+    // exists() binds its name.
     let spark = Options::new().dialect(Dialect::Spark).schema(
         "people",
         Schema::new(vec![
@@ -1408,11 +1412,11 @@ fn spark_below_exists_element_is_the_nearest_binding() {
         ),
         (
             r#"!string_list.exists(x, x == name + "!")"#,
-            "NOT exists(string_list, x -> x <=> concat(name, '!'))",
+            "NOT exists(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)",
         ),
         (
             r#"!string_list.exists(x, string_list.all(x, x == name + "!"))"#,
-            "NOT exists(string_list, x -> forall(string_list, x -> x = concat(name, '!')))",
+            "NOT exists(string_list, x -> forall(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END))",
         ),
     ] {
         assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
@@ -1526,4 +1530,353 @@ fn size_of_nested_conditional_lists_counts_toward_the_depth_limit() {
     }
     assert!(convert(cel, &options(6)).is_ok());
     assert!(convert(r#"(a ? (b ? [1] : [2]) : [3])[0] == 1"#, &options(5)).is_err());
+}
+
+fn with_ints(dialect: Dialect) -> Options {
+    Options::new()
+        .dialect(dialect)
+        .json_variable("m", Some("int"))
+        .schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("age", "int"),
+                FieldSchema::new("score", "double"),
+            ]),
+        )
+}
+
+#[test]
+fn integer_division() {
+    // CEL's / between ints truncates and % takes the sign of the dividend
+    // (SPEC.md, "Integer division"); a double literal keeps /.
+    let pg = with_ints(Dialect::PostgreSql);
+    for (cel, want) in [
+        ("age / 2.0 == 1.0", "age / 2.0 = 1.0"),
+        ("score / 2.0 == 1.0", "score / 2.0 = 1.0"),
+        ("age / -7 == 1", "age / -7 = 1"),
+        ("10 / age * 2 == 1", "10 / NULLIF(age, 0) * 2 = 1"),
+        ("age % (age - 1) == 1", "MOD(age, NULLIF(age - 1, 0)) = 1"),
+        (
+            "m.one / m.two == 1",
+            "CAST(m->>'one' AS BIGINT) / NULLIF(CAST(m->>'two' AS BIGINT), 0) = 1",
+        ),
+        // A JSON int keeps its numeric form outside / and %, and inside a
+        // call that is not arithmetic.
+        ("m.one * 2 == 1", "((m->>'one')::numeric) * 2 = 1"),
+        (
+            "timestamp(int(m.one)) == created_at",
+            "to_timestamp(CAST((m->>'one')::numeric AS BIGINT)) = created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    for (dialect, want) in [
+        (Dialect::MySql, "2 * (age DIV 3) = 1"),
+        (Dialect::DuckDb, "2 * (age // 3) = 1"),
+        (Dialect::Spark, "2 * (age div 3) = 1"),
+        (Dialect::BigQuery, "2 * (DIV(age, 3)) = 1"),
+        (Dialect::OpenSearch, "2 * (age / 3) = 1"),
+    ] {
+        assert_eq!(
+            convert("2 * (age / 3) == 1", &with_ints(dialect)).unwrap(),
+            want
+        );
+    }
+    for cel in [
+        "age / 0 == 1",
+        "age % 0 == 1",
+        "age / -0 == 1",
+        "age / 0u == 1",
+    ] {
+        let err = convert(cel, &pg).unwrap_err();
+        assert!(matches!(err, Error::InvalidArguments(_)), "{cel}: {err}");
+    }
+    // The literal divisor is bound as any int literal, with no NULLIF.
+    let got = convert_parameterized("age / 7 == 4", &pg).unwrap();
+    assert_eq!(got.sql, "age / $1 = $2");
+}
+
+#[test]
+fn a_long_chain_of_divisions_converts_quickly() {
+    // Whether an operand is an int is asked at every level of the chain; it
+    // is memoized, so the chain is classified once.
+    let cel = format!("age{} == 1", " / 2".repeat(120));
+    let opts = with_ints(Dialect::MySql).max_depth(2000);
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let sql = convert(&cel, &opts).unwrap();
+            assert!(sql.starts_with("age DIV 2 DIV 2"), "{sql}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn timestamps_moved_by_computed_durations() {
+    // Each duration of a sum moves the timestamp in turn, with its sign in
+    // the whole (SPEC.md, "A timestamp moved by a computed duration").
+    let cel = r#"created_at - (duration("1h") - duration("1m")) < updated_at"#;
+    for (dialect, want) in [
+        (
+            Dialect::PostgreSql,
+            "created_at - INTERVAL '1 HOUR' + INTERVAL '1 MINUTE' < updated_at",
+        ),
+        (
+            Dialect::Sqlite,
+            "julianday(created_at, '-1 hours', '+1 minutes') < julianday(updated_at)",
+        ),
+        (
+            Dialect::BigQuery,
+            "TIMESTAMP_ADD(TIMESTAMP_SUB(created_at, INTERVAL 1 HOUR), INTERVAL 1 MINUTE) < updated_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &with_timestamps(dialect)).unwrap(), want);
+    }
+    // Each sum a duration is taken out of counts toward the depth limit.
+    let at = |depth: usize| {
+        let cel = r#"created_at + (duration("1h") + duration("1m")) > updated_at"#;
+        convert(cel, &with_timestamps(Dialect::PostgreSql).max_depth(depth))
+    };
+    assert!(at(4).is_ok());
+    assert!(at(3).is_err());
+    // A conditional duration is refused on MySQL, wherever it moves from.
+    for cel in [
+        r#"created_at + (name == "a" ? duration("1h") : duration("2h")) < updated_at"#,
+        r#"created_at - (name == "a" ? duration("1h") : duration("2h")) < updated_at"#,
+    ] {
+        let err = convert(cel, &with_timestamps(Dialect::MySql)).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{cel}: {err}"
+        );
+    }
+    // A duration in a list, negated too, is a duration value.
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(
+            r#"!(duration("1h") in [duration("60m")])"#,
+            &with_timestamps(dialect),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn spark_failure_test_of_the_other_operand() {
+    // An element compared with an operand that may fail in CEL is NULL where
+    // the operand is (SPEC.md, "Comprehensions on Spark", "The other
+    // operand").
+    let spark = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("page", Some("string"))
+        .schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("age", "int"),
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("string_list", "text").repeated(),
+            ]),
+        );
+    for (cel, want) in [
+        // A branch that fails is tested in its branch.
+        (
+            r#"!["a"].exists(x, x == (active ? page.t : "x"))"#,
+            "NOT exists(array('a'), x -> CASE WHEN CASE active WHEN TRUE THEN get_json_object(page, '$.t') IS NOT NULL WHEN FALSE THEN TRUE END THEN x <=> (CASE active WHEN TRUE THEN get_json_object(page, '$.t') WHEN FALSE THEN 'x' END) END)",
+        ),
+        // A condition that is an operator is parenthesized.
+        (
+            r#"!["a"].exists(x, x == (age > 3 ? name : "x"))"#,
+            "NOT exists(array('a'), x -> CASE WHEN (age > 3) IS NOT NULL THEN x <=> (CASE age > 3 WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)",
+        ),
+        // Every forall() is in scope, and so is every lambda inside one.
+        (
+            r#"string_list.all(x, x == name + "!")"#,
+            "forall(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)",
+        ),
+        (
+            r#"!string_list.exists(y, string_list.filter(x, x == y + "!").size() > 0)"#,
+            "NOT exists(string_list, y -> array_size(filter(string_list, x -> CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END)) > 0)",
+        ),
+        // At the top == keeps =.
+        (
+            r#"string_list.exists(x, x == name + "!")"#,
+            "exists(string_list, x -> x = concat(name, '!'))",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+    // The tested operand's parameters are bound again.
+    let got = convert_parameterized(r#"string_list.exists(x, x != name + "!")"#, &spark).unwrap();
+    assert_eq!(
+        got.sql,
+        "exists(string_list, x -> CASE WHEN concat(name, ?) IS NOT NULL THEN NOT (x <=> concat(name, ?)) END)"
+    );
+    assert_eq!(got.params.len(), 2);
+}
+
+#[test]
+fn integer_division_of_accessors_and_json_uints() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("u", Some("uint"))
+            .schema(
+                "people",
+                Schema::new(vec![FieldSchema::new("created_at", "timestamp")]),
+            )
+    };
+    // PostgreSQL's EXTRACT is a numeric, which / divides exactly: as an
+    // operand of integer / (through arithmetic) it is cast, so that
+    // created_at.getFullYear() / 100 is 20, not 20.24.
+    for (cel, want) in [
+        (
+            "created_at.getFullYear() / 100 == 20",
+            "CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) / 100 = 20",
+        ),
+        (
+            "(created_at.getFullYear() + 1) / 100 == 20",
+            "(CAST(EXTRACT(YEAR FROM created_at) AS BIGINT) + 1) / 100 = 20",
+        ),
+        (
+            "created_at.getMonth() / 2 == 1",
+            "CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT) / 2 = 1",
+        ),
+        (
+            "100 / created_at.getMonth() == 1",
+            "100 / NULLIF(CAST(EXTRACT(MONTH FROM created_at) - 1 AS BIGINT), 0) = 1",
+        ),
+        // Outside / and % the accessor is unchanged.
+        (
+            "created_at.getFullYear() + 1 == 2025",
+            "EXTRACT(YEAR FROM created_at) + 1 = 2025",
+        ),
+    ] {
+        assert_eq!(
+            convert(cel, &opts(Dialect::PostgreSql)).unwrap(),
+            want,
+            "{cel}"
+        );
+    }
+    // An accessor of more than one term keeps its grouping in /.
+    for (dialect, want) in [
+        (
+            Dialect::Sqlite,
+            "(CAST(strftime('%m', created_at) AS INTEGER) - 1) / 2 = 1",
+        ),
+        (
+            Dialect::MySql,
+            "(EXTRACT(MONTH FROM created_at) - 1) DIV 2 = 1",
+        ),
+        (
+            Dialect::DuckDb,
+            "(EXTRACT(MONTH FROM created_at) - 1) // 2 = 1",
+        ),
+    ] {
+        assert_eq!(
+            convert("created_at.getMonth() / 2 == 1", &opts(dialect)).unwrap(),
+            want
+        );
+    }
+    // A JSON uint is cast to the unsigned type where there is one: SIGNED
+    // overflows 9223372036854775808 on MySQL.
+    for (dialect, want) in [
+        (Dialect::MySql, "CAST(u->>'$.big' AS UNSIGNED) DIV 2 = 1"),
+        (Dialect::DuckDb, "CAST(u->>'big' AS UBIGINT) // 2 = 1"),
+    ] {
+        assert_eq!(convert("u.big / 2u == 1u", &opts(dialect)).unwrap(), want);
+    }
+}
+
+#[test]
+fn review_fixes_for_suite_v0_21_0() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("m", Some("int"))
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("age", "int"),
+                    FieldSchema::new("active", "bool"),
+                    FieldSchema::new("created_at", "timestamp"),
+                    FieldSchema::new("string_list", "text").repeated(),
+                    FieldSchema::new("tags", "text").repeated(),
+                    FieldSchema::new("members", "record")
+                        .repeated()
+                        .with_schema(vec![FieldSchema::new("name", "text")]),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // size() of a concatenation of nested lists counts the first dimension
+    // on PostgreSQL (CARDINALITY counts every element).
+    assert_eq!(
+        at(Dialect::PostgreSql, "size([[1, 2]] + [[5, 6]]) == 2"),
+        "CASE WHEN ARRAY[ARRAY[1, 2]] || ARRAY[ARRAY[5, 6]] IS NULL THEN NULL ELSE COALESCE(ARRAY_LENGTH(ARRAY[ARRAY[1, 2]] || ARRAY[ARRAY[5, 6]], 1), 0) END = 2"
+    );
+    // On MySQL an empty filter() in a concatenation is an empty list, and a
+    // NULL list it starts from stays NULL.
+    assert_eq!(
+        at(
+            Dialect::MySql,
+            r#"size(string_list.filter(x, x != "a") + tags) == 0"#
+        ),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a')), JSON_ARRAY()) END, tags)) = 0"
+    );
+    // A conditional of durations in `in` is a duration value.
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(
+            r#"(active ? duration("1h") : duration("2h")) in [duration("1h")]"#,
+            &opts(dialect),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}"
+        );
+    }
+    // Spark: a field of a row-typed element has no failure test; a `!`
+    // condition is parenthesized in its test.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"!["a"].exists(x, people.members.exists(m, x == m.name))"#
+        ),
+        "NOT exists(array('a'), x -> exists(people.members, m -> x <=> m.name))"
+    );
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"!["a"].exists(x, x == (!active ? name : "x"))"#
+        ),
+        "NOT exists(array('a'), x -> CASE WHEN (NOT active) IS NOT NULL THEN x <=> (CASE NOT active WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)"
+    );
+    // SQLite's MOD() is a REAL: cast in integer /. The suite's MOD text is
+    // unchanged elsewhere.
+    assert_eq!(
+        at(Dialect::Sqlite, "(age % 4 + 1) / 2 == 1"),
+        "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1"
+    );
+    assert_eq!(at(Dialect::Sqlite, "age % 4 == 1"), "MOD(age, 4) = 1");
+    // A conditional of JSON ints keeps the cast in its branches.
+    assert_eq!(
+        at(Dialect::PostgreSql, "(active ? m.one : m.two) / 2 == 0"),
+        "(CASE active WHEN TRUE THEN CAST(m->>'one' AS BIGINT) WHEN FALSE THEN CAST(m->>'two' AS BIGINT) END) / 2 = 0"
+    );
+    assert_eq!(
+        at(
+            Dialect::BigQuery,
+            "timestamp(active ? m.one : m.two) < created_at"
+        ),
+        "TIMESTAMP_SECONDS(CASE active WHEN TRUE THEN CAST(JSON_VALUE(m, '$.one') AS INT64) WHEN FALSE THEN CAST(JSON_VALUE(m, '$.two') AS INT64) END) < created_at"
+    );
 }

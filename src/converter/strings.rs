@@ -274,9 +274,10 @@ impl Converter {
     /// a list column, not as a string.
     fn write_size(&mut self, x: &IdedExpr, list: bool) -> R {
         let d = self.d;
-        if list && ast::is_empty_list(x) {
-            // An empty branch has no element type to write (PostgreSQL's
-            // ARRAY[] does not parse): its length is 0.
+        if ast::is_empty_list(x) {
+            // An empty list has no element type to write (PostgreSQL's
+            // ARRAY[] does not parse): its length is 0, on every dialect
+            // (SPEC.md, "NULL list columns").
             self.w("0");
             return Ok(());
         }
@@ -301,6 +302,15 @@ impl Converter {
             if self.is_array_expression(x) {
                 return self.write_conditional_list_size(cond, a, b);
             }
+        }
+        if ast::binary(x, ast::op::ADD).is_some() && self.is_array_expression(x) {
+            // The length of a concatenation, with no COALESCE: NULL where a
+            // list is NULL, as CEL fails there; of the first dimension only
+            // where it may hold lists.
+            if holds_list_literal(x) {
+                return d.write_nested_list_length(self, &mut write_x);
+            }
+            return d.write_list_column_length(self, &mut write_x);
         }
         if self.is_array_expression(x) {
             return self.write_array_length_guarded(x);
@@ -357,7 +367,7 @@ impl Converter {
             cur = comp.range;
         }
         let guarded = match source {
-            Some(list) => self.write_null_list_guard(list)?,
+            Some(list) => self.write_size_list_guard(list)?,
             None => false,
         };
         let d = self.d;
@@ -807,4 +817,19 @@ impl Converter {
         self.w(")");
         Ok(())
     }
+}
+
+/// Whether the concatenation `e` holds a list literal one of whose elements
+/// is a list, through `+` and conditionals.
+fn holds_list_literal(e: &IdedExpr) -> bool {
+    if let Some(items) = ast::list(e) {
+        return items.iter().any(|x| ast::list(x).is_some());
+    }
+    if let Some((l, r)) = ast::binary(e, ast::op::ADD) {
+        return holds_list_literal(l) || holds_list_literal(r);
+    }
+    if let Some((ast::op::CONDITIONAL, None, [_, a, b])) = ast::call(e) {
+        return holds_list_literal(a) || holds_list_literal(b);
+    }
+    false
 }

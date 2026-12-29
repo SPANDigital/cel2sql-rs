@@ -107,6 +107,33 @@ pub(crate) trait SqlDialect: Sync {
         rhs(c)
     }
 
+    /// `map()` or `filter()` (`list`) as an operand of a list concatenation:
+    /// where the result of an empty one is NULL (MySQL's JSON_ARRAYAGG), an
+    /// empty list instead, so that the concatenation is not NULL.
+    fn write_comprehension_list_in_concat(&self, _c: &mut Converter, list: F) -> R {
+        list(_c)
+    }
+
+    /// Whether [`SqlDialect::write_comprehension_list_in_concat`] changes
+    /// anything, and so a list that may be NULL needs its own guard.
+    fn empty_comprehension_list_is_null(&self) -> bool {
+        false
+    }
+
+    /// `size()` of a concatenation `list` that may hold lists: the length of
+    /// its first dimension, NULL where it is NULL. The default is
+    /// [`SqlDialect::write_list_column_length`].
+    fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
+        self.write_list_column_length(c, list)
+    }
+
+    /// Whether `MOD()` is an integer. False for SQLite, whose `MOD()` is a
+    /// REAL: as an operand of integer `/` it is cast, or `(7 % 4) / 2` would
+    /// be 1.5.
+    fn modulo_is_integer(&self) -> bool {
+        true
+    }
+
     /// Whether a JSON access on the right of `||` is parenthesized
     /// (PostgreSQL reads `'x' || j->>'k'` as `('x' || j)->>'k'`).
     fn json_concat_right_operand_needs_parentheses(&self) -> bool {
@@ -266,6 +293,48 @@ pub(crate) trait SqlDialect: Sync {
             c.w(")");
             Ok(())
         })
+    }
+
+    /// A JSON value whose CEL type is `int` or `uint` (`cel_type`), extracted
+    /// as text, as an operand of integer `/` or `%` or in the argument of
+    /// `timestamp()`: cast to the dialect's type of `cel_type`,
+    /// `CAST(x->>'k' AS BIGINT)` (SPEC.md, "JSON numbers"); a uint to the
+    /// unsigned type where there is one (MySQL's SIGNED overflows above
+    /// 2^63 - 1).
+    fn write_json_int(&self, c: &mut Converter, cel_type: &str, access: F) -> R {
+        c.w("CAST(");
+        access(c)?;
+        c.w(" AS ");
+        let t = self.type_name(cel_type);
+        c.w(&t);
+        c.w(")");
+        Ok(())
+    }
+
+    /// Whether [`SqlDialect::write_json_int`] is one term, which takes no
+    /// parentheses of its own as an operand of `/` or `%`.
+    fn json_int_is_one_term(&self) -> bool {
+        true
+    }
+
+    /// Whether a timestamp accessor's SQL is an integer. False for
+    /// PostgreSQL, whose EXTRACT is a numeric: as an operand of integer `/`
+    /// it is cast, or `EXTRACT(YEAR FROM x) / 100` would not truncate.
+    fn accessor_is_integer(&self) -> bool {
+        true
+    }
+
+    /// The infix operator of CEL's `/` between ints, which truncates toward
+    /// zero, or `None` for the function `DIV(a, b)` (SPEC.md, "Integer
+    /// division"). It binds as `*` does.
+    fn int_division_operator(&self) -> Option<&'static str> {
+        Some("/")
+    }
+
+    /// The infix operator of CEL's `%`, with the sign of the dividend, or
+    /// `None` for `MOD(a, b)`.
+    fn modulo_operator(&self) -> Option<&'static str> {
+        None
     }
 
     /// The SQL type of a CEL type name, for `CAST`.
@@ -574,6 +643,14 @@ pub(crate) trait SqlDialect: Sync {
     /// compares by length. False for MySQL, SQLite and OpenSearch (SPEC.md,
     /// "Durations outside timestamp arithmetic").
     fn supports_duration_values(&self) -> bool {
+        true
+    }
+
+    /// Whether a timestamp may be moved by a conditional of durations, `x +
+    /// (CASE ... END)`. False for MySQL, where `CASE ... THEN INTERVAL 1 HOUR`
+    /// is a syntax error (SPEC.md, "A timestamp moved by a computed
+    /// duration").
+    fn supports_conditional_durations(&self) -> bool {
         true
     }
 

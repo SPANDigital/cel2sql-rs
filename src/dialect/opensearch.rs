@@ -195,6 +195,21 @@ impl OpenSearch {
 }
 
 impl SqlDialect for OpenSearch {
+    fn modulo_operator(&self) -> Option<&'static str> {
+        // MOD() takes the sign of the divisor (MOD(-10, 7) is 4); % that of
+        // the dividend.
+        Some("%")
+    }
+
+    fn write_json_int(&self, c: &mut Converter, _cel_type: &str, access: F) -> R {
+        // A long already: the numeric form.
+        self.write_json_number(c, access)
+    }
+
+    fn json_int_is_one_term(&self) -> bool {
+        false
+    }
+
     fn display_name(&self) -> &'static str {
         "OpenSearch"
     }

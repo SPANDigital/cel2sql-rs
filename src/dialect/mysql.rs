@@ -287,6 +287,16 @@ fn json_path(keys: &[String]) -> String {
 }
 
 impl SqlDialect for MySql {
+    fn supports_conditional_durations(&self) -> bool {
+        // CASE ... THEN INTERVAL 1 HOUR ... END is a syntax error.
+        false
+    }
+
+    fn int_division_operator(&self) -> Option<&'static str> {
+        // / of two ints is a DECIMAL (7 / 2 is 3.5000).
+        Some("DIV")
+    }
+
     fn display_name(&self) -> &'static str {
         "MySQL"
     }
@@ -323,6 +333,19 @@ impl SqlDialect for MySql {
     fn write_like_pattern_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
         // || is logical OR on MySQL.
         self.write_string_concat(c, lhs, rhs)
+    }
+
+    fn write_comprehension_list_in_concat(&self, c: &mut Converter, list: F) -> R {
+        // JSON_ARRAYAGG over no rows is NULL, and JSON_MERGE_PRESERVE of a
+        // NULL is NULL.
+        c.w("COALESCE(");
+        list(c)?;
+        c.w(", JSON_ARRAY())");
+        Ok(())
+    }
+
+    fn empty_comprehension_list_is_null(&self) -> bool {
+        true
     }
 
     fn write_list_concat(&self, c: &mut Converter, lhs: F, rhs: F) -> R {
@@ -478,10 +501,13 @@ impl SqlDialect for MySql {
     }
 
     fn write_timestamp_from_unix_seconds(&self, c: &mut Converter, n: F) -> R {
-        // CAST(n AS DATETIME(6)) of an int is NULL.
-        c.w("FROM_UNIXTIME(");
+        // CAST(n AS DATETIME(6)) of an int is NULL, and FROM_UNIXTIME(n)
+        // writes the instant in the session's time zone and is NULL for a
+        // negative n. The epoch moved by n seconds is the UTC DATETIME in any
+        // session; n is the INTERVAL quantity, which MySQL reads whole.
+        c.w("TIMESTAMP '1970-01-01 00:00:00' + INTERVAL ");
         n(c)?;
-        c.w(")");
+        c.w(" SECOND");
         Ok(())
     }
 

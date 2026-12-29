@@ -293,6 +293,11 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Spark {
+    fn int_division_operator(&self) -> Option<&'static str> {
+        // / of two ints is a DOUBLE.
+        Some("div")
+    }
+
     fn display_name(&self) -> &'static str {
         "Spark"
     }
