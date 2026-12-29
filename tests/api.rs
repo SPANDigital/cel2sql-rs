@@ -2945,3 +2945,213 @@ fn duckdb_json_null_index_test_parenthesizes_a_chain() {
         "CASE WHEN json_type((product.metadata->'labels'->0)) = 'NULL' THEN TRUE ELSE (product.metadata->'labels'->>0) != 'x' END"
     );
 }
+
+#[test]
+fn undeclared_variables_count_only_the_expression_names() {
+    // Without declared names, the names the expression uses and its
+    // enclosing iteration variables are taken, compared without regard to
+    // ASCII case, and not every field of the schemas (SPEC.md,
+    // "Environments", "Variable names").
+    let options = Options::new().json_variable("labels", None).schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("age", "bigint"),
+            FieldSchema::new("name", "text"),
+        ]),
+    );
+    let at = |cel: &str| convert(cel, &options).unwrap();
+    // A schema field the expression does not use is not taken.
+    assert_eq!(
+        at(r#"labels.exists(age, age == "x")"#),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS age WHERE age = 'x')"
+    );
+    // One it uses is, in any case.
+    assert_eq!(
+        at(r#"labels.exists(AGE, AGE == "x") && age > 1"#),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS AGE(AGE) WHERE AGE = 'x') AND age > 1"
+    );
+    // A name bound inside the expression is not used free.
+    assert_eq!(
+        at(r#"labels.exists(name, name == "x") && labels.exists(y, y == "z")"#),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS name WHERE name = 'x') AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS y WHERE y = 'z')"
+    );
+    // An enclosing iteration variable is taken, in any case.
+    assert_eq!(
+        at(r#"["outer"].exists(X, labels.exists(x, x == "z"))"#),
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY['outer']) AS X WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS x(x) WHERE x = 'z'))"
+    );
+    // JSON variables are declared names.
+    assert_eq!(
+        at(r#"labels.exists(LABELS, LABELS == "x")"#),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS LABELS(LABELS) WHERE LABELS = 'x')"
+    );
+    // Declared names are compared without regard to case too; with them,
+    // the expression's own names do not count.
+    let declared = options.clone().variables(["age"]);
+    assert_eq!(
+        convert(r#"labels.exists(AGE, AGE == "x")"#, &declared).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS AGE(AGE) WHERE AGE = 'x')"
+    );
+    assert_eq!(
+        convert(r#"labels.exists(name, name == "x")"#, &declared).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS name WHERE name = 'x')"
+    );
+}
+
+#[test]
+fn spark_filter_accumulator_names_ignore_case() {
+    let options = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("page", Some("string"))
+        .column_alias("c", "__RESULT__")
+        .schema(
+            "t",
+            Schema::new(vec![
+                FieldSchema::new("l", "text")
+                    .repeated()
+                    .element_type("text"),
+                FieldSchema::new("c", "text"),
+                FieldSchema::new("__Result_1__", "text"),
+            ]),
+        );
+    let at = |cel: &str| convert(cel, &options).unwrap();
+    // An aliased column in capitals takes __result__.
+    let sql = at("size(l.filter(x, x != page.title && c == 'a')) == 1");
+    assert!(sql.contains("(__result_1__, x) ->"), "{sql}");
+    // So do an iteration variable and a column in mixed case.
+    let sql =
+        at("size(l.filter(__RESULT__, __RESULT__ != page.title && __Result_1__ == 'a')) == 1");
+    assert!(sql.contains("(__result_2__, __RESULT__) ->"), "{sql}");
+    // CEL scoping stays case-sensitive: an inner __RESULT__ does not bind
+    // __result__, which is still the column's name.
+    let options = options
+        .column_alias("d", "__result__")
+        .schema("u", Schema::new(vec![FieldSchema::new("d", "text")]));
+    let sql = convert(
+        "size(l.filter(x, x != page.title && l.exists(__RESULT__, d == __RESULT__))) == 1",
+        &options,
+    )
+    .unwrap();
+    assert!(sql.contains("(__result_1__, x) ->"), "{sql}");
+}
+
+#[test]
+fn spark_filter_accumulator_naming_is_linear_in_a_deep_chain() {
+    // A chain of filter()s as deep as comprehensions may nest, each written
+    // as aggregate() over the one below and each with a long predicate,
+    // beside a column aliased like the accumulator that the expression never
+    // uses, and one it uses at the bottom of the chain. Naming each
+    // accumulator reads the names below it once, memoized by node, and
+    // passes over a subtree with no such name; before, an aliased column,
+    // used or not, made every level walk everything below it.
+    const LEVELS: usize = 3;
+    const TERMS: usize = 200;
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            for bottom in ["l", "l + [c]"] {
+                let options = Options::new()
+                    .dialect(Dialect::Spark)
+                    .json_variable("page", Some("string"))
+                    .column_alias("unused", "__result_1__")
+                    .column_alias("c", "__result__")
+                    .max_depth(usize::MAX)
+                    .max_output_length(usize::MAX)
+                    .schema(
+                        "t",
+                        Schema::new(vec![
+                            FieldSchema::new("l", "text")
+                                .repeated()
+                                .element_type("text"),
+                            FieldSchema::new("c", "text"),
+                            FieldSchema::new("unused", "text"),
+                        ]),
+                    );
+                let pred = (0..TERMS)
+                    .map(|i| format!(r#"x != "v{i}""#))
+                    .chain(["x != page.title".to_string()])
+                    .collect::<Vec<_>>()
+                    .join(" && ");
+                let mut cel = format!("({bottom})");
+                for _ in 0..LEVELS {
+                    cel.push_str(&format!(".filter(x, {pred})"));
+                }
+                let cel = format!("size({cel}) == 1");
+                let sql = convert(&cel, &options).unwrap();
+                let expected = if bottom == "l" {
+                    "(__result__, x) ->"
+                } else {
+                    // __result__ is taken, and __result_1__, unused, is not.
+                    "(__result_1__, x) ->"
+                };
+                assert_eq!(sql.matches(expected).count(), LEVELS, "{bottom}: {sql}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn suite_v0_25_0_forms() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("slots", None)
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("pair", "jsonb").json(true),
+                    FieldSchema::new("slug", "text"),
+                    FieldSchema::new("price", "double precision"),
+                    FieldSchema::new("labels", "text")
+                        .repeated()
+                        .element_type("text"),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // An element of a list of scalars beside a dyn value takes the form for
+    // two values that can be null, on Spark too (no case covers it).
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            "product.labels.exists(x, x == product.pair.a)"
+        ),
+        "EXISTS (SELECT 1 FROM UNNEST(product.labels) AS x WHERE CASE WHEN x IS NULL OR jsonb_typeof(product.pair->'a') = 'null' THEN x IS NULL AND jsonb_typeof(product.pair->'a') = 'null' ELSE x = product.pair->>'a' END)"
+    );
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            "product.labels.exists(x, x != product.pair.a)"
+        ),
+        "exists(product.labels, x -> CASE WHEN x IS NULL OR schema_of_variant(variant_get(parse_json(product.pair), '$.a')) = 'VOID' THEN NOT (x IS NULL AND schema_of_variant(variant_get(parse_json(product.pair), '$.a')) = 'VOID') ELSE x != get_json_object(product.pair, '$.a') END)"
+    );
+    // An index into a dyn list beside a column, on Spark.
+    assert_eq!(
+        at(Dialect::Spark, "slots[0] != product.slug"),
+        "CASE WHEN schema_of_variant(variant_get(parse_json(slots), '$[0]')) = 'VOID' OR product.slug IS NULL THEN NOT (schema_of_variant(variant_get(parse_json(slots), '$[0]')) = 'VOID' AND product.slug IS NULL) ELSE get_json_object(slots, '$[0]') != product.slug END"
+    );
+    // Arithmetic may fail but is never null: the JSON-null branch requires
+    // it to be present; == at the top keeps its form.
+    assert_eq!(
+        at(Dialect::PostgreSql, "product.pair.a != product.price + 1.0"),
+        "CASE WHEN jsonb_typeof(product.pair->'a') = 'null' AND product.price + 1.0 IS NOT NULL THEN TRUE ELSE (product.pair->>'a')::numeric != product.price + 1.0 END"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "product.pair.a == product.price + 1.0"),
+        "(product.pair->>'a')::numeric = product.price + 1.0"
+    );
+    // A constant takes no presence test.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"product.pair.a != "x""#),
+        "CASE WHEN jsonb_typeof(product.pair->'a') = 'null' THEN TRUE ELSE product.pair->>'a' != 'x' END"
+    );
+    // OpenSearch cannot tell a JSON null from a missing key, at the top too.
+    assert_eq!(
+        convert("product.pair.a == product.slug", &opts(Dialect::OpenSearch))
+            .unwrap_err()
+            .kind(),
+        "unsupported-dialect-feature"
+    );
+}

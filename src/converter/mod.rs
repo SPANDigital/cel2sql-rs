@@ -141,6 +141,8 @@ pub(crate) struct Converter {
     /// Whether a node, or one below it, has a name of the form of the Spark
     /// `filter()` accumulator (`accumulator_name`), by node id.
     accumulator_name_memo: RefCell<HashMap<u64, bool>>,
+    /// `accumulator_like_names` by node id.
+    accumulator_names_memo: RefCell<HashMap<u64, comprehensions::AccumulatorNames>>,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
     /// (SPEC.md, "NULL lists in a concatenation").
     covered_concats: HashSet<u64>,
@@ -154,6 +156,10 @@ pub(crate) struct Converter {
     /// value that can be null, which must be NULL for a missing key (SPEC.md,
     /// "Missing keys and JSON null", "Two values that can be null").
     two_values_null_test: bool,
+    /// The identifiers the expression uses free, and the columns they are
+    /// written as, in lower case; collected only where no variable names are
+    /// declared (`Options::variables`; see `names_environment_variable`).
+    expression_names: HashSet<String>,
 }
 
 impl Converter {
@@ -191,8 +197,10 @@ impl Converter {
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
+            accumulator_names_memo: RefCell::new(HashMap::new()),
             failure_tests: 0,
             two_values_null_test: false,
+            expression_names: HashSet::new(),
             covered_concats: HashSet::new(),
             concat_operands: HashSet::new(),
             // Above any id the parser gives.
@@ -202,6 +210,9 @@ impl Converter {
 
     /// Converts `root`, the whole condition.
     pub(crate) fn run(&mut self, root: &IdedExpr) -> Result<String, Error> {
+        if self.opts.variables.is_empty() {
+            self.expression_names = self.free_names(root);
+        }
         self.mark_whole(root);
         self.mark_top(root);
         self.visit_predicate(root)?;
@@ -220,6 +231,89 @@ impl Converter {
     /// a missing key (Spark's `schema_of_variant(...) = 'VOID'`).
     pub(crate) fn two_values_null_test(&self) -> bool {
         self.two_values_null_test
+    }
+
+    /// The identifiers `root` uses free (not bound by a comprehension inside
+    /// it), and the columns they are written as, in lower case. One pass with
+    /// an explicit stack, so that a deep expression cannot overflow it before
+    /// the depth limit is checked.
+    fn free_names(&self, root: &IdedExpr) -> HashSet<String> {
+        enum Task<'a> {
+            Visit(&'a IdedExpr),
+            Bind(Vec<&'a str>),
+            Unbind(usize),
+        }
+        let mut names = HashSet::new();
+        let mut bound: Vec<&str> = Vec::new();
+        let mut stack = vec![Task::Visit(root)];
+        while let Some(task) = stack.pop() {
+            let e = match task {
+                Task::Visit(e) => e,
+                Task::Bind(vars) => {
+                    bound.extend(vars);
+                    continue;
+                }
+                Task::Unbind(n) => {
+                    bound.truncate(n);
+                    continue;
+                }
+            };
+            match &e.expr {
+                Expr::Ident(name) => {
+                    if !bound.contains(&name.as_str()) {
+                        names.insert(name.to_ascii_lowercase());
+                        if let Some((_, column)) =
+                            self.opts.column_aliases.iter().find(|(n, _)| n == name)
+                        {
+                            names.insert(column.to_ascii_lowercase());
+                        }
+                    }
+                }
+                Expr::Select(s) => stack.push(Task::Visit(&s.operand)),
+                Expr::Call(c) => {
+                    stack.extend(c.args.iter().rev().map(Task::Visit));
+                    stack.extend(c.target.as_deref().map(Task::Visit));
+                }
+                Expr::List(l) => stack.extend(l.elements.iter().map(Task::Visit)),
+                Expr::Map(m) => {
+                    for entry in &m.entries {
+                        match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                stack.push(Task::Visit(&me.key));
+                                stack.push(Task::Visit(&me.value));
+                            }
+                            EntryExpr::StructField(sf) => stack.push(Task::Visit(&sf.value)),
+                        }
+                    }
+                }
+                Expr::Struct(st) => {
+                    for entry in &st.entries {
+                        match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                stack.push(Task::Visit(&me.key));
+                                stack.push(Task::Visit(&me.value));
+                            }
+                            EntryExpr::StructField(sf) => stack.push(Task::Visit(&sf.value)),
+                        }
+                    }
+                }
+                Expr::Comprehension(c) => {
+                    // Popped in reverse: the range and the start in the outer
+                    // scope, then the body with the variables bound.
+                    stack.push(Task::Unbind(bound.len()));
+                    for x in [&c.result, &c.loop_step, &c.loop_cond] {
+                        stack.push(Task::Visit(x));
+                    }
+                    let mut vars = vec![c.iter_var.as_str(), c.accu_var.as_str()];
+                    vars.extend(c.iter_var2.as_deref());
+                    stack.push(Task::Bind(vars));
+                    stack.push(Task::Visit(&c.accu_init));
+                    stack.push(Task::Visit(&c.iter_range));
+                }
+                _ => {}
+            }
+        }
+        names
     }
 
     /// Writes `s`.

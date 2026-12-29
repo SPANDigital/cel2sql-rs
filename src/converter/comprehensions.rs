@@ -3,6 +3,7 @@
 
 use cel::IdedExpr;
 use cel::common::ast::LiteralValue;
+use std::rc::Rc;
 
 use super::{Converter, MAX_COMPREHENSION_DEPTH};
 use crate::ast::{self, Comp, CompKind};
@@ -212,19 +213,35 @@ impl Converter {
         result
     }
 
-    /// Whether `name` is the name of a variable of the environment: a
-    /// declared variable (`Options::variables`), a JSON variable or a column
-    /// of a schema.
+    /// Whether `name` is the name of a variable of the environment, compared
+    /// without regard to ASCII case, as PostgreSQL folds unquoted names: a
+    /// declared variable (`Options::variables`) or a JSON variable. Where no
+    /// variable names are declared, the names the expression itself uses
+    /// stand for them, and not every field of the schemas, so that the SQL
+    /// depends only on the expression and the schemas it reads (SPEC.md,
+    /// "Environments", "Variable names"; "JSON lists", "Names that differ
+    /// only in case").
     pub(crate) fn names_environment_variable(&self, name: &str) -> bool {
-        self.opts.variables.iter().any(|v| v == name)
-            || self.is_json_variable_name(name)
-            || self.find_any_field(name).is_some()
+        let same = |v: &str| v.eq_ignore_ascii_case(name);
+        if self.opts.json_variables.iter().any(|(n, _)| same(n)) {
+            return true;
+        }
+        if self.opts.variables.is_empty() {
+            return self.expression_names.contains(&name.to_ascii_lowercase());
+        }
+        self.opts.variables.iter().any(|v| same(v))
     }
 
     /// Whether the iteration variable `name`, bound by the innermost
-    /// comprehension, has the name of an enclosing iteration variable too.
+    /// comprehension, has the name of an enclosing iteration variable too,
+    /// compared without regard to ASCII case.
     pub(crate) fn shadows_iteration_variable(&self, name: &str) -> bool {
-        self.comprehension_vars.get(name).is_some_and(|&n| n > 1)
+        self.comprehension_vars
+            .iter()
+            .filter(|(v, _)| v.eq_ignore_ascii_case(name))
+            .map(|(_, &n)| n)
+            .sum::<usize>()
+            > 1
     }
 
     /// The result of `map()`/`filter()` as a derived table of its elements:
@@ -776,10 +793,11 @@ impl Converter {
     /// The name of the accumulator of a `filter()` written as `aggregate()`:
     /// `__result__`, or the first of `__result_1__`, `__result_2__`, ... that
     /// is not the iteration variable, an identifier `source` or `pred`
-    /// references (a column, a field of a row), or the variable of an
-    /// enclosing comprehension. A name bound by a comprehension inside them
-    /// is not taken (SPEC.md, "Comprehensions on Spark", "The name of the
-    /// accumulator").
+    /// references (as the column it is written as, a field of a row), or the
+    /// variable of an enclosing comprehension, compared without regard to
+    /// ASCII case, as Spark resolves names. A name bound by a comprehension
+    /// inside them is not taken (SPEC.md, "Comprehensions on Spark", "The
+    /// name of the accumulator").
     fn accumulator_name(&self, source: &IdedExpr, var: &str, pred: &IdedExpr) -> String {
         let candidate = |n: usize| {
             if n == 0 {
@@ -792,11 +810,6 @@ impl Converter {
             || self.has_accumulator_like_name(pred)
             || is_accumulator_like(var)
             || self
-                .opts
-                .column_aliases
-                .iter()
-                .any(|(_, column)| is_accumulator_like(column))
-            || self
                 .comprehension_vars
                 .iter()
                 .any(|(name, &n)| n > 0 && is_accumulator_like(name));
@@ -804,15 +817,18 @@ impl Converter {
             return candidate(0);
         }
         let mut taken = std::collections::HashSet::new();
-        taken.insert(var.to_string());
+        taken.insert(var.to_ascii_lowercase());
         for (name, &n) in &self.comprehension_vars {
             if n > 0 {
-                taken.insert(name.clone());
+                taken.insert(name.to_ascii_lowercase());
             }
         }
-        let mut bound = Vec::new();
         for e in [source, pred] {
-            self.collect_referenced_names(e, &mut bound, &mut taken);
+            taken.extend(
+                self.accumulator_like_names(e)
+                    .iter()
+                    .map(|(n, _)| n.clone()),
+            );
         }
         (0..)
             .map(candidate)
@@ -820,25 +836,30 @@ impl Converter {
             .expect("a free name")
     }
 
-    /// Whether `e`, or a node below it, has an identifier, a field or an
-    /// iteration variable of the form of an accumulator name; memoized by
-    /// node, so that asking at every level of nested `filter()`s stays
-    /// linear.
+    /// The column an identifier is written as: its alias, or itself.
+    fn column_of<'a>(&'a self, name: &'a str) -> &'a str {
+        self.opts
+            .column_aliases
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(name, |(_, column)| column.as_str())
+    }
+
+    /// Whether `e`, or a node below it, has an identifier (or the column it
+    /// is written as), a field or an iteration variable of the form of an
+    /// accumulator name; memoized by node, so that asking at every level of
+    /// nested `filter()`s stays linear.
     fn has_accumulator_like_name(&self, e: &IdedExpr) -> bool {
         if let Some(&found) = self.accumulator_name_memo.borrow().get(&e.id) {
             return found;
         }
         use cel::common::ast::Expr;
         let found = match &e.expr {
-            Expr::Ident(name) => is_accumulator_like(name),
+            Expr::Ident(name) => {
+                is_accumulator_like(name) || is_accumulator_like(self.column_of(name))
+            }
             Expr::Select(s) => {
                 is_accumulator_like(&s.field) || self.has_accumulator_like_name(&s.operand)
-            }
-            Expr::Call(c) => {
-                c.target
-                    .as_deref()
-                    .is_some_and(|t| self.has_accumulator_like_name(t))
-                    || c.args.iter().any(|a| self.has_accumulator_like_name(a))
             }
             Expr::Comprehension(c) => {
                 is_accumulator_like(&c.iter_var)
@@ -853,111 +874,80 @@ impl Converter {
                     .into_iter()
                     .any(|x| self.has_accumulator_like_name(x))
             }
-            Expr::List(l) => l.elements.iter().any(|x| self.has_accumulator_like_name(x)),
-            Expr::Map(m) => m.entries.iter().any(|entry| match &entry.expr {
-                cel::common::ast::EntryExpr::MapEntry(me) => {
-                    self.has_accumulator_like_name(&me.key)
-                        || self.has_accumulator_like_name(&me.value)
-                }
-                cel::common::ast::EntryExpr::StructField(sf) => {
-                    self.has_accumulator_like_name(&sf.value)
-                }
-            }),
-            Expr::Struct(st) => st.entries.iter().any(|entry| match &entry.expr {
-                cel::common::ast::EntryExpr::MapEntry(me) => {
-                    self.has_accumulator_like_name(&me.key)
-                        || self.has_accumulator_like_name(&me.value)
-                }
-                cel::common::ast::EntryExpr::StructField(sf) => {
-                    self.has_accumulator_like_name(&sf.value)
-                }
-            }),
-            _ => false,
+            _ => expr_children(e)
+                .into_iter()
+                .any(|x| self.has_accumulator_like_name(x)),
         };
         self.accumulator_name_memo.borrow_mut().insert(e.id, found);
         found
     }
 
-    /// Adds to `taken` the names of the form of an accumulator name that
-    /// `e` references: identifiers (as the columns they are written as) not
-    /// in `bound`, the names comprehensions inside bind, and fields.
-    fn collect_referenced_names(
-        &self,
-        e: &IdedExpr,
-        bound: &mut Vec<String>,
-        taken: &mut std::collections::HashSet<String>,
-    ) {
-        if !self.has_accumulator_like_name(e)
-            && !self
-                .opts
-                .column_aliases
-                .iter()
-                .any(|(_, column)| is_accumulator_like(column))
-        {
-            return;
+    /// The names of the form of an accumulator name that `e` references
+    /// free: identifiers not bound by a comprehension inside `e` (CEL's
+    /// scoping, by exact name), as the columns they are written as, and
+    /// fields. Each is the SQL name in lower case, with the CEL identifier
+    /// it comes from (`None` for a field). Memoized by node, and a subtree
+    /// with no such name is passed over, so that naming the accumulator at
+    /// every level of nested `filter()`s stays linear; a node with one child
+    /// that has names shares that child's list.
+    fn accumulator_like_names(&self, e: &IdedExpr) -> AccumulatorNames {
+        if !self.has_accumulator_like_name(e) {
+            return Rc::default();
+        }
+        if let Some(found) = self.accumulator_names_memo.borrow().get(&e.id) {
+            return Rc::clone(found);
         }
         use cel::common::ast::Expr;
-        match &e.expr {
+        let found: AccumulatorNames = match &e.expr {
             Expr::Ident(name) => {
-                if !bound.contains(name) {
-                    let column = self
-                        .opts
-                        .column_aliases
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .map_or(name.as_str(), |(_, column)| column.as_str());
-                    taken.insert(column.to_string());
+                let column = self.column_of(name);
+                if is_accumulator_like(column) {
+                    Rc::new(vec![(column.to_ascii_lowercase(), Some(name.clone()))])
+                } else {
+                    Rc::default()
                 }
             }
             Expr::Select(s) => {
-                taken.insert(s.field.clone());
-                self.collect_referenced_names(&s.operand, bound, taken);
+                let operand = self.accumulator_like_names(&s.operand);
+                if is_accumulator_like(&s.field) {
+                    union(Rc::new(vec![(s.field.to_ascii_lowercase(), None)]), operand)
+                } else {
+                    operand
+                }
             }
             Expr::Comprehension(c) => {
-                self.collect_referenced_names(&c.iter_range, bound, taken);
-                self.collect_referenced_names(&c.accu_init, bound, taken);
-                let n = bound.len();
-                bound.push(c.iter_var.clone());
-                if let Some(v) = &c.iter_var2 {
-                    bound.push(v.clone());
-                }
-                bound.push(c.accu_var.clone());
+                let mut body: AccumulatorNames = Rc::default();
                 for x in [&c.loop_cond, &c.loop_step, &c.result] {
-                    self.collect_referenced_names(x, bound, taken);
+                    body = union(body, self.accumulator_like_names(x));
                 }
-                bound.truncate(n);
+                let binds = |n: &str| {
+                    n == c.iter_var || n == c.accu_var || c.iter_var2.as_deref() == Some(n)
+                };
+                if body
+                    .iter()
+                    .any(|(_, ident)| ident.as_deref().is_some_and(binds))
+                {
+                    body = Rc::new(
+                        body.iter()
+                            .filter(|(_, ident)| !ident.as_deref().is_some_and(binds))
+                            .cloned()
+                            .collect(),
+                    );
+                }
+                let outer = union(
+                    self.accumulator_like_names(&c.iter_range),
+                    self.accumulator_like_names(&c.accu_init),
+                );
+                union(outer, body)
             }
-            _ => {
-                use cel::common::ast::{EntryExpr, IdedEntryExpr};
-                let mut children: Vec<&IdedExpr> = Vec::new();
-                fn entry_children<'a>(entries: &'a [IdedEntryExpr], out: &mut Vec<&'a IdedExpr>) {
-                    for entry in entries {
-                        match &entry.expr {
-                            EntryExpr::MapEntry(me) => {
-                                out.push(&me.key);
-                                out.push(&me.value);
-                            }
-                            EntryExpr::StructField(sf) => out.push(&sf.value),
-                        }
-                    }
-                }
-                match &e.expr {
-                    Expr::Call(c) => {
-                        children.extend(c.target.as_deref());
-                        children.extend(c.args.iter());
-                    }
-                    Expr::List(l) => children.extend(l.elements.iter()),
-                    // Map keys and values, and struct field values, are
-                    // written into the SQL too (Spark's struct(...)).
-                    Expr::Map(m) => entry_children(&m.entries, &mut children),
-                    Expr::Struct(st) => entry_children(&st.entries, &mut children),
-                    _ => {}
-                }
-                for x in children {
-                    self.collect_referenced_names(x, bound, taken);
-                }
-            }
-        }
+            _ => expr_children(e).into_iter().fold(Rc::default(), |acc, x| {
+                union(acc, self.accumulator_like_names(x))
+            }),
+        };
+        self.accumulator_names_memo
+            .borrow_mut()
+            .insert(e.id, Rc::clone(&found));
+        found
     }
 
     /// Whether `e` is `map()` or `filter()` written as a higher-order
@@ -1277,6 +1267,8 @@ fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
 /// Whether `name` has the form of a Spark `filter()` accumulator name:
 /// `__result__` or `__result_<n>__`.
 fn is_accumulator_like(name: &str) -> bool {
+    // Compared without regard to ASCII case, as Spark resolves names.
+    let name = name.to_ascii_lowercase();
     name.strip_prefix("__result")
         .and_then(|rest| rest.strip_suffix("__"))
         .is_some_and(|mid| {
@@ -1285,4 +1277,55 @@ fn is_accumulator_like(name: &str) -> bool {
                     .strip_prefix('_')
                     .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         })
+}
+
+/// Names of the form of an accumulator name that a node references: the
+/// SQL name in lower case, and the CEL identifier it comes from (`None` for
+/// a field).
+pub(super) type AccumulatorNames = Rc<Vec<(String, Option<String>)>>;
+
+/// `a` and `b` together; one of them, shared, where the other is empty.
+fn union(a: AccumulatorNames, b: AccumulatorNames) -> AccumulatorNames {
+    if b.is_empty() {
+        return a;
+    }
+    if a.is_empty() {
+        return b;
+    }
+    let mut v = Vec::with_capacity(a.len() + b.len());
+    v.extend(a.iter().cloned());
+    v.extend(b.iter().filter(|x| !a.contains(x)).cloned());
+    Rc::new(v)
+}
+
+/// The children of a call, a list, a map or a struct (map keys and values,
+/// and struct field values, are written into the SQL too: Spark's
+/// `struct(...)`).
+fn expr_children(e: &IdedExpr) -> Vec<&IdedExpr> {
+    use cel::common::ast::{EntryExpr, Expr};
+    let mut out: Vec<&IdedExpr> = Vec::new();
+    let entries = match &e.expr {
+        Expr::Call(c) => {
+            out.extend(c.target.as_deref());
+            out.extend(c.args.iter());
+            return out;
+        }
+        Expr::List(l) => {
+            out.extend(l.elements.iter());
+            return out;
+        }
+        Expr::Map(m) => &m.entries,
+        Expr::Struct(st) => &st.entries,
+        _ => return out,
+    };
+    for entry in entries {
+        match &entry.expr {
+            EntryExpr::MapEntry(me) => {
+                out.push(&me.key);
+                out.push(&me.value);
+            }
+            EntryExpr::StructField(sf) => out.push(&sf.value),
+        }
+    }
+    out
 }
