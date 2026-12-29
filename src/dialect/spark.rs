@@ -567,24 +567,16 @@ impl SqlDialect for Spark {
         keys: &[String],
         _is_jsonb: bool,
     ) -> R {
-        // Spark 4.0 or later: true for a JSON null, false for a missing key.
         let path = keys
             .iter()
             .map(|k| k.replace('\'', "''"))
             .collect::<Vec<_>>()
             .join(".");
-        c.w("is_variant_null(variant_get(parse_json(");
-        base(c)?;
-        c.w(&format!("), '$.{path}'))"));
-        Ok(())
+        write_variant_null_test(c, base, &format!("$.{path}"))
     }
 
     fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
-        // Spark 4.0 or later, as write_json_null_test.
-        c.w("is_variant_null(variant_get(parse_json(");
-        base(c)?;
-        c.w(&format!("), '$[{index}]'))"));
-        Ok(())
+        write_variant_null_test(c, base, &format!("$[{index}]"))
     }
 
     fn json_column_membership_is_null_safe(&self) -> bool {
@@ -822,6 +814,27 @@ impl SqlDialect for Spark {
     fn supports_jsonb(&self) -> bool {
         false
     }
+}
+
+/// The JSON-null test of the value at `path` in `base` (Spark 4.0 or later).
+/// `is_variant_null()` is true for a JSON null and false for a missing key,
+/// which beside a constant takes the `ELSE`; beside another value that can be
+/// null the test must be NULL for a missing key, and is `schema_of_variant()
+/// = 'VOID'` (SPEC.md, "Missing keys and JSON null", "Two values that can be
+/// null").
+fn write_variant_null_test(c: &mut Converter, base: F, path: &str) -> R {
+    let two_values = c.two_values_null_test();
+    c.w(if two_values {
+        "schema_of_variant(variant_get(parse_json("
+    } else {
+        "is_variant_null(variant_get(parse_json("
+    });
+    base(c)?;
+    c.w(&format!("), '{path}'))"));
+    if two_values {
+        c.w(" = 'VOID'");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

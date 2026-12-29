@@ -141,6 +141,8 @@ pub(crate) struct Converter {
     /// Whether a node, or one below it, has a name of the form of the Spark
     /// `filter()` accumulator (`accumulator_name`), by node id.
     accumulator_name_memo: RefCell<HashMap<u64, bool>>,
+    /// `accumulator_like_names` by node id.
+    accumulator_names_memo: RefCell<HashMap<u64, comprehensions::AccumulatorNames>>,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
     /// (SPEC.md, "NULL lists in a concatenation").
     covered_concats: HashSet<u64>,
@@ -150,6 +152,14 @@ pub(crate) struct Converter {
     concat_operands: HashSet<u64>,
     /// The last id given to a node the converter built itself.
     synthetic_id: u64,
+    /// True while writing the JSON-null test of a `dyn` value beside another
+    /// value that can be null, which must be NULL for a missing key (SPEC.md,
+    /// "Missing keys and JSON null", "Two values that can be null").
+    two_values_null_test: bool,
+    /// The identifiers the expression uses free, and the columns they are
+    /// written as, in lower case; collected only where no variable names are
+    /// declared (`Options::variables`; see `names_environment_variable`).
+    expression_names: HashSet<String>,
 }
 
 impl Converter {
@@ -187,7 +197,10 @@ impl Converter {
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
+            accumulator_names_memo: RefCell::new(HashMap::new()),
             failure_tests: 0,
+            two_values_null_test: false,
+            expression_names: HashSet::new(),
             covered_concats: HashSet::new(),
             concat_operands: HashSet::new(),
             // Above any id the parser gives.
@@ -197,6 +210,9 @@ impl Converter {
 
     /// Converts `root`, the whole condition.
     pub(crate) fn run(&mut self, root: &IdedExpr) -> Result<String, Error> {
+        if self.opts.variables.is_empty() {
+            self.expression_names = self.free_names(root);
+        }
         self.mark_whole(root);
         self.mark_top(root);
         self.visit_predicate(root)?;
@@ -209,6 +225,96 @@ impl Converter {
     }
 
     // ---- Output ----
+
+    /// Whether the JSON-null test being written is that of a `dyn` value
+    /// beside another value that can be null: it must be NULL, not FALSE, for
+    /// a missing key (Spark's `schema_of_variant(...) = 'VOID'`).
+    pub(crate) fn two_values_null_test(&self) -> bool {
+        self.two_values_null_test
+    }
+
+    /// The identifiers `root` uses free (not bound by a comprehension inside
+    /// it), and the columns they are written as, in lower case. One pass with
+    /// an explicit stack, so that a deep expression cannot overflow it before
+    /// the depth limit is checked.
+    fn free_names(&self, root: &IdedExpr) -> HashSet<String> {
+        enum Task<'a> {
+            Visit(&'a IdedExpr),
+            Bind(Vec<&'a str>),
+            Unbind(usize),
+        }
+        let mut names = HashSet::new();
+        let mut bound: Vec<&str> = Vec::new();
+        let mut stack = vec![Task::Visit(root)];
+        while let Some(task) = stack.pop() {
+            let e = match task {
+                Task::Visit(e) => e,
+                Task::Bind(vars) => {
+                    bound.extend(vars);
+                    continue;
+                }
+                Task::Unbind(n) => {
+                    bound.truncate(n);
+                    continue;
+                }
+            };
+            match &e.expr {
+                Expr::Ident(name) => {
+                    if !bound.contains(&name.as_str()) {
+                        names.insert(name.to_ascii_lowercase());
+                        if let Some((_, column)) =
+                            self.opts.column_aliases.iter().find(|(n, _)| n == name)
+                        {
+                            names.insert(column.to_ascii_lowercase());
+                        }
+                    }
+                }
+                Expr::Select(s) => stack.push(Task::Visit(&s.operand)),
+                Expr::Call(c) => {
+                    stack.extend(c.args.iter().rev().map(Task::Visit));
+                    stack.extend(c.target.as_deref().map(Task::Visit));
+                }
+                Expr::List(l) => stack.extend(l.elements.iter().map(Task::Visit)),
+                Expr::Map(m) => {
+                    for entry in &m.entries {
+                        match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                stack.push(Task::Visit(&me.key));
+                                stack.push(Task::Visit(&me.value));
+                            }
+                            EntryExpr::StructField(sf) => stack.push(Task::Visit(&sf.value)),
+                        }
+                    }
+                }
+                Expr::Struct(st) => {
+                    for entry in &st.entries {
+                        match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                stack.push(Task::Visit(&me.key));
+                                stack.push(Task::Visit(&me.value));
+                            }
+                            EntryExpr::StructField(sf) => stack.push(Task::Visit(&sf.value)),
+                        }
+                    }
+                }
+                Expr::Comprehension(c) => {
+                    // Popped in reverse: the range and the start in the outer
+                    // scope, then the body with the variables bound.
+                    stack.push(Task::Unbind(bound.len()));
+                    for x in [&c.result, &c.loop_step, &c.loop_cond] {
+                        stack.push(Task::Visit(x));
+                    }
+                    let mut vars = vec![c.iter_var.as_str(), c.accu_var.as_str()];
+                    vars.extend(c.iter_var2.as_deref());
+                    stack.push(Task::Bind(vars));
+                    stack.push(Task::Visit(&c.accu_init));
+                    stack.push(Task::Visit(&c.iter_range));
+                }
+                _ => {}
+            }
+        }
+        names
+    }
 
     /// Writes `s`.
     pub(crate) fn w(&mut self, s: &str) {
@@ -537,9 +643,13 @@ impl Converter {
             }
             if self.is_json_text_access(lhs) && !top {
                 // x in list is false for a JSON null x.
-                return self.write_json_null_guarded(lhs, false, &mut |c: &mut Converter| {
-                    c.relation_in(lhs, rhs, negated, whole, top)
-                });
+                return self.write_json_null_guarded(
+                    lhs,
+                    false,
+                    None,
+                    op::IN,
+                    &mut |c: &mut Converter| c.relation_in(lhs, rhs, negated, whole, top),
+                );
             }
             return self.relation_in(lhs, rhs, negated, whole, top);
         }
@@ -611,6 +721,13 @@ impl Converter {
                     is_not,
                 );
             }
+            // Two values that can be null, one of them a dyn value: the nulls
+            // are compared before the values, wherever the comparison is
+            // (SPEC.md, "Missing keys and JSON null", "Two values that can be
+            // null").
+            if self.two_values_can_be_null(lhs, rhs) {
+                return self.write_two_values_comparison(f, lhs, rhs);
+            }
             // On Spark, an element compared with anything: != everywhere, ==
             // in a lambda in null-safe scope, null-safe and NULL where the
             // other operand fails in CEL (SPEC.md, "Comprehensions on Spark").
@@ -650,9 +767,16 @@ impl Converter {
             if f == op::EQUALS || f == op::NOT_EQUALS {
                 let is_ne = f == op::NOT_EQUALS;
                 if is_ne || !top {
+                    let other = if std::ptr::eq(dyn_value, lhs) {
+                        (rhs, true)
+                    } else {
+                        (lhs, false)
+                    };
                     return self.write_json_null_guarded(
                         dyn_value,
                         is_ne,
+                        self.may_fail(other.0).then_some(other),
+                        f,
                         &mut |c: &mut Converter| c.write_comparison(f, lhs, rhs, sql_op, false),
                     );
                 }
@@ -671,9 +795,16 @@ impl Converter {
                 _ => None,
             };
             if let Some(element) = element.filter(|_| is_ne || !top) {
+                let other = if std::ptr::eq(element, lhs) {
+                    (rhs, true)
+                } else {
+                    (lhs, false)
+                };
                 return self.write_json_index_null_guarded(
                     element,
                     is_ne,
+                    self.may_fail(other.0).then_some(other),
+                    f,
                     &mut |c: &mut Converter| c.write_comparison(f, lhs, rhs, sql_op, false),
                 );
             }
@@ -839,17 +970,20 @@ impl Converter {
         ))
     }
 
-    /// `CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison> END`.
-    fn write_json_null_guarded(&mut self, value: &IdedExpr, if_null: bool, comparison: F) -> R {
-        let (base, keys, is_jsonb) = self.json_value_path(value);
+    /// `CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison> END`,
+    /// with `AND e IS NOT NULL` in the condition where the other operand `e`
+    /// may fail (`other`: `e`, and whether it is the right operand of `f`).
+    fn write_json_null_guarded(
+        &mut self,
+        value: &IdedExpr,
+        if_null: bool,
+        other: Option<(&IdedExpr, bool)>,
+        f: &str,
+        comparison: F,
+    ) -> R {
         self.w("CASE WHEN ");
-        let d = self.d;
-        d.write_json_null_test(
-            self,
-            &mut |c: &mut Converter| c.write_json_base(&base),
-            &keys,
-            is_jsonb,
-        )?;
+        self.write_json_value_null_test(value)?;
+        self.write_present_test(value, other, f)?;
         self.w(if if_null {
             " THEN TRUE ELSE "
         } else {
@@ -858,6 +992,108 @@ impl Converter {
         comparison(self)?;
         self.w(" END");
         Ok(())
+    }
+
+    /// The JSON-null test of `value`, a `dyn` JSON value read by a path.
+    fn write_json_value_null_test(&mut self, value: &IdedExpr) -> R {
+        let (base, keys, is_jsonb) = self.json_value_path(value);
+        let d = self.d;
+        d.write_json_null_test(
+            self,
+            &mut |c: &mut Converter| c.write_json_base(&base),
+            &keys,
+            is_jsonb,
+        )
+    }
+
+    /// ` AND e IS NOT NULL` of the other operand `e` of a `dyn` value, where
+    /// it may fail: the JSON-null branch is taken only where `e` is present
+    /// (SPEC.md, "Missing keys and JSON null", "Beside an operand that may
+    /// fail").
+    pub(super) fn write_present_test(
+        &mut self,
+        value: &IdedExpr,
+        other: Option<(&IdedExpr, bool)>,
+        f: &str,
+    ) -> R {
+        let Some((e, right)) = other else {
+            return Ok(());
+        };
+        self.w(" AND ");
+        self.write_comparison_operand(e, value, false, Some(f), right)?;
+        self.w(" IS NOT NULL");
+        Ok(())
+    }
+
+    /// Whether `e` is a `dyn` value, which may be JSON null or missing: a
+    /// field of a JSON value, or an element of a JSON list whose type says
+    /// nothing of its elements, read by an index.
+    fn is_dyn_value(&self, e: &IdedExpr) -> bool {
+        self.is_json_text_access(e) || self.is_untyped_json_list_index(e)
+    }
+
+    /// Whether `lhs` and `rhs` are both values that can be null, a `dyn`
+    /// value or a column (SPEC.md, "NULL columns"), and one of them is a
+    /// `dyn` value.
+    fn two_values_can_be_null(&self, lhs: &IdedExpr, rhs: &IdedExpr) -> bool {
+        let (l_dyn, r_dyn) = (self.is_dyn_value(lhs), self.is_dyn_value(rhs));
+        (l_dyn && (r_dyn || self.is_null_column(rhs))) || (r_dyn && self.is_null_column(lhs))
+    }
+
+    /// Whether `e`, compared with a `dyn` value, may fail but is never null
+    /// in CEL: anything but a literal, a list or map literal, a column or a
+    /// `dyn` value (a value of a `map<K,V>` variable, arithmetic, a call, an
+    /// index). Its SQL is NULL only where CEL fails.
+    fn may_fail(&self, e: &IdedExpr) -> bool {
+        ast::literal(e).is_none()
+            && ast::list(e).is_none()
+            && !matches!(e.expr, Expr::Map(_) | Expr::Struct(_))
+            && !self.is_null_column(e)
+            && !self.is_dyn_value(e)
+    }
+
+    /// The null test of a value that can be null: the JSON-null test of a
+    /// `dyn` value, TRUE for JSON null, FALSE for another value and NULL for
+    /// a missing key; `c IS NULL` of a column.
+    fn write_value_null_test(&mut self, e: &IdedExpr, f: &str, right: bool, other: &IdedExpr) -> R {
+        if self.is_untyped_json_list_index(e) || self.is_json_text_access(e) {
+            let saved = std::mem::replace(&mut self.two_values_null_test, true);
+            let result = if self.is_untyped_json_list_index(e) {
+                self.write_json_index_null_test_of(e)
+            } else {
+                self.write_json_value_null_test(e)
+            };
+            self.two_values_null_test = saved;
+            return result;
+        }
+        self.write_comparison_operand(e, other, false, Some(f), right)?;
+        self.w(" IS NULL");
+        Ok(())
+    }
+
+    /// `a == b` of two values that can be null, one a `dyn` value: `CASE
+    /// WHEN Na OR Nb THEN Na AND Nb ELSE a = b END`, and for `!=` `CASE WHEN
+    /// Na OR Nb THEN NOT (Na AND Nb) ELSE a != b END`, the `ELSE` with the
+    /// plain operators (SPEC.md, "Missing keys and JSON null", "Two values
+    /// that can be null"). Each null test is written twice.
+    fn write_two_values_comparison(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+        let sql_op = sql_comparison(f)
+            .ok_or_else(|| Error::UnsupportedExpression(format!("unsupported operator {f}")))?;
+        let is_ne = f == op::NOT_EQUALS;
+        self.deeper(|c| {
+            c.w("CASE WHEN ");
+            c.write_value_null_test(lhs, f, false, rhs)?;
+            c.w(" OR ");
+            c.write_value_null_test(rhs, f, true, lhs)?;
+            c.w(if is_ne { " THEN NOT (" } else { " THEN " });
+            c.write_value_null_test(lhs, f, false, rhs)?;
+            c.w(" AND ");
+            c.write_value_null_test(rhs, f, true, lhs)?;
+            c.w(if is_ne { ") ELSE " } else { " ELSE " });
+            c.write_comparison(f, lhs, rhs, sql_op, false)?;
+            c.w(" END");
+            Ok(())
+        })
     }
 
     /// `lhs <sql_op> rhs`. A JSON value read as text compared with a number

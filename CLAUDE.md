@@ -75,10 +75,21 @@ and Python's schema-based decisions (`_converter.py`):
   of `write_json_array_in_concat`; `has_typed_json_arrays`). A
   comprehension's list is read with its own variable hidden
   (`with_var_hidden`); PostgreSQL aliases `AS v(v)` where `v` names an
-  environment variable (`names_environment_variable`) or an enclosing
-  iteration variable (`shadows_iteration_variable`). `==`/`!=` of an
+  environment variable (`names_environment_variable`: `Options::variables`
+  and JSON variables, or without declared names the expression's own free
+  names, `expression_names`, never every schema field) or an enclosing
+  iteration variable (`shadows_iteration_variable`), compared without
+  regard to ASCII case. `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
+  Beside an operand that may fail (`may_fail`: not a literal, a column or a
+  `dyn` value) the JSON-null branch adds `AND e IS NOT NULL`
+  (`write_present_test`). Two values that can be null, a `dyn` value
+  (`is_dyn_value`) beside another or a column, take `CASE WHEN Na OR Nb
+  THEN [NOT (]Na AND Nb[)] ELSE a op b END` wherever they are
+  (`two_values_can_be_null`, `write_two_values_comparison`); there Spark's
+  null test is `schema_of_variant(...) = 'VOID'`
+  (`Converter::two_values_null_test`).
   An untyped repeated JSON column in a concatenation is refused like `dyn`.
 - `+` (`may_give_string`): concatenation where an operand may give a
   string, a column declared with a text type (`schema::is_text_type`, the
@@ -171,9 +182,11 @@ and Python's schema-based decisions (`_converter.py`):
   text and the time stay linear in the nesting. Where `T` is unknown
   (`spark_element_type_is_unknown`: a `dyn` list, an untyped repeated JSON
   column) the start is `slice(L, 1, 0)`. The accumulator is the first free
-  name (`accumulator_name`): a memoized scan (`has_accumulator_like_name`)
-  finds no `__result*__` name in nearly every case, and only then are the
-  names of `L` and `p` collected.
+  name, compared without regard to ASCII case (`accumulator_name`): a
+  memoized scan (`has_accumulator_like_name`, an aliased column counted
+  only where its identifier is used) finds no `__result*__` name in nearly
+  every case, and only then are the names of `L` and `p` read, from a list
+  memoized per node (`accumulator_like_names`).
   List indexes are `get(L, i)`; zone accessors `from_utc_timestamp`.
 
 ## Running
