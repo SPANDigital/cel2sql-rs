@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Changed
 
 - The conformance suite is v0.23.1. **SQL text change:** in the guard of
