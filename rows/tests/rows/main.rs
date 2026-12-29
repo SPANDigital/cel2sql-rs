@@ -65,7 +65,10 @@ fn env(name: &str) -> Option<String> {
 /// "Tested engines").
 fn image(var: &str, engine: &str, default: &str) -> (String, String) {
     let default = match (
-        env(&format!("CEL2SQL_CONFORMANCE_{}_VERSION", engine.to_ascii_uppercase())),
+        env(&format!(
+            "CEL2SQL_CONFORMANCE_{}_VERSION",
+            engine.to_ascii_uppercase()
+        )),
         default.rsplit_once(':'),
     ) {
         (Some(version), Some((name, _))) => format!("{name}:{}", version.trim()),

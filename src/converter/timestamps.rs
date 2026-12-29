@@ -278,6 +278,9 @@ impl Converter {
         args: &[IdedExpr],
         arithmetic_operand: bool,
     ) -> R {
+        if self.is_duration_value(obj) {
+            return self.write_duration_accessor(obj, method, arithmetic_operand);
+        }
         let tz_arg = args.first();
         let wrap = arithmetic_operand && self.accessor_is_compound(method, tz_arg.is_some())?;
         if wrap {
@@ -303,6 +306,68 @@ impl Converter {
             }
             None => self.write_accessor(method, &mut write_obj, None)?,
         }
+        if wrap {
+            self.w(")");
+        }
+        Ok(())
+    }
+
+    /// An accessor of a duration: its total length in the unit, truncated
+    /// toward zero (SPEC.md, "Duration accessors"); refused where a
+    /// duration is not a value. As an operand of arithmetic, in parentheses
+    /// where it is more than one term.
+    fn write_duration_accessor(
+        &mut self,
+        obj: &IdedExpr,
+        method: &str,
+        arithmetic_operand: bool,
+    ) -> R {
+        let micros = match method {
+            "getHours" => 3_600_000_000,
+            "getMinutes" => 60_000_000,
+            "getSeconds" => 1_000_000,
+            "getMilliseconds" => 1_000,
+            _ => {
+                return Err(Error::UnsupportedExpression(format!(
+                    "{method}() is not an accessor of a duration"
+                )));
+            }
+        };
+        let d = self.d;
+        if !d.supports_duration_values() {
+            return Err(self.duration_value_error());
+        }
+        let wrap = arithmetic_operand && {
+            let start = self.len();
+            d.write_duration_total(
+                self,
+                &mut |c: &mut Converter| {
+                    c.w("x");
+                    Ok(())
+                },
+                micros,
+            )?;
+            let probe = self.take_from(start);
+            util::has_top_level_operator(&probe)
+        };
+        if wrap {
+            self.w("(");
+        }
+        // The duration is an operand of + on BigQuery and Spark.
+        let parens = ast::is_binary_or_ternary(obj);
+        d.write_duration_total(
+            self,
+            &mut |c: &mut Converter| {
+                if parens && !c.d.duration_total_takes_bare_operand() {
+                    c.w("(");
+                    c.visit(obj)?;
+                    c.w(")");
+                    return Ok(());
+                }
+                c.visit(obj)
+            },
+            micros,
+        )?;
         if wrap {
             self.w(")");
         }

@@ -595,6 +595,18 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        false
+    }
+
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        // The same in any session time zone.
+        c.w("unix_micros(timestamp_micros(0) + ");
+        d(c)?;
+        c.w(&format!(") div {micros}"));
+        Ok(())
+    }
+
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R {
         let (open, close) = match part {
             // dayofweek() is 1 for Sunday; CEL's is 0.

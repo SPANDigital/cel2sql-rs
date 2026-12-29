@@ -51,18 +51,6 @@
 - id: comprehensions/filter_not_equals_missing_key
   dialects: [spark]
   reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
-- id: durations/duration_getMinutes_total
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
-- id: durations/duration_getSeconds_total
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
-- id: durations/duration_getMilliseconds_total
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
-- id: durations/timestamp_difference_getHours
-  dialects: [postgresql, duckdb, bigquery, spark]
-  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
 - id: json/json_repeated_list_all_null
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
   reason: 'Suite v0.22.0. Real: repeated JSON field product.notes is not guarded for all()/exists()/membership away from the top, so rows 4-7 (NULL notes) are selected (SPEC.md "NULL list columns").'

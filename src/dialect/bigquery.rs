@@ -387,6 +387,17 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        false
+    }
+
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        c.w("DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + ");
+        d(c)?;
+        c.w(&format!("), {micros})"));
+        Ok(())
+    }
+
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R {
         // DAYOFWEEK is 1 for Sunday; CEL's is 0.
         let day_of_week = part == "DOW";

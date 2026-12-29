@@ -606,6 +606,31 @@ pub(crate) trait SqlDialect: Sync {
     /// A timestamp accessor's field, `part` such as `MONTH` or `DOW`.
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R;
 
+    /// A duration accessor (`getHours()` ...): the total length of the
+    /// duration `d` in units of `micros` microseconds, truncated toward zero
+    /// (SPEC.md, "Duration accessors"). PostgreSQL and DuckDB:
+    /// `TRUNC(EXTRACT(EPOCH FROM d) / n)`. Only called where
+    /// [`SqlDialect::supports_duration_values`].
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        c.w("TRUNC(EXTRACT(EPOCH FROM ");
+        d(c)?;
+        c.w(")");
+        match micros {
+            1_000_000 => {}
+            m if m < 1_000_000 => c.w(&format!(" * {}", 1_000_000 / m)),
+            m => c.w(&format!(" / {}", m / 1_000_000)),
+        }
+        c.w(")");
+        Ok(())
+    }
+
+    /// Whether [`SqlDialect::write_duration_total`] writes its duration as a
+    /// function argument (`EXTRACT(EPOCH FROM a - b)`), which takes no
+    /// parentheses; false where it is an operand of `+`.
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        true
+    }
+
     fn write_timestamp_arithmetic(&self, c: &mut Converter, op: &str, ts: F, dur: F) -> R {
         ts(c)?;
         c.w(" ");
