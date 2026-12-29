@@ -328,6 +328,45 @@ impl Converter {
         Ok(true)
     }
 
+    /// For `obj[i]` from [`Converter::is_untyped_json_list_index`]: `CASE
+    /// WHEN <element is JSON null> THEN <if_null> ELSE <comparison> END`. The
+    /// element is a `dyn` value, and an index is a path step like a key
+    /// (SPEC.md, "Missing keys and JSON null").
+    pub(super) fn write_json_index_null_guarded(
+        &mut self,
+        e: &IdedExpr,
+        if_null: bool,
+        comparison: F,
+    ) -> R {
+        let (root_node, parts, root_is_column, index) = self
+            .json_list_index_source(e)
+            .expect("an index into a list held in JSON");
+        for part in &parts {
+            util::validate_field_name(part)?;
+        }
+        let is_jsonb = ast::binary(e, op::INDEX)
+            .and_then(|(obj, _)| self.json_array_source(obj, true))
+            .is_some_and(|src| src.is_jsonb);
+        let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
+        let d = self.d;
+        self.w("CASE WHEN ");
+        d.write_json_index_null_test(
+            self,
+            &mut |c: &mut Converter| c.write_json_base(&base),
+            &keys,
+            index,
+            is_jsonb,
+        )?;
+        self.w(if if_null {
+            " THEN TRUE ELSE "
+        } else {
+            " THEN FALSE ELSE "
+        });
+        comparison(self)?;
+        self.w(" END");
+        Ok(())
+    }
+
     /// The CEL element type of a list held in JSON, where it is declared:
     /// `T` of a JSON variable's `list<T>` values, or the element type of a
     /// repeated JSON column (`string` for a text type, `dyn` for JSON or
@@ -353,10 +392,12 @@ impl Converter {
         }
         let field = self.schema(root)?.find_field(&src.parts[0])?;
         let t = field.element_type.trim().to_ascii_lowercase();
+        if crate::schema::is_text_type(&t) {
+            return Some("string".to_string());
+        }
         Some(
             match t.as_str() {
                 "" | "json" | "jsonb" | "nested" | "dyn" => "dyn",
-                "text" | "string" | "varchar" => "string",
                 "int" | "integer" | "bigint" | "int64" => "int",
                 "double" | "float" | "real" | "float64" | "numeric" => "double",
                 "bool" | "boolean" => "bool",

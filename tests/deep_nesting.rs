@@ -192,6 +192,26 @@ fn deep_parentheses_and_arithmetic() {
     check("field chains", |n| format!("a{} > 0", ".b".repeat(n)), 75);
 }
 
+/// Parentheses are not nodes of CEL's syntax tree and do not count toward
+/// the depth limit: 120 redundant pairs around a shallow expression convert
+/// on every dialect (conformance SPEC.md, "Limits";
+/// `limits/redundant_parentheses_beyond_depth_converts`).
+#[test]
+fn redundant_parentheses_past_the_depth_limit_convert() {
+    on_small_stack(|| {
+        let cel = format!("{}age{} > 1", "(".repeat(120), ")".repeat(120));
+        for dialect in DIALECTS {
+            let options = Options::new().dialect(dialect);
+            assert_eq!(convert(&cel, &options).unwrap(), "age > 1", "{dialect:?}");
+            assert_eq!(
+                convert_parameterized(&cel, &options).unwrap(),
+                convert_parameterized("age > 1", &options).unwrap(),
+                "{dialect:?}"
+            );
+        }
+    });
+}
+
 #[test]
 fn nesting_past_the_parser_limit_is_limit_exceeded() {
     on_small_stack(|| {

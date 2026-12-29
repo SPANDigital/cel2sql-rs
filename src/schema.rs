@@ -70,6 +70,30 @@ impl FieldSchema {
     }
 }
 
+/// Whether a declared type name is of the text family, a CEL `string`
+/// (SPEC.md, "Addition and concatenation", "Columns of the text family"):
+/// compared without regard to case, with any argument in parentheses
+/// (`varchar(255)`) ignored. An empty name is not.
+pub(crate) fn is_text_type(type_name: &str) -> bool {
+    let t = type_name.trim().to_ascii_lowercase();
+    let base = t.split('(').next().unwrap_or_default();
+    let base = base.split_whitespace().collect::<Vec<_>>().join(" ");
+    matches!(
+        base.as_str(),
+        "string"
+            | "text"
+            | "varchar"
+            | "char"
+            | "character"
+            | "character varying"
+            | "bpchar"
+            | "tinytext"
+            | "mediumtext"
+            | "longtext"
+            | "keyword"
+    )
+}
+
 /// The fields of one table, looked up by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Schema {

@@ -293,10 +293,9 @@ impl Converter {
                             d.display_name()
                         )));
                     }
-                    // A dyn variable: nothing says what its elements are. A
-                    // repeated JSON column with no element type keeps its
-                    // elements as text, as membership reads them.
-                    Some(_) if self.is_json_list_variable(e) => {
+                    // A dyn variable, or a repeated JSON column with no
+                    // element type: nothing says what its elements are.
+                    Some(_) => {
                         return Err(Error::UnsupportedDialectFeature(format!(
                             "a concatenation with a JSON list whose element type is not declared is not supported by {}: a native array needs one",
                             d.display_name()
@@ -306,11 +305,13 @@ impl Converter {
                 }
             }
             let is_jsonb = src.is_jsonb;
+            let column = self.repeated_json_column(e).is_some();
             return d.write_json_array_in_concat(
                 self,
                 &mut |c: &mut Converter| c.write_json_array(&src, true),
                 is_jsonb,
                 number.as_deref(),
+                column,
             );
         }
         if d.list_concat_operands_are_arguments() {

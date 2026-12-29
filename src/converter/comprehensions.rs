@@ -212,10 +212,19 @@ impl Converter {
         result
     }
 
-    /// Whether `name` is the name of a variable of the environment: a JSON
-    /// variable or a column of a schema.
+    /// Whether `name` is the name of a variable of the environment: a
+    /// declared variable (`Options::variables`), a JSON variable or a column
+    /// of a schema.
     pub(crate) fn names_environment_variable(&self, name: &str) -> bool {
-        self.is_json_variable_name(name) || self.find_any_field(name).is_some()
+        self.opts.variables.iter().any(|v| v == name)
+            || self.is_json_variable_name(name)
+            || self.find_any_field(name).is_some()
+    }
+
+    /// Whether the iteration variable `name`, bound by the innermost
+    /// comprehension, has the name of an enclosing iteration variable too.
+    pub(crate) fn shadows_iteration_variable(&self, name: &str) -> bool {
+        self.comprehension_vars.get(name).is_some_and(|&n| n > 1)
     }
 
     /// The result of `map()`/`filter()` as a derived table of its elements:
@@ -274,6 +283,15 @@ impl Converter {
             self.w(" IS NOT NULL THEN ");
             return Ok(true);
         }
+        // map() or filter() of a list that may be NULL: its subquery gives
+        // no rows there, and the guard is T(r) of the list it reads
+        // (SPEC.md, "NULL lists in a concatenation").
+        if self.is_built_list_over_null_list(source) {
+            self.w("CASE WHEN ");
+            self.write_list_null_test(source)?;
+            self.w(" THEN ");
+            return Ok(true);
+        }
         Ok(false)
     }
 
@@ -281,6 +299,13 @@ impl Converter {
         self.json_key_list(source).is_some()
             || (self.is_native_list_column(source) && self.d.list_columns_can_be_null())
             || self.repeated_json_column(source).is_some()
+            || self.is_built_list_over_null_list(source)
+    }
+
+    /// Whether `source` is `map()` or `filter()` of a list with a NULL test.
+    fn is_built_list_over_null_list(&self, source: &IdedExpr) -> bool {
+        ast::comprehension(source).is_some_and(|c| c.kind.gives_list())
+            && self.has_list_null_test(source)
     }
 
     /// `exists()` or `all()` (SPEC.md, "Missing keys and JSON null").
@@ -519,20 +544,29 @@ impl Converter {
                     return Ok(());
                 }
                 let element_type = self.spark_element_type(source);
+                let unknown_type = self.spark_element_type_is_unknown(source);
+                let accu = self.accumulator_name(source, var, pred);
                 let written = self.take_from(start);
                 let list = &written["filter(".len()..list_end - start];
                 let p = &written[pred_start - start..written.len() - 1];
                 self.w("aggregate(");
                 self.w(list);
-                self.w(", CAST(array() AS ARRAY<");
-                self.w(element_type);
-                self.w(">), (__result__, ");
-                self.w(var);
-                self.w(") -> CASE ");
+                if unknown_type {
+                    // An empty array of the type of L, whatever it is, and
+                    // NULL for a NULL L.
+                    self.w(", slice(");
+                    self.w(list);
+                    self.w(", 1, 0)");
+                } else {
+                    self.w(", CAST(array() AS ARRAY<");
+                    self.w(element_type);
+                    self.w(">)");
+                }
+                self.w(&format!(", ({accu}, {var}) -> CASE "));
                 self.w(p);
-                self.w(" WHEN TRUE THEN concat(__result__, array(");
-                self.w(var);
-                self.w(")) WHEN FALSE THEN __result__ END)");
+                self.w(&format!(
+                    " WHEN TRUE THEN concat({accu}, array({var})) WHEN FALSE THEN {accu} END)"
+                ));
                 Ok(())
             }
             CompKind::Map | CompKind::MapFilter => {
@@ -708,6 +742,205 @@ impl Converter {
             "double" | "float" | "real" | "float64" | "double precision" => "DOUBLE",
             "bool" | "boolean" => "BOOLEAN",
             _ => "STRING",
+        }
+    }
+
+    /// Whether nothing says what the elements of the list `source` are, for
+    /// the start of a `filter()` written as `aggregate()`: a `dyn` variable,
+    /// a `dyn` list under a JSON column, or a repeated JSON column with no
+    /// element type (SPEC.md, "Comprehensions on Spark", "The start value
+    /// when `T` is not known").
+    fn spark_element_type_is_unknown(&self, source: &IdedExpr) -> bool {
+        if self.json_array_source(source, false).is_none() {
+            return false;
+        }
+        match self.json_list_element_type(source).as_deref() {
+            None => true,
+            Some("dyn") => {
+                // A repeated JSON column of objects says what they are.
+                let objects = self.repeated_json_column(source).is_some()
+                    && ast::select(source)
+                        .and_then(|(obj, field)| self.schema(ast::ident(obj)?)?.find_field(field))
+                        .is_some_and(|f| {
+                            matches!(
+                                f.element_type.trim().to_ascii_lowercase().as_str(),
+                                "json" | "jsonb" | "nested"
+                            )
+                        });
+                !objects
+            }
+            Some(_) => false,
+        }
+    }
+
+    /// The name of the accumulator of a `filter()` written as `aggregate()`:
+    /// `__result__`, or the first of `__result_1__`, `__result_2__`, ... that
+    /// is not the iteration variable, an identifier `source` or `pred`
+    /// references (a column, a field of a row), or the variable of an
+    /// enclosing comprehension. A name bound by a comprehension inside them
+    /// is not taken (SPEC.md, "Comprehensions on Spark", "The name of the
+    /// accumulator").
+    fn accumulator_name(&self, source: &IdedExpr, var: &str, pred: &IdedExpr) -> String {
+        let candidate = |n: usize| {
+            if n == 0 {
+                "__result__".to_string()
+            } else {
+                format!("__result_{n}__")
+            }
+        };
+        let has_names = self.has_accumulator_like_name(source)
+            || self.has_accumulator_like_name(pred)
+            || is_accumulator_like(var)
+            || self
+                .opts
+                .column_aliases
+                .iter()
+                .any(|(_, column)| is_accumulator_like(column))
+            || self
+                .comprehension_vars
+                .iter()
+                .any(|(name, &n)| n > 0 && is_accumulator_like(name));
+        if !has_names {
+            return candidate(0);
+        }
+        let mut taken = std::collections::HashSet::new();
+        taken.insert(var.to_string());
+        for (name, &n) in &self.comprehension_vars {
+            if n > 0 {
+                taken.insert(name.clone());
+            }
+        }
+        let mut bound = Vec::new();
+        for e in [source, pred] {
+            self.collect_referenced_names(e, &mut bound, &mut taken);
+        }
+        (0..)
+            .map(candidate)
+            .find(|name| !taken.contains(name))
+            .expect("a free name")
+    }
+
+    /// Whether `e`, or a node below it, has an identifier, a field or an
+    /// iteration variable of the form of an accumulator name; memoized by
+    /// node, so that asking at every level of nested `filter()`s stays
+    /// linear.
+    fn has_accumulator_like_name(&self, e: &IdedExpr) -> bool {
+        if let Some(&found) = self.accumulator_name_memo.borrow().get(&e.id) {
+            return found;
+        }
+        use cel::common::ast::Expr;
+        let found = match &e.expr {
+            Expr::Ident(name) => is_accumulator_like(name),
+            Expr::Select(s) => {
+                is_accumulator_like(&s.field) || self.has_accumulator_like_name(&s.operand)
+            }
+            Expr::Call(c) => {
+                c.target
+                    .as_deref()
+                    .is_some_and(|t| self.has_accumulator_like_name(t))
+                    || c.args.iter().any(|a| self.has_accumulator_like_name(a))
+            }
+            Expr::Comprehension(c) => {
+                is_accumulator_like(&c.iter_var)
+                    || c.iter_var2.as_deref().is_some_and(is_accumulator_like)
+                    || [
+                        &c.iter_range,
+                        &c.accu_init,
+                        &c.loop_cond,
+                        &c.loop_step,
+                        &c.result,
+                    ]
+                    .into_iter()
+                    .any(|x| self.has_accumulator_like_name(x))
+            }
+            Expr::List(l) => l.elements.iter().any(|x| self.has_accumulator_like_name(x)),
+            Expr::Map(m) => m.entries.iter().any(|entry| match &entry.expr {
+                cel::common::ast::EntryExpr::MapEntry(me) => {
+                    self.has_accumulator_like_name(&me.key)
+                        || self.has_accumulator_like_name(&me.value)
+                }
+                cel::common::ast::EntryExpr::StructField(sf) => {
+                    self.has_accumulator_like_name(&sf.value)
+                }
+            }),
+            Expr::Struct(st) => st.entries.iter().any(|entry| match &entry.expr {
+                cel::common::ast::EntryExpr::MapEntry(me) => {
+                    self.has_accumulator_like_name(&me.key)
+                        || self.has_accumulator_like_name(&me.value)
+                }
+                cel::common::ast::EntryExpr::StructField(sf) => {
+                    self.has_accumulator_like_name(&sf.value)
+                }
+            }),
+            _ => false,
+        };
+        self.accumulator_name_memo.borrow_mut().insert(e.id, found);
+        found
+    }
+
+    /// Adds to `taken` the names of the form of an accumulator name that
+    /// `e` references: identifiers (as the columns they are written as) not
+    /// in `bound`, the names comprehensions inside bind, and fields.
+    fn collect_referenced_names(
+        &self,
+        e: &IdedExpr,
+        bound: &mut Vec<String>,
+        taken: &mut std::collections::HashSet<String>,
+    ) {
+        if !self.has_accumulator_like_name(e)
+            && !self
+                .opts
+                .column_aliases
+                .iter()
+                .any(|(_, column)| is_accumulator_like(column))
+        {
+            return;
+        }
+        use cel::common::ast::Expr;
+        match &e.expr {
+            Expr::Ident(name) => {
+                if !bound.contains(name) {
+                    let column = self
+                        .opts
+                        .column_aliases
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map_or(name.as_str(), |(_, column)| column.as_str());
+                    taken.insert(column.to_string());
+                }
+            }
+            Expr::Select(s) => {
+                taken.insert(s.field.clone());
+                self.collect_referenced_names(&s.operand, bound, taken);
+            }
+            Expr::Comprehension(c) => {
+                self.collect_referenced_names(&c.iter_range, bound, taken);
+                self.collect_referenced_names(&c.accu_init, bound, taken);
+                let n = bound.len();
+                bound.push(c.iter_var.clone());
+                if let Some(v) = &c.iter_var2 {
+                    bound.push(v.clone());
+                }
+                bound.push(c.accu_var.clone());
+                for x in [&c.loop_cond, &c.loop_step, &c.result] {
+                    self.collect_referenced_names(x, bound, taken);
+                }
+                bound.truncate(n);
+            }
+            _ => {
+                let mut children = Vec::new();
+                match &e.expr {
+                    Expr::Call(c) => {
+                        children.extend(c.target.as_deref());
+                        children.extend(c.args.iter());
+                    }
+                    Expr::List(l) => children.extend(l.elements.iter()),
+                    _ => {}
+                }
+                for x in children {
+                    self.collect_referenced_names(x, bound, taken);
+                }
+            }
         }
     }
 
@@ -1023,4 +1256,17 @@ fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
         });
     }
     found
+}
+
+/// Whether `name` has the form of a Spark `filter()` accumulator name:
+/// `__result__` or `__result_<n>__`.
+fn is_accumulator_like(name: &str) -> bool {
+    name.strip_prefix("__result")
+        .and_then(|rest| rest.strip_suffix("__"))
+        .is_some_and(|mid| {
+            mid.is_empty()
+                || mid
+                    .strip_prefix('_')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
 }

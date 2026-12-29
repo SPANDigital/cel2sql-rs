@@ -369,9 +369,9 @@ fn schema_field(raw: &Yaml) -> FieldSchema {
     let flag = |k: &str| get(raw, k).and_then(Yaml::as_bool).unwrap_or(false);
     let mut f = FieldSchema::new(
         string(get(raw, "name").expect("schema field name")),
-        get(raw, "type")
-            .map(string)
-            .unwrap_or_else(|| "text".into()),
+        // No declared type: the schema does not say (SPEC.md, "Addition
+        // and concatenation": such a column is not a string).
+        get(raw, "type").map(string).unwrap_or_default(),
     );
     f.repeated = flag("repeated");
     f.is_json = flag("json");
@@ -392,7 +392,11 @@ fn schema_field(raw: &Yaml) -> FieldSchema {
 ///   its values, and every `dyn` variable, with no value type.
 pub fn build_options(suite: &Suite, env_name: &str, dialect: Dialect) -> Options {
     let env = &suite.environments[env_name];
-    let mut options = Options::new().dialect(dialect);
+    // Every declared variable, used or not (SPEC.md, "JSON lists": the
+    // PostgreSQL column name of an iteration variable).
+    let mut options = Options::new()
+        .dialect(dialect)
+        .variables(env.variables.iter().map(|(name, _)| name.clone()));
     for (name, t) in &env.variables {
         if t.trim().starts_with("map<") {
             options = options.json_variable(name, Some(&map_value_type(t)));

@@ -33,6 +33,7 @@ impl SqlDialect for Postgres {
         array: F,
         is_jsonb: bool,
         number: Option<&str>,
+        _column: bool,
     ) -> R {
         // The elements as text, as JSON membership reads them; the
         // concatenation's guard makes a NULL list NULL. A list of numbers
@@ -328,6 +329,28 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
+    fn write_json_index_null_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[String],
+        index: i64,
+        is_jsonb: bool,
+    ) -> R {
+        c.w(if is_jsonb {
+            "jsonb_typeof("
+        } else {
+            "json_typeof("
+        });
+        if keys.is_empty() {
+            base(c)?;
+        } else {
+            self.json_path_steps(c, base, keys, false)?;
+        }
+        c.w(&format!("->{index}) = 'null'"));
+        Ok(())
+    }
+
     fn write_json_array_elements(
         &self,
         c: &mut Converter,
@@ -514,10 +537,11 @@ impl SqlDialect for Postgres {
         c.w(iter_var);
         // The functions name their column `value`, and the alias names only
         // the row: where the variable has the name of a variable of the
-        // environment, the alias names the column too, so that the name
-        // finds the element and not the outer column (SPEC.md, "JSON
-        // lists", "An iteration variable with the name of a variable").
-        if c.names_environment_variable(iter_var) {
+        // environment, or of an enclosing iteration variable, the alias
+        // names the column too, so that the name finds the element and not
+        // the outer column or row (SPEC.md, "JSON lists", "An iteration
+        // variable with the name of a variable").
+        if c.names_environment_variable(iter_var) || c.shadows_iteration_variable(iter_var) {
             c.w("(");
             c.w(iter_var);
             c.w(")");

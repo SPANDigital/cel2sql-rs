@@ -404,6 +404,17 @@ impl SqlDialect for OpenSearch {
         Err(unsupported("list indexing"))
     }
 
+    fn write_json_index_null_test(
+        &self,
+        _c: &mut Converter,
+        _base: F,
+        _keys: &[String],
+        _index: i64,
+        _is_jsonb: bool,
+    ) -> R {
+        Err(unsupported("list indexing"))
+    }
+
     fn write_empty_typed_array(&self, c: &mut Converter, _type_name: &str) {
         // x IN (NULL) is never true.
         c.w("(NULL)");

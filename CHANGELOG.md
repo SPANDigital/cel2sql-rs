@@ -6,6 +6,53 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `Options::variables(names)`: the variables the environment declares, used
+  or not. On PostgreSQL a JSON list's iteration variable with one of these
+  names names its column, `AS v(v)` (JSON variables and schema fields
+  count without it). The conformance runner passes every declared
+  variable.
+
+### Changed
+
+- The conformance suite is v0.24.0 (562 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 53 failing
+  units in 22 cases, all fixed below. The runner passes a schema column
+  with no `type` with an empty type name, not `text`.
+- **SQL text change:** on PostgreSQL a JSON list's iteration variable that
+  has the name of an enclosing iteration variable names its column too,
+  `jsonb_array_elements_text(labels) AS x(x)`, as one named like a variable
+  of the environment does.
+- **SQL text change:** `==` (below the top) and `!=` of an index into a JSON
+  list whose element type is not declared (a `dyn` variable, a repeated
+  JSON column with none, a list under a JSON key) test the element for JSON
+  null first, as a `dyn` JSON value does: `CASE WHEN jsonb_typeof(slots->0)
+  = 'null' THEN TRUE ELSE slots->>0 != 'x' END`.
+- **SQL text change:** `all()`, `exists()` below the top and `exists_one()`
+  below the top over `map()` or `filter()` of a list that may be NULL are
+  guarded by the NULL test of the list it reads, `CASE WHEN labels IS NOT
+  NULL THEN ... END`, as over the list itself (not on Spark).
+- A repeated JSON column with no element type in a concatenation is refused
+  on PostgreSQL, DuckDB, BigQuery and Spark, like a `dyn` variable; MySQL
+  still joins JSON arrays. On DuckDB a repeated JSON column of a declared
+  type in a concatenation takes no parentheses around its cast,
+  `CAST(product.codes AS BIGINT[]) || [1]`.
+- **SQL text change:** on Spark the start value of a `filter()` written as
+  `aggregate()` is `slice(L, 1, 0)` where nothing says what the elements of
+  `L` are (a `dyn` variable, a `dyn` list under a JSON column, a repeated
+  JSON column with no element type), and its accumulator is `__result__`
+  or, where an identifier of `L` or the predicate, the iteration variable,
+  an enclosing iteration variable or a column alias takes that name, the
+  first free one of `__result_1__`, `__result_2__`, ...
+- The text family of declared column types (`string`, `text`, `varchar`,
+  `char`, `character`, `character varying`, `bpchar`, `tinytext`,
+  `mediumtext`, `longtext`, `keyword`; any case, any argument in
+  parentheses) is one list, used for `+`, lists of strings and JSON element
+  types.
+- Redundant parentheses do not count toward the depth limit (they never
+  did; a test now pins 120 pairs converting on a 2 MB thread).
+
 ## [0.8.0] - 2026-12-29
 
 ### Changed

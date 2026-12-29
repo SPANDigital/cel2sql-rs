@@ -358,6 +358,7 @@ impl SqlDialect for MySql {
         array: F,
         _is_jsonb: bool,
         _number: Option<&str>,
+        _column: bool,
     ) -> R {
         // Lists are JSON arrays already.
         array(c)
@@ -709,6 +710,13 @@ impl SqlDialect for MySql {
         c.w("JSON_TYPE(");
         self.write_json_path_as_json(c, base, keys)?;
         c.w(") = 'NULL'");
+        Ok(())
+    }
+
+    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("JSON_TYPE(");
+        base(c)?;
+        c.w(&format!("->'$[{index}]') = 'NULL'"));
         Ok(())
     }
 

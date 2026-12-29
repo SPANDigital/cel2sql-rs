@@ -139,13 +139,15 @@ pub(crate) trait SqlDialect: Sync {
     /// dialect's native list of its elements as text (PostgreSQL has no
     /// `jsonb || text[]`), or with `number` (`int`, `uint`, `double`), the
     /// declared element type, as a native list of that type (SPEC.md, "JSON
-    /// lists", "JSON lists of numbers"). Refused by default.
+    /// lists", "JSON lists of numbers"). `column`: the list is a repeated
+    /// JSON column, not a path into a JSON value. Refused by default.
     fn write_json_array_in_concat(
         &self,
         _c: &mut Converter,
         _array: F,
         _is_jsonb: bool,
         _number: Option<&str>,
+        _column: bool,
     ) -> R {
         Err(unsupported(
             "a concatenation with a list held in JSON",
@@ -169,7 +171,7 @@ pub(crate) trait SqlDialect: Sync {
         is_jsonb: bool,
         number: &str,
     ) -> R {
-        self.write_json_array_in_concat(c, array, is_jsonb, Some(number))
+        self.write_json_array_in_concat(c, array, is_jsonb, Some(number), false)
     }
 
     /// Whether [`SqlDialect::write_json_array_in_concat`] makes a native
@@ -651,6 +653,36 @@ pub(crate) trait SqlDialect: Sync {
         _keys: &[String],
         _is_jsonb: bool,
     ) -> R {
+        Err(unsupported(
+            "comparing a JSON value that may be null",
+            self.as_dyn(),
+        ))
+    }
+
+    /// True where element `index` of the JSON list at `keys` in `base` is
+    /// JSON null, NULL where it or the list is missing. By default the
+    /// index is a step of a path string (`$.labels[0]`), and an index into
+    /// `base` itself is [`SqlDialect::write_json_root_index_null_test`].
+    fn write_json_index_null_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[String],
+        index: i64,
+        is_jsonb: bool,
+    ) -> R {
+        if keys.is_empty() {
+            return self.write_json_root_index_null_test(c, base, index);
+        }
+        let mut keys = keys.to_vec();
+        let last = keys.last_mut().expect("at least one key");
+        last.push_str(&format!("[{index}]"));
+        self.write_json_null_test(c, base, &keys, is_jsonb)
+    }
+
+    /// [`SqlDialect::write_json_index_null_test`] of an index into the JSON
+    /// list `base` itself (a `dyn` variable, a repeated JSON column).
+    fn write_json_root_index_null_test(&self, _c: &mut Converter, _base: F, _index: i64) -> R {
         Err(unsupported(
             "comparing a JSON value that may be null",
             self.as_dyn(),

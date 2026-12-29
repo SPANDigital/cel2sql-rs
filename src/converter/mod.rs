@@ -138,6 +138,9 @@ pub(crate) struct Converter {
     failure_tests: usize,
     /// `has_list_null_test` by (node id, iteration variables in scope).
     list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Whether a node, or one below it, has a name of the form of the Spark
+    /// `filter()` accumulator (`accumulator_name`), by node id.
+    accumulator_name_memo: RefCell<HashMap<u64, bool>>,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
     /// (SPEC.md, "NULL lists in a concatenation").
     covered_concats: HashSet<u64>,
@@ -183,6 +186,7 @@ impl Converter {
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
+            accumulator_name_memo: RefCell::new(HashMap::new()),
             failure_tests: 0,
             covered_concats: HashSet::new(),
             concat_operands: HashSet::new(),
@@ -652,6 +656,26 @@ impl Converter {
                         &mut |c: &mut Converter| c.write_comparison(f, lhs, rhs, sql_op, false),
                     );
                 }
+            }
+        }
+        // So does an element of a JSON list whose type says nothing of its
+        // elements, compared with a value that is not one.
+        if f == op::EQUALS || f == op::NOT_EQUALS {
+            let is_ne = f == op::NOT_EQUALS;
+            let element = match (
+                self.is_untyped_json_list_index(lhs),
+                self.is_untyped_json_list_index(rhs),
+            ) {
+                (true, false) => Some(lhs),
+                (false, true) => Some(rhs),
+                _ => None,
+            };
+            if let Some(element) = element.filter(|_| is_ne || !top) {
+                return self.write_json_index_null_guarded(
+                    element,
+                    is_ne,
+                    &mut |c: &mut Converter| c.write_comparison(f, lhs, rhs, sql_op, false),
+                );
             }
         }
         self.write_comparison(f, lhs, rhs, sql_op, whole)
@@ -1720,13 +1744,11 @@ impl Converter {
         };
         field.is_some_and(|f| {
             let t = if f.element_type.trim().is_empty() {
-                f.type_lower()
+                &f.type_name
             } else {
-                f.element_type.trim().to_ascii_lowercase()
+                &f.element_type
             };
-            matches!(t.as_str(), "text" | "string" | "char")
-                || t.starts_with("varchar")
-                || t.starts_with("character")
+            crate::schema::is_text_type(t)
         })
     }
 
@@ -1802,10 +1824,7 @@ fn is_text_field(f: &FieldSchema) -> bool {
     if f.repeated || f.is_json || f.is_jsonb {
         return false;
     }
-    let t = f.type_lower();
-    matches!(t.as_str(), "text" | "string" | "char")
-        || t.starts_with("varchar")
-        || t.starts_with("character")
+    crate::schema::is_text_type(&f.type_name)
 }
 
 /// Whether the function or method `f` always gives a string: `string(x)`

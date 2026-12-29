@@ -1907,7 +1907,10 @@ fn suite_v0_22_0_fixes() {
             .schema(
                 "product",
                 Schema::new(vec![
-                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                    FieldSchema::new("notes", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("text"),
                 ]),
             )
     };
@@ -2205,7 +2208,10 @@ fn json_lists_in_concatenations_and_map_transform_scope() {
             .schema(
                 "product",
                 Schema::new(vec![
-                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                    FieldSchema::new("notes", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("text"),
                     FieldSchema::new("sizes", "text").repeated(),
                 ]),
             )
@@ -2232,7 +2238,7 @@ fn json_lists_in_concatenations_and_map_transform_scope() {
     );
     assert_eq!(
         at(Dialect::DuckDb, r#"size(product.notes + ["x"]) == 1"#),
-        "array_length((CAST(product.notes AS VARCHAR[])) || ['x']) = 1"
+        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1"
     );
     assert_eq!(
         at(Dialect::MySql, r#"size(product.notes + ["x"]) == 1"#),
@@ -2268,7 +2274,10 @@ fn membership_in_a_concatenation_below_the_top_is_guarded() {
             .schema(
                 "product",
                 Schema::new(vec![
-                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                    FieldSchema::new("notes", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("text"),
                     FieldSchema::new("sizes", "text").repeated(),
                 ]),
             )
@@ -2336,7 +2345,7 @@ fn a_json_list_of_numbers_is_a_typed_native_array() {
     );
     assert_eq!(
         at(Dialect::DuckDb, "size(product.nums + [1]) == 2"),
-        "array_length((CAST(product.nums AS BIGINT[])) || [1]) = 2"
+        "array_length(CAST(product.nums AS BIGINT[]) || [1]) = 2"
     );
     assert_eq!(
         at(Dialect::BigQuery, "1 in nd.nums"),
@@ -2691,4 +2700,148 @@ fn suite_v0_23_0_forms() {
             "limit-exceeded"
         );
     }
+}
+
+#[test]
+fn text_family_columns_are_strings_for_plus() {
+    let schema = |t: &str| {
+        Options::new().schema(
+            "t",
+            Schema::new(vec![
+                FieldSchema::new("a", t),
+                FieldSchema::new("b", "text"),
+            ]),
+        )
+    };
+    for t in [
+        "VARCHAR(255)",
+        "Character Varying",
+        "character  varying(10)",
+        "bpchar",
+        "CHAR(1)",
+        "longtext",
+        "keyword",
+        "String",
+    ] {
+        assert_eq!(
+            convert("t.a + t.b == 'x'", &schema(t)).unwrap(),
+            "t.a || t.b = 'x'",
+            "{t}"
+        );
+    }
+    // A column with no declared type, or a type outside the family, is not a
+    // string, and says nothing of `+`.
+    for t in ["", "bigint", "varbinary", "characters"] {
+        assert_eq!(
+            convert("t.a + t.a == 2", &schema(t)).unwrap(),
+            "t.a + t.a = 2",
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn spark_filter_accumulator_avoids_an_aliased_column() {
+    let options = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("page", Some("string"))
+        .column_alias("c", "__result__")
+        .schema(
+            "t",
+            Schema::new(vec![
+                FieldSchema::new("l", "text")
+                    .repeated()
+                    .element_type("text"),
+                FieldSchema::new("c", "text"),
+            ]),
+        );
+    let sql = convert(
+        "size(l.filter(x, x != page.title && c == 'a')) == 1",
+        &options,
+    )
+    .unwrap();
+    assert!(sql.contains("(__result_1__, x) ->"), "{sql}");
+    // Where no identifier has the name, it is __result__.
+    let sql = convert("size(l.filter(x, x != page.title)) == 1", &options).unwrap();
+    assert!(sql.contains("(__result__, x) ->"), "{sql}");
+}
+
+#[test]
+fn suite_v0_24_0_forms() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("labels", None)
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("metadata", "jsonb").json(true),
+                    FieldSchema::new("keywords", "jsonb").repeated().json(true),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // A JSON null element is tested for under a JSON key and in an untyped
+    // repeated JSON column too, an index being a path step.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"product.metadata.labels[0] != "x""#),
+        "CASE WHEN jsonb_typeof(product.metadata->'labels'->0) = 'null' THEN TRUE ELSE product.metadata->'labels'->>0 != 'x' END"
+    );
+    assert_eq!(
+        at(Dialect::MySql, r#"product.metadata.labels[0] != "x""#),
+        "CASE WHEN JSON_TYPE(product.metadata->'$.labels[0]') = 'NULL' THEN TRUE ELSE product.metadata->>'$.labels[0]' != 'x' END"
+    );
+    assert_eq!(
+        at(Dialect::Sqlite, r#"product.keywords[1] != "y""#),
+        "CASE WHEN json_type(product.keywords, '$[1]') = 'null' THEN TRUE ELSE json_extract(product.keywords, '$[1]') != 'y' END"
+    );
+    // At the top, == keeps its form.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"labels[0] == "x""#),
+        "labels->>0 = 'x'"
+    );
+    // exists_one() over map() of a NULL list is guarded like all().
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            r#"!labels.map(x, x).exists_one(y, y == "x")"#
+        ),
+        "NOT (CASE WHEN labels IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(ARRAY(SELECT x FROM jsonb_array_elements_text(labels) AS x)) AS y WHERE y = 'x') = 1 END)"
+    );
+    // An untyped repeated JSON column is refused in a concatenation where
+    // lists are native, and joined as JSON on MySQL.
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+    ] {
+        assert_eq!(
+            convert(r#"size(product.keywords + ["x"]) == 1"#, &opts(dialect))
+                .unwrap_err()
+                .kind(),
+            "unsupported-dialect-feature",
+            "{dialect:?}"
+        );
+    }
+    assert_eq!(
+        at(Dialect::MySql, r#"size(product.keywords + ["x"]) == 1"#),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(product.keywords, JSON_ARRAY('x'))) = 1"
+    );
+}
+
+#[test]
+fn declared_variables_name_the_postgresql_column() {
+    let options = Options::new()
+        .json_variable("labels", None)
+        .variables(["labels", "flag"]);
+    assert_eq!(
+        convert(r#"labels.exists(flag, flag == "x")"#, &options).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS flag(flag) WHERE flag = 'x')"
+    );
+    let without = Options::new().json_variable("labels", None);
+    assert_eq!(
+        convert(r#"labels.exists(flag, flag == "x")"#, &without).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS flag WHERE flag = 'x')"
+    );
 }
