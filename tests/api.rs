@@ -1613,3 +1613,56 @@ fn a_long_chain_of_divisions_converts_quickly() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn timestamps_moved_by_computed_durations() {
+    // Each duration of a sum moves the timestamp in turn, with its sign in
+    // the whole (SPEC.md, "A timestamp moved by a computed duration").
+    let cel = r#"created_at - (duration("1h") - duration("1m")) < updated_at"#;
+    for (dialect, want) in [
+        (
+            Dialect::PostgreSql,
+            "created_at - INTERVAL '1 HOUR' + INTERVAL '1 MINUTE' < updated_at",
+        ),
+        (
+            Dialect::Sqlite,
+            "julianday(created_at, '-1 hours', '+1 minutes') < julianday(updated_at)",
+        ),
+        (
+            Dialect::BigQuery,
+            "TIMESTAMP_ADD(TIMESTAMP_SUB(created_at, INTERVAL 1 HOUR), INTERVAL 1 MINUTE) < updated_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &with_timestamps(dialect)).unwrap(), want);
+    }
+    // Each sum a duration is taken out of counts toward the depth limit.
+    let at = |depth: usize| {
+        let cel = r#"created_at + (duration("1h") + duration("1m")) > updated_at"#;
+        convert(cel, &with_timestamps(Dialect::PostgreSql).max_depth(depth))
+    };
+    assert!(at(4).is_ok());
+    assert!(at(3).is_err());
+    // A conditional duration is refused on MySQL, wherever it moves from.
+    for cel in [
+        r#"created_at + (name == "a" ? duration("1h") : duration("2h")) < updated_at"#,
+        r#"created_at - (name == "a" ? duration("1h") : duration("2h")) < updated_at"#,
+    ] {
+        let err = convert(cel, &with_timestamps(Dialect::MySql)).unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{cel}: {err}"
+        );
+    }
+    // A duration in a list, negated too, is a duration value.
+    for dialect in [Dialect::MySql, Dialect::Sqlite, Dialect::OpenSearch] {
+        let err = convert(
+            r#"!(duration("1h") in [duration("60m")])"#,
+            &with_timestamps(dialect),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::UnsupportedDialectFeature(_)),
+            "{dialect:?}"
+        );
+    }
+}

@@ -609,6 +609,14 @@ pub(crate) trait SqlDialect: Sync {
         true
     }
 
+    /// Whether a timestamp may be moved by a conditional of durations, `x +
+    /// (CASE ... END)`. False for MySQL, where `CASE ... THEN INTERVAL 1 HOUR`
+    /// is a syntax error (SPEC.md, "A timestamp moved by a computed
+    /// duration").
+    fn supports_conditional_durations(&self) -> bool {
+        true
+    }
+
     /// The difference of two timestamps, a duration: the interval `lhs -
     /// rhs`. Where there is no interval value
     /// ([`SqlDialect::supports_duration_values`] is false) it fails (SPEC.md,

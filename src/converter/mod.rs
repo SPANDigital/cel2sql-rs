@@ -470,6 +470,14 @@ impl Converter {
         self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
+            // A duration in a list is a duration outside timestamp
+            // arithmetic (SPEC.md, "Durations outside timestamp arithmetic").
+            if !self.d.supports_duration_values()
+                && (self.is_duration_value(lhs)
+                    || ast::list(rhs).is_some_and(|l| l.iter().any(|x| self.is_duration_value(x))))
+            {
+                return Err(self.duration_value_error());
+            }
             if self.is_json_text_access(lhs) && !top {
                 // x in list is false for a JSON null x.
                 return self.write_json_null_guarded(lhs, false, &mut |c: &mut Converter| {
@@ -492,10 +500,7 @@ impl Converter {
             && !self.d.supports_duration_values()
             && (self.is_duration_value(lhs) || self.is_duration_value(rhs))
         {
-            return Err(Error::UnsupportedDialectFeature(format!(
-                "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
-                self.d.display_name()
-            )));
+            return Err(self.duration_value_error());
         }
 
         // A comparison of two timestamps on SQLite compares the julianday()
@@ -603,6 +608,13 @@ impl Converter {
             return self.write_negated_in(lhs, rhs);
         }
         self.visit_in(lhs, rhs, whole, top)
+    }
+
+    fn duration_value_error(&self) -> Error {
+        Error::UnsupportedDialectFeature(format!(
+            "a duration outside timestamp arithmetic is not supported: {} has no interval value that compares by length",
+            self.d.display_name()
+        ))
     }
 
     /// `CASE WHEN <value is JSON null> THEN <if_null> ELSE <comparison> END`.

@@ -19,22 +19,6 @@
   dialects: [spark]
   reason: >-
     Real defect. Spark: a conditional operand takes no failure test F(e) (row 24's NULL condition).
-- id: durations/timestamp_plus_duration_sum
-  dialects: [bigquery, opensearch, sqlite]
-  reason: >-
-    Real defect. A sum of durations is one nested interval expression (strftime of modifiers on SQLite, TIMESTAMP_ADD/DATE_ADD of two intervals), not one move per duration.
-- id: durations/timestamp_minus_duration_sum
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. x - (d1 + d2) is written x - d1 + d2 (adds the second duration), or as a nested interval sum; SPEC.md moves step by step.
-- id: durations/timestamp_plus_conditional_duration
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    A conditional duration is unparenthesised (text only on PostgreSQL, DuckDB, Spark, SQLite, OpenSearch), TIMESTAMP_ADD of a CASE on BigQuery (invalid), and converts on MySQL, which must refuse it.
-- id: durations/duration_in_list
-  dialects: [mysql, opensearch, sqlite]
-  reason: >-
-    Real defect. A duration in `in` is a duration outside timestamp arithmetic and must fail with unsupported-dialect-feature here; it converts.
 - id: json/json_dyn_list_exists_negated_concat
   dialects: [spark]
   reason: >-

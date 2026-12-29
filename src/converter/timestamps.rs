@@ -317,31 +317,107 @@ impl Converter {
         tree_has_temporal(lhs) || tree_has_temporal(rhs)
     }
 
-    /// `value <op> duration`.
+    /// `value <op> duration`. A sum or difference of durations moves `value`
+    /// by each in turn, with the sign each has in the whole: `x - (d1 + d2)`
+    /// is `x - d1 - d2` (SPEC.md, "A timestamp moved by a computed
+    /// duration").
     pub(super) fn write_temporal_arithmetic(
         &mut self,
-        op_sql: &str,
+        op_sql: &'static str,
         value: &IdedExpr,
         duration: &IdedExpr,
     ) -> R {
         let kind = self.date_kind(value).unwrap_or(DateKind::Timestamp);
+        let moves = self
+            .duration_moves(op_sql, duration)
+            .unwrap_or_else(|| vec![(op_sql, duration, 0)]);
+        self.write_moves(kind, value, &moves)
+    }
+
+    /// `value` moved by each of `moves`, the last outermost.
+    fn write_moves(&mut self, kind: DateKind, value: &IdedExpr, moves: &[Move<'_>]) -> R {
+        let Some((&(op_sql, duration, extra), rest)) = moves.split_last() else {
+            return self.visit(value);
+        };
         let d = self.d;
-        if kind == DateKind::Timestamp && matches!(ast::function(duration), Some(("interval", _))) {
-            // A CEL timestamp plus or minus interval() (SPEC.md, "Intervals").
+        let conditional = is_conditional(duration);
+        if conditional && !d.supports_conditional_durations() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "a conditional duration is not supported: {} has no interval value for CASE ... END",
+                d.display_name()
+            )));
+        }
+        let mut write_value = |c: &mut Converter| c.write_moves(kind, value, rest);
+        let mut write_duration = |c: &mut Converter| c.visit_move_duration(duration, extra);
+        if kind == DateKind::Timestamp
+            && (conditional || matches!(ast::function(duration), Some(("interval", _))))
+        {
+            // A CEL timestamp plus or minus interval() (SPEC.md,
+            // "Intervals"), or a conditional of durations, an interval value
+            // (BigQuery: the TIMESTAMP + INTERVAL operator).
             return d.write_timestamp_interval_arithmetic(
                 self,
                 op_sql,
-                &mut |c: &mut Converter| c.visit(value),
-                &mut |c: &mut Converter| c.visit(duration),
+                &mut write_value,
+                &mut write_duration,
             );
         }
-        d.write_temporal_arithmetic(
-            self,
-            op_sql,
-            kind,
-            &mut |c: &mut Converter| c.visit(value),
-            &mut |c: &mut Converter| c.visit(duration),
-        )
+        d.write_temporal_arithmetic(self, op_sql, kind, &mut write_value, &mut write_duration)
+    }
+
+    /// The duration of a move, `extra` levels below the node it is visited
+    /// from (the sums a duration was taken out of), and in parentheses if it
+    /// is a conditional.
+    fn visit_move_duration(&mut self, duration: &IdedExpr, extra: usize) -> R {
+        self.depth += extra;
+        let conditional = is_conditional(duration);
+        if conditional {
+            self.w("(");
+        }
+        let result = self.visit(duration);
+        if conditional {
+            self.w(")");
+        }
+        self.depth -= extra;
+        result
+    }
+
+    /// The moves of `op_sql duration` where `duration` is a sum or difference
+    /// of durations (a `duration()`, an `interval()`, a conditional of
+    /// durations, or a negation of one): each with its sign in the whole and
+    /// how many sums deep it is, in order. `None` for anything else. One
+    /// pass over the sums.
+    pub(super) fn duration_moves<'e>(
+        &self,
+        op_sql: &'static str,
+        duration: &'e IdedExpr,
+    ) -> Option<Vec<Move<'e>>> {
+        if ast::binary(duration, op::ADD).is_none() && ast::binary(duration, op::SUBTRACT).is_none()
+        {
+            return None;
+        }
+        let flip = |s: &'static str| if s == "+" { "-" } else { "+" };
+        let mut moves = Vec::new();
+        // Right operands are pushed first, so the leftmost is taken first.
+        let mut stack = vec![(op_sql, duration, 0usize)];
+        while let Some((sign, e, level)) = stack.pop() {
+            if let Some((l, r)) = ast::binary(e, op::ADD) {
+                stack.push((sign, r, level + 1));
+                stack.push((sign, l, level + 1));
+            } else if let Some((l, r)) = ast::binary(e, op::SUBTRACT) {
+                stack.push((flip(sign), r, level + 1));
+                stack.push((sign, l, level + 1));
+            } else if let Some(x) = ast::unary(e, op::NEGATE) {
+                stack.push((flip(sign), x, level + 1));
+            } else if matches!(ast::function(e), Some(("duration" | "interval", _)))
+                || (is_conditional(e) && self.is_duration_expression(e))
+            {
+                moves.push((sign, e, level));
+            } else {
+                return None;
+            }
+        }
+        Some(moves)
     }
 
     /// Whether `e` is known to be a CEL timestamp: `timestamp(x)`, a column
@@ -441,7 +517,17 @@ impl Converter {
         let mut moves: Vec<(&'static str, &IdedExpr, usize)> = Vec::new();
         loop {
             if let Some((next, op_sql, dur)) = self.timestamp_move(value) {
-                moves.push((op_sql, dur, self.depth));
+                // A sum of durations is a modifier per duration, in order
+                // (the list is reversed below).
+                match self.duration_moves(op_sql, dur) {
+                    Some(steps) => moves.extend(
+                        steps
+                            .into_iter()
+                            .rev()
+                            .map(|(op_sql, dur, extra)| (op_sql, dur, self.depth + extra)),
+                    ),
+                    None => moves.push((op_sql, dur, self.depth)),
+                }
                 value = next;
             } else if let Some(arg) = self.identity_timestamp_cast(value) {
                 value = arg;
@@ -467,7 +553,7 @@ impl Converter {
                 move |c: &mut Converter| {
                     let saved = c.depth;
                     c.depth = depth;
-                    let result = c.visit(dur);
+                    let result = c.visit_move_duration(dur, 0);
                     c.depth = saved;
                     result
                 }
@@ -525,6 +611,14 @@ impl Converter {
             _ => None,
         }
     }
+}
+
+/// One move of a timestamp: the operator, the duration, and how many sums
+/// deep the duration is below the node of the move.
+pub(super) type Move<'e> = (&'static str, &'e IdedExpr, usize);
+
+fn is_conditional(e: &IdedExpr) -> bool {
+    matches!(ast::call(e), Some((op::CONDITIONAL, None, [_, _, _])))
 }
 
 /// Whether `e` holds a timestamp, a date, a time or a duration.

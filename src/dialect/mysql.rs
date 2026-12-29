@@ -287,6 +287,11 @@ fn json_path(keys: &[String]) -> String {
 }
 
 impl SqlDialect for MySql {
+    fn supports_conditional_durations(&self) -> bool {
+        // CASE ... THEN INTERVAL 1 HOUR ... END is a syntax error.
+        false
+    }
+
     fn int_division_operator(&self) -> Option<&'static str> {
         // / of two ints is a DECIMAL (7 / 2 is 3.5000).
         Some("DIV")
