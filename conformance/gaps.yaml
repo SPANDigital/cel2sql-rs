@@ -3,12 +3,6 @@
 # The runner fails when a case fails and is not listed here, and when a case
 # is listed here and passes. Each entry: id, dialects (optional; without it the
 # gap covers every dialect), reason.
-- id: comprehensions/exists_negated_row_list_null_row
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
-- id: comprehensions/filter_not_equals_missing_key
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
 - id: json/json_array_all
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
   reason: 'Awaiting suite v0.22.1. Suite inconsistency: SPEC.md "NULL list columns" (v0.22.0) guards every repeated JSON field of a row-typed variable (json/json_repeated_list_* on product.notes), but this case, on product.tags or product.items with the same declaration, still expects the unguarded form. The library follows SPEC.md; text-only.'

@@ -443,9 +443,44 @@ impl Converter {
             }
             CompKind::Filter => {
                 let pred = comp.pred.expect("filter has a predicate");
-                self.write_lambda_call("filter", source, var, &body, &mut |c| {
-                    c.visit_condition(pred, true)
-                })
+                let objects =
+                    reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+                // filter() drops an element on which the predicate is NULL,
+                // where CEL fails: a predicate that has a failure test, or
+                // reads a field of a JSON object, is taken only where it is
+                // not NULL on any element, as exists_one() is (SPEC.md,
+                // "Comprehensions on Spark"). Whether it has a test is known
+                // once it is written: it is written again, guarded, and its
+                // parameters bound twice.
+                let (start, params, param_count, tests) = (
+                    self.len(),
+                    self.params.len(),
+                    self.param_count,
+                    self.failure_tests,
+                );
+                let write_filter = |c: &mut Converter| {
+                    c.write_lambda_call("filter", source, var, &body, &mut |c| {
+                        c.visit_condition(pred, true)
+                    })
+                };
+                write_filter(self)?;
+                if !objects && self.failure_tests == tests {
+                    return Ok(());
+                }
+                self.take_from(start);
+                self.params.truncate(params);
+                self.param_count = param_count;
+                self.w("CASE WHEN ");
+                self.write_lambda_call("forall", source, var, &body, &mut |c| {
+                    c.w("(");
+                    c.visit_predicate(pred)?;
+                    c.w(") IS NOT NULL");
+                    Ok(())
+                })?;
+                self.w(" THEN ");
+                write_filter(self)?;
+                self.w(" END");
+                Ok(())
             }
             CompKind::Map | CompKind::MapFilter => {
                 let t = comp.transform.expect("map has a transform");

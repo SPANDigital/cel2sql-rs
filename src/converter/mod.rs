@@ -128,6 +128,9 @@ pub(crate) struct Converter {
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// The number of failure tests written (`write_failure_test`), to tell
+    /// whether a Spark `filter()` predicate has one.
+    failure_tests: usize,
     /// `has_list_null_test` by (node id, iteration variables in scope).
     list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
@@ -170,6 +173,7 @@ impl Converter {
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
+            failure_tests: 0,
             covered_concats: HashSet::new(),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
@@ -688,9 +692,9 @@ impl Converter {
                 return true;
             }
             return match ast::ident(obj) {
-                // A field of an element whose schema describes it, a
-                // row-typed value, has no test.
-                Some(var) if self.is_comprehension_var(var) => self.object_path_field(e).is_none(),
+                // A field of an element fails on a null element: a JSON
+                // object, or a row of a list of rows.
+                Some(var) if self.is_comprehension_var(var) => true,
                 Some(table) => {
                     self.is_json_variable_root(Some(table)) || self.schema(table).is_none()
                 }
@@ -700,6 +704,18 @@ impl Converter {
         true
     }
 
+    /// The element whose field `e` is, where `e` is a field of an element
+    /// that is a row (not a JSON object): `r` of `r.name` over a list of
+    /// rows.
+    fn row_element_of_field<'e>(&self, e: &'e IdedExpr) -> Option<&'e IdedExpr> {
+        let (obj, _) = ast::select(e)?;
+        if ast::has_test(e).is_some() {
+            return None;
+        }
+        let var = ast::ident(obj)?;
+        (self.is_comprehension_var(var) && !self.json_element_vars.contains_key(var)).then_some(obj)
+    }
+
     /// Writes `F(e)` of an `e` that has a failure test, `e` written by
     /// `write_e` as in the comparison: `e IS NOT NULL`, or for a conditional
     /// `c IS NOT NULL` when neither branch has a test, and otherwise `CASE c
@@ -707,6 +723,15 @@ impl Converter {
     /// that has none. The conditional counts one level toward the depth
     /// limit, as visiting it would.
     fn write_failure_test(&mut self, e: &IdedExpr, write_e: F) -> R {
+        self.failure_tests += 1;
+        // A field of an element that is a row: the row is tested. CEL fails
+        // on a field of a null row, and a NULL field of a row that is present
+        // is CEL's null (SPEC.md, "Comprehensions on Spark").
+        if let Some(row) = self.row_element_of_field(e) {
+            self.visit(row)?;
+            self.w(" IS NOT NULL");
+            return Ok(());
+        }
         let Some((op::CONDITIONAL, None, [cond, a, b])) = ast::call(e) else {
             write_e(self)?;
             self.w(" IS NOT NULL");
