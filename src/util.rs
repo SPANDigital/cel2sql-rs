@@ -1011,6 +1011,41 @@ pub(crate) fn source_nesting(expr: &str) -> (usize, usize) {
     (max, conditionals)
 }
 
+/// Whether `s` is one pair of parentheses around the rest, outside string
+/// literals.
+pub(crate) fn is_single_paren_group(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 2 || b[0] != b'(' || b[b.len() - 1] != b')' {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_string = false;
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if in_string {
+            if c == b'\'' {
+                if b.get(i + 1) == Some(&b'\'') {
+                    i += 2;
+                    continue;
+                }
+                in_string = false;
+            }
+        } else if c == b'\'' {
+            in_string = true;
+        } else if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 && i != b.len() - 1 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    depth == 0 && !in_string
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

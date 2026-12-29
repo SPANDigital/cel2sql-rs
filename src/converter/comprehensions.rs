@@ -2,6 +2,7 @@
 //! subqueries over the list, or as higher-order functions on Spark.
 
 use cel::IdedExpr;
+use cel::common::ast::LiteralValue;
 
 use super::{Converter, MAX_COMPREHENSION_DEPTH};
 use crate::ast::{self, Comp, CompKind};
@@ -159,18 +160,62 @@ impl Converter {
                 return self.write_comprehension_derived_table(&inner, var);
             }
         }
-        if let Some(src) = self.json_array_source(source, false) {
+        // The list is read in the scope around the comprehension, where its
+        // own variable is not bound (SPEC.md, "JSON lists", "An iteration
+        // variable with the name of a variable").
+        let json_source =
+            self.with_var_hidden(var, |c| c.json_array_source(source, false).is_some());
+        if json_source {
             let elements_as_json = self.json_element_vars.contains_key(var);
-            let is_jsonb = src.is_jsonb;
+            let is_jsonb = self.with_var_hidden(var, |c| {
+                c.json_array_source(source, false)
+                    .is_some_and(|s| s.is_jsonb)
+            });
             return d.write_json_array_comprehension_source(
                 self,
-                &mut |c: &mut Converter, as_json| c.write_json_array(&src, as_json),
+                &mut |c: &mut Converter, as_json| {
+                    c.with_var_hidden(var, |c| {
+                        let src = c
+                            .json_array_source(source, false)
+                            .expect("a list held in JSON");
+                        c.write_json_array(&src, as_json)
+                    })
+                },
                 var,
                 is_jsonb,
                 elements_as_json,
             );
         }
-        d.write_comprehension_source(self, &mut |c: &mut Converter| c.visit(source), var)
+        d.write_comprehension_source(
+            self,
+            &mut |c: &mut Converter| c.with_var_hidden(var, |c| c.visit(source)),
+            var,
+        )
+    }
+
+    /// Runs `f` with the innermost binding of the iteration variable `var`
+    /// hidden, as in the scope around its comprehension.
+    fn with_var_hidden<T>(&mut self, var: &str, f: impl FnOnce(&mut Self) -> T) -> T {
+        let element = self.json_element_vars.remove(var);
+        let fields = self.iter_var_fields.remove(var);
+        if let Some(n) = self.comprehension_vars.get_mut(var) {
+            *n = n.saturating_sub(1);
+        }
+        let result = f(self);
+        *self.comprehension_vars.entry(var.to_string()).or_default() += 1;
+        if let Some(b) = element {
+            self.json_element_vars.insert(var.to_string(), b);
+        }
+        if let Some(x) = fields {
+            self.iter_var_fields.insert(var.to_string(), x);
+        }
+        result
+    }
+
+    /// Whether `name` is the name of a variable of the environment: a JSON
+    /// variable or a column of a schema.
+    pub(crate) fn names_environment_variable(&self, name: &str) -> bool {
+        self.is_json_variable_name(name) || self.find_any_field(name).is_some()
     }
 
     /// The result of `map()`/`filter()` as a derived table of its elements:
@@ -447,41 +492,47 @@ impl Converter {
                     reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
                 // filter() drops an element on which the predicate is NULL,
                 // where CEL fails: a predicate that has a failure test, or
-                // reads a field of a JSON object, is taken only where it is
-                // not NULL on any element, as exists_one() is (SPEC.md,
+                // reads a field of a JSON object, is one pass of aggregate(),
+                // NULL where the predicate is NULL on any element (SPEC.md,
                 // "Comprehensions on Spark"). Whether it has a test is known
-                // once it is written: it is written again, guarded, and its
-                // parameters bound twice.
+                // once it is written, so `filter(L, x -> p)` is written and,
+                // where needed, its `L` and `p` are moved into the
+                // aggregate(): each is written once, and their parameters,
+                // `L`'s before `p`'s, keep their order.
+                let start = self.len();
+                self.w("filter(");
+                self.write_lambda_list(source)?;
+                let list_end = self.len();
+                let mut pred_start = list_end;
                 // Only the tests written in the predicate count, not those
                 // of the list it filters.
-                let (start, params, param_count) =
-                    (self.len(), self.params.len(), self.param_count);
-                let pred_tests = std::cell::Cell::new(0usize);
-                let write_filter = |c: &mut Converter| {
-                    c.write_lambda_call("filter", source, var, &body, &mut |c| {
-                        let before = c.failure_tests;
-                        let result = c.visit_condition(pred, true);
-                        pred_tests.set(pred_tests.get() + c.failure_tests - before);
-                        result
-                    })
-                };
-                write_filter(self)?;
-                if !objects && pred_tests.get() == 0 {
+                let mut pred_tests = 0usize;
+                self.write_lambda(source, var, &body, &mut |c| {
+                    pred_start = c.len();
+                    let before = c.failure_tests;
+                    let result = c.visit_condition(pred, true);
+                    pred_tests += c.failure_tests - before;
+                    result
+                })?;
+                self.w(")");
+                if !objects && pred_tests == 0 {
                     return Ok(());
                 }
-                self.take_from(start);
-                self.params.truncate(params);
-                self.param_count = param_count;
-                self.w("CASE WHEN ");
-                self.write_lambda_call("forall", source, var, &body, &mut |c| {
-                    c.w("(");
-                    c.visit_predicate(pred)?;
-                    c.w(") IS NOT NULL");
-                    Ok(())
-                })?;
-                self.w(" THEN ");
-                write_filter(self)?;
-                self.w(" END");
+                let element_type = self.spark_element_type(source);
+                let written = self.take_from(start);
+                let list = &written["filter(".len()..list_end - start];
+                let p = &written[pred_start - start..written.len() - 1];
+                self.w("aggregate(");
+                self.w(list);
+                self.w(", CAST(array() AS ARRAY<");
+                self.w(element_type);
+                self.w(">), (__result__, ");
+                self.w(var);
+                self.w(") -> CASE ");
+                self.w(p);
+                self.w(" WHEN TRUE THEN concat(__result__, array(");
+                self.w(var);
+                self.w(")) WHEN FALSE THEN __result__ END)");
                 Ok(())
             }
             CompKind::Map | CompKind::MapFilter => {
@@ -612,6 +663,52 @@ impl Converter {
             });
         }
         self.visit(source)
+    }
+
+    /// The Spark type of an element of the list `source`, for the start of a
+    /// `filter()` written as `aggregate()`: `STRING` for a list of strings
+    /// and a list read from JSON as `ARRAY<STRING>`, `BIGINT` for ints,
+    /// `DOUBLE`, `BOOLEAN`; `STRING` where nothing says.
+    fn spark_element_type(&self, source: &IdedExpr) -> &'static str {
+        if let Some(t) = self.json_number_list_type(source) {
+            return if t == "int" || t == "uint" {
+                "BIGINT"
+            } else {
+                "DOUBLE"
+            };
+        }
+        if self.json_array_source(source, false).is_some() {
+            return "STRING";
+        }
+        let mut e = source;
+        loop {
+            match ast::comprehension(e) {
+                Some(c) if c.kind == CompKind::Filter => e = c.range,
+                _ => break,
+            }
+        }
+        if let Some(elements) = ast::list(e) {
+            return match elements.first().and_then(ast::literal) {
+                Some(LiteralValue::Int(_) | LiteralValue::UInt(_)) => "BIGINT",
+                Some(LiteralValue::Double(_)) => "DOUBLE",
+                Some(LiteralValue::Boolean(_)) => "BOOLEAN",
+                _ => "STRING",
+            };
+        }
+        let field = match ast::ident(e) {
+            Some(name) => self.find_any_field(name),
+            None => self.object_path_field(e),
+        };
+        let Some(field) = field.filter(|f| f.repeated) else {
+            return "STRING";
+        };
+        let t = field.element_type.trim().to_ascii_lowercase();
+        match t.as_str() {
+            "int" | "uint" | "bigint" | "integer" | "long" | "int64" | "smallint" => "BIGINT",
+            "double" | "float" | "real" | "float64" | "double precision" => "DOUBLE",
+            "bool" | "boolean" => "BOOLEAN",
+            _ => "STRING",
+        }
     }
 
     /// Whether `e` is `map()` or `filter()` written as a higher-order

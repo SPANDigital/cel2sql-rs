@@ -19,16 +19,40 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn empty_list_branch(&self) -> Option<&'static str> {
+        Some("'{}'")
+    }
+
     fn duration_total_is_integer(&self) -> bool {
         false
     }
 
-    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, is_jsonb: bool) -> R {
+    fn write_json_array_in_concat(
+        &self,
+        c: &mut Converter,
+        array: F,
+        is_jsonb: bool,
+        number: Option<&str>,
+    ) -> R {
         // The elements as text, as JSON membership reads them; the
-        // concatenation's guard makes a NULL list NULL.
+        // concatenation's guard makes a NULL list NULL. A list of numbers
+        // is cast to an array of its type.
+        let cast = number.map(|t| match t {
+            "double" => "DOUBLE PRECISION[]",
+            "uint" => "NUMERIC[]",
+            _ => "BIGINT[]",
+        });
+        if cast.is_some() {
+            c.w("CAST(");
+        }
         c.w("ARRAY(SELECT ");
         self.write_json_array_elements(c, is_jsonb, true, array)?;
         c.w(")");
+        if let Some(t) = cast {
+            c.w(" AS ");
+            c.w(t);
+            c.w(")");
+        }
         Ok(())
     }
 
@@ -236,7 +260,16 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        base(c)?;
+        c.w(&format!("->>{index}"));
+        Ok(())
+    }
+
     fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        if keys.is_empty() {
+            return self.write_json_root_index(c, base, index);
+        }
         // doc->'labels'->>0: (doc->>'labels')[1] is a syntax error.
         self.json_path_steps(c, base, keys, false)?;
         c.w(&format!("->>{index}"));
@@ -479,6 +512,16 @@ impl SqlDialect for Postgres {
         )?;
         c.w(" AS ");
         c.w(iter_var);
+        // The functions name their column `value`, and the alias names only
+        // the row: where the variable has the name of a variable of the
+        // environment, the alias names the column too, so that the name
+        // finds the element and not the outer column (SPEC.md, "JSON
+        // lists", "An iteration variable with the name of a variable").
+        if c.names_environment_variable(iter_var) {
+            c.w("(");
+            c.w(iter_var);
+            c.w(")");
+        }
         Ok(())
     }
 

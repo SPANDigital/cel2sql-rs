@@ -82,6 +82,15 @@ impl Converter {
         self.is_native_list_column(l) && self.d.list_columns_can_be_null()
     }
 
+    /// Whether the branch `l` of a conditional has a NULL test: in the guard
+    /// of membership in a concatenation a list column branch is tested on
+    /// every dialect, BigQuery too, so the test nests as the conditionals
+    /// do (SPEC.md, "NULL lists in a concatenation";
+    /// `arrays/concatenation_nested_conditional_membership_negated`).
+    fn has_branch_list_null_test(&self, l: &IdedExpr) -> bool {
+        self.has_list_null_test(l) || (self.test_list_columns && self.is_native_list_column(l))
+    }
+
     /// Writes `T(l)` of a list `l` that [`Converter::has_list_null_test`].
     /// A concatenation or a conditional counts one level toward the depth
     /// limit, as visiting it would.
@@ -125,7 +134,10 @@ impl Converter {
         a: &IdedExpr,
         b: &IdedExpr,
     ) -> R {
-        let (a_test, b_test) = (self.has_list_null_test(a), self.has_list_null_test(b));
+        let (a_test, b_test) = (
+            self.has_branch_list_null_test(a),
+            self.has_branch_list_null_test(b),
+        );
         let saved = (self.json_int_cast, self.int_division_operand);
         self.json_int_cast = false;
         self.int_division_operand = false;
@@ -274,16 +286,35 @@ impl Converter {
         }
         if let Some(src) = self.json_array_source(e, true) {
             // A list held in JSON: the dialect's native list of it, of its
-            // elements as text, so only of strings (or dyn values) where
-            // that list is native.
+            // elements as text where they are strings, and of the declared
+            // number type where they are numbers. Where nothing declares
+            // the element type the native list has none, and the
+            // concatenation is refused (SPEC.md, "JSON lists", "JSON lists
+            // of numbers").
+            let element = self.json_list_element_type(e);
+            let number = element
+                .as_deref()
+                .filter(|t| matches!(*t, "int" | "uint" | "double"))
+                .map(str::to_string);
             if d.json_array_in_concat_is_native() {
-                if let Some(t) = self.json_list_element_type(e) {
-                    if !matches!(t.as_str(), "string" | "dyn") {
+                match element.as_deref() {
+                    Some("string") | Some("int" | "uint" | "double") => {}
+                    Some(t) if t != "dyn" => {
                         return Err(Error::UnsupportedDialectFeature(format!(
-                            "a concatenation with a JSON list of {t} is not supported by {}: its elements are read as text",
+                            "a concatenation with a JSON list of {t} is not supported by {}",
                             d.display_name()
                         )));
                     }
+                    // A dyn variable: nothing says what its elements are. A
+                    // repeated JSON column with no element type keeps its
+                    // elements as text, as membership reads them.
+                    Some(_) if self.is_json_list_variable(e) => {
+                        return Err(Error::UnsupportedDialectFeature(format!(
+                            "a concatenation with a JSON list whose element type is not declared is not supported by {}: a native array needs one",
+                            d.display_name()
+                        )));
+                    }
+                    _ => {}
                 }
             }
             let is_jsonb = src.is_jsonb;
@@ -291,6 +322,7 @@ impl Converter {
                 self,
                 &mut |c: &mut Converter| c.write_json_array(&src, true),
                 is_jsonb,
+                number.as_deref(),
             );
         }
         if d.list_concat_operands_are_arguments() {
@@ -348,7 +380,8 @@ impl Converter {
         if self.d.supports_lists_of_lists() {
             return Ok(());
         }
-        let mut nested = self.is_list_of_lists_column(e);
+        let mut nested = self.is_list_of_lists_column(e)
+            || ast::list(e).is_some_and(|l| l.iter().any(|x| self.is_array_expression(x)));
         if let Some(c) = ast::comprehension(e) {
             if let (ast::CompKind::Map | ast::CompKind::MapFilter, Some(t)) = (c.kind, c.transform)
             {

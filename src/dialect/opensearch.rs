@@ -103,39 +103,6 @@ fn unsupported(feature: &str) -> Error {
 
 /// Whether `s` is exactly one parenthesized group, ignoring parentheses in
 /// single-quoted string literals.
-fn is_single_paren_group(s: &str) -> bool {
-    let b = s.as_bytes();
-    if b.len() < 2 || b[0] != b'(' || b[b.len() - 1] != b')' {
-        return false;
-    }
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if in_string {
-            if c == b'\'' {
-                if b.get(i + 1) == Some(&b'\'') {
-                    i += 2;
-                    continue;
-                }
-                in_string = false;
-            }
-        } else if c == b'\'' {
-            in_string = true;
-        } else if c == b'(' {
-            depth += 1;
-        } else if c == b')' {
-            depth -= 1;
-            if depth == 0 && i != b.len() - 1 {
-                return false;
-            }
-        }
-        i += 1;
-    }
-    depth == 0 && !in_string
-}
-
 /// REGEXP is Java's `Pattern.matches`, which matches the whole string; CEL's
 /// `matches()` matches any part of it.
 const REGEX_PREFIX: &str = "[\\s\\S]*(?:";
@@ -195,6 +162,10 @@ impl OpenSearch {
 }
 
 impl SqlDialect for OpenSearch {
+    fn has_typed_json_arrays(&self) -> bool {
+        false
+    }
+
     fn modulo_operator(&self) -> Option<&'static str> {
         // MOD() takes the sign of the divisor (MOD(-10, 7) is 4); % that of
         // the dividend.
@@ -352,6 +323,10 @@ impl SqlDialect for OpenSearch {
         // No ESCAPE clause; a backslash-prefixed % or _ is literal.
     }
 
+    fn supports_membership_in_conditional(&self) -> bool {
+        false
+    }
+
     fn write_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         // The only list is a literal value list.
         elem(c)?;
@@ -359,7 +334,7 @@ impl SqlDialect for OpenSearch {
         let start = c.len();
         array(c)?;
         let written = c.take_from(start);
-        if !is_single_paren_group(&written) {
+        if !util::is_single_paren_group(&written) {
             return Err(unsupported("a membership test against a non-literal list"));
         }
         c.w(&written);
@@ -744,10 +719,10 @@ mod tests {
 
     #[test]
     fn value_lists_are_one_group() {
-        assert!(is_single_paren_group("(1, 2)"));
-        assert!(is_single_paren_group("('a)', 'b')"));
-        assert!(!is_single_paren_group("(1) || (2)"));
-        assert!(!is_single_paren_group("tags"));
+        assert!(util::is_single_paren_group("(1, 2)"));
+        assert!(util::is_single_paren_group("('a)', 'b')"));
+        assert!(!util::is_single_paren_group("(1) || (2)"));
+        assert!(!util::is_single_paren_group("tags"));
     }
 
     #[test]

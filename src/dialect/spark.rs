@@ -481,6 +481,13 @@ impl SqlDialect for Spark {
         ));
     }
 
+    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("get_json_object(");
+        base(c)?;
+        c.w(&format!(", '$[{index}]')"));
+        Ok(())
+    }
+
     fn write_json_field_access(
         &self,
         c: &mut Converter,
@@ -743,8 +750,24 @@ impl SqlDialect for Spark {
         true
     }
 
-    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
-        self.write_json_array_as_list(c, array)
+    fn write_json_array_in_concat(
+        &self,
+        c: &mut Converter,
+        array: F,
+        _is_jsonb: bool,
+        number: Option<&str>,
+    ) -> R {
+        let Some(t) = number else {
+            return self.write_json_array_as_list(c, array);
+        };
+        c.w("from_json(");
+        array(c)?;
+        c.w(match t {
+            "double" => ", 'ARRAY<DOUBLE>')",
+            "uint" => ", 'ARRAY<DECIMAL(20, 0)>')",
+            _ => ", 'ARRAY<BIGINT>')",
+        });
+        Ok(())
     }
 
     fn write_json_array_as_list(&self, c: &mut Converter, array: F) -> R {

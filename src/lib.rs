@@ -241,7 +241,9 @@ impl Options {
         self
     }
 
-    /// The longest the generated SQL may be, in bytes; 50,000 by default.
+    /// The longest the generated SQL may be, in bytes; 50,000 by default. In
+    /// the parameterized conversion the bound string and bytes values count
+    /// toward it, as their literals would inline.
     pub fn max_output_length(mut self, max_output_length: usize) -> Self {
         self.max_output_length = max_output_length;
         self
