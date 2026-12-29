@@ -8,6 +8,12 @@ follows [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The conformance suite is v0.23.1. **SQL text change:** in the guard of
+  membership in a concatenation a BigQuery list column has no NULL test (a
+  BigQuery array is never NULL), so only the conditions are tested: `CASE
+  adult WHEN TRUE THEN (age > 30) IS NOT NULL WHEN FALSE THEN TRUE END`
+  (`arrays/concatenation_nested_conditional_membership_negated`), as in
+  `size()` of `filter()` over a conditional.
 - The conformance suite is v0.23.0 (538 cases); every case passes on all
   seven dialects (`gaps.yaml` is empty). The sync recorded 120 failing
   units in 41 cases, all fixed below. The runner names a `dyn` variable to
@@ -45,9 +51,7 @@ follows [Semantic Versioning](https://semver.org/).
   that is an operand of a string concatenation.
 - **SQL text change:** `(ARRAY[ARRAY['a']])[1][1]` on PostgreSQL; a literal
   list of lists is refused on BigQuery. An empty list that is a branch of
-  a conditional is `'{}'` on PostgreSQL. In the guard of membership in a
-  concatenation a list column branch of a conditional is tested on
-  BigQuery too. On DuckDB a JSON list cast is parenthesized as an operand
+  a conditional is `'{}'` on PostgreSQL. On DuckDB a JSON list cast is parenthesized as an operand
   of `||`, and a chain's own parentheses serve the `::DOUBLE` cast.
 - **SQL text change:** a Spark `filter()` whose predicate can fail is
   `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p WHEN

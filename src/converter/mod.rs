@@ -138,11 +138,6 @@ pub(crate) struct Converter {
     failure_tests: usize,
     /// `has_list_null_test` by (node id, iteration variables in scope).
     list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
-    /// True while writing the guard of membership in a concatenation: a
-    /// native list column that is a branch of a conditional is tested there
-    /// on every dialect, BigQuery too (SPEC.md, "NULL lists in a
-    /// concatenation").
-    test_list_columns: bool,
     /// Concatenations (by id) inside the NULL-list guard of an enclosing one
     /// (SPEC.md, "NULL lists in a concatenation").
     covered_concats: HashSet<u64>,
@@ -188,7 +183,6 @@ impl Converter {
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
             list_null_memo: RefCell::new(HashMap::new()),
-            test_list_columns: false,
             failure_tests: 0,
             covered_concats: HashSet::new(),
             concat_operands: HashSet::new(),
@@ -981,18 +975,12 @@ impl Converter {
             && d.concat_membership_needs_guard()
             && ast::binary(rhs, op::ADD).is_some()
             && self.is_array_expression(rhs)
-            && {
-                let saved = std::mem::replace(&mut self.test_list_columns, true);
-                let found = self.has_list_null_test(rhs);
-                self.test_list_columns = saved;
-                found
-            };
+            && self.has_list_null_test(rhs);
         if concat_guard {
+            // A native list column has no test where the dialect stores no
+            // NULL list (BigQuery): there only the conditions are tested.
             self.w("CASE WHEN ");
-            let saved = std::mem::replace(&mut self.test_list_columns, true);
-            let result = self.write_list_null_test(rhs);
-            self.test_list_columns = saved;
-            result?;
+            self.write_list_null_test(rhs)?;
             self.w(" THEN ");
             d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))?;
             self.w(" END");

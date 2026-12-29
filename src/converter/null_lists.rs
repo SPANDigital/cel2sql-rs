@@ -82,15 +82,6 @@ impl Converter {
         self.is_native_list_column(l) && self.d.list_columns_can_be_null()
     }
 
-    /// Whether the branch `l` of a conditional has a NULL test: in the guard
-    /// of membership in a concatenation a list column branch is tested on
-    /// every dialect, BigQuery too, so the test nests as the conditionals
-    /// do (SPEC.md, "NULL lists in a concatenation";
-    /// `arrays/concatenation_nested_conditional_membership_negated`).
-    fn has_branch_list_null_test(&self, l: &IdedExpr) -> bool {
-        self.has_list_null_test(l) || (self.test_list_columns && self.is_native_list_column(l))
-    }
-
     /// Writes `T(l)` of a list `l` that [`Converter::has_list_null_test`].
     /// A concatenation or a conditional counts one level toward the depth
     /// limit, as visiting it would.
@@ -134,10 +125,7 @@ impl Converter {
         a: &IdedExpr,
         b: &IdedExpr,
     ) -> R {
-        let (a_test, b_test) = (
-            self.has_branch_list_null_test(a),
-            self.has_branch_list_null_test(b),
-        );
+        let (a_test, b_test) = (self.has_list_null_test(a), self.has_list_null_test(b));
         let saved = (self.json_int_cast, self.int_division_operand);
         self.json_int_cast = false;
         self.int_division_operand = false;
