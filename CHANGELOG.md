@@ -30,7 +30,15 @@ follows [Semantic Versioning](https://semver.org/).
   `timestamp()`, `duration()`, `indexOf()`, `lastIndexOf()`, a comparison,
   a comprehension, a conditional's condition or an index key no longer
   counts. `string(x) + name` and `name.lowerAscii() + name` now
-  concatenate too.
+  concatenate too. An index is a string where its list's elements may be:
+  `split()`, a list literal holding a string, a list column or JSON list of
+  strings (a JSON variable declared `list<string>` too), `filter()` of one,
+  `map()` whose transform may give a string or is its iteration variable
+  over one, an element of a literal list of such lists, or a concatenation
+  or conditional of these; so `string_list[0] + name` and
+  `["a"].filter(x, true)[0] + name` concatenate, and `scores[0] + age`
+  adds. An iteration variable hides a JSON variable or column of its name
+  while its transform is read.
 
 ## [0.7.0] - 2026-12-29
 

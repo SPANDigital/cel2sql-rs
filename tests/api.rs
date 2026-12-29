@@ -2505,3 +2505,99 @@ fn an_int_from_a_call_on_a_string_is_added_not_concatenated() {
         );
     }
 }
+
+#[test]
+fn an_index_is_a_string_where_its_list_holds_strings() {
+    // `+` of an element is string concatenation where the list's elements
+    // may be strings, and addition where they are numbers; the other
+    // operand is a bare column, with no literal in the `+`.
+    let schema = Schema::new(vec![
+        FieldSchema::new("string_list", "text").repeated(),
+        FieldSchema::new("scores", "bigint").repeated(),
+        FieldSchema::new("name", "text"),
+        FieldSchema::new("age", "bigint"),
+        FieldSchema::new("items", "jsonb").repeated().json(true),
+    ]);
+    let strings = [
+        r#"["a"].filter(x, true)[0] + name == "ab""#,
+        r#"name.split(",")[0] + name == "ab""#,
+        r#"string_list[0] + name == "ab""#,
+        r#"string_list.filter(s, s != "")[0] + name == "ab""#,
+        r#"string_list.map(s, s)[0] + name == "ab""#,
+        r#"scores.map(s, string(s))[0] + name == "ab""#,
+        r#"[["a"]][0][0] + name == "ab""#,
+        r#"(age > 1 ? string_list : ["b"])[0] + name == "ab""#,
+        r#"(string_list + ["b"])[0] + name == "ab""#,
+        r#"tags.labels[0] + name == "ab""#,
+        r#"scores.map(y, tags.labels[0])[0] + name == "ab""#,
+    ];
+    let numbers = [
+        "scores[0] + age > 1",
+        "scores.map(s, s * 2)[0] + age > 1",
+        // The iteration variable hides the JSON variable of its name.
+        "items.map(x, x.score)[0] + 1 > 1",
+        "scores.map(tags, tags.labels[0])[0] + age > 1",
+    ];
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ] {
+        let options = Options::new()
+            .dialect(dialect)
+            .schema("t", schema.clone())
+            .json_variable("x", Some("string"))
+            .json_variable("tags", Some("list<string>"));
+        let sqls = |cel: &'static str| {
+            [
+                convert(cel, &options),
+                convert_parameterized(cel, &options).map(|c| c.sql),
+            ]
+            .into_iter()
+            .filter_map(move |r| match r {
+                Ok(sql) => Some(sql),
+                Err(Error::UnsupportedDialectFeature(_)) => None,
+                Err(e) => panic!("{cel} on {dialect:?}: {e}"),
+            })
+            .collect::<Vec<_>>()
+        };
+        let concatenates = |sql: &str| sql.contains(" || name") || sql.contains(", name)");
+        for cel in strings {
+            for sql in sqls(cel) {
+                assert!(
+                    concatenates(&sql) && !sql.contains(" + name"),
+                    "{cel} on {dialect:?}: {sql}"
+                );
+            }
+        }
+        for cel in numbers {
+            for sql in sqls(cel) {
+                assert!(sql.contains(" + "), "{cel} on {dialect:?}: {sql}");
+                assert!(
+                    !sql.contains("||") && !sql.to_lowercase().contains("concat("),
+                    "{cel} on {dialect:?}: {sql}"
+                );
+            }
+        }
+    }
+    let options = Options::new()
+        .dialect(Dialect::Spark)
+        .schema("t", schema.clone());
+    assert_eq!(
+        convert(r#"["a"].filter(x, true)[0] + name == "ab""#, &options).unwrap(),
+        "concat(get(filter(array('a'), x -> TRUE), 0), name) = 'ab'"
+    );
+    let options = Options::new().schema("t", schema);
+    assert_eq!(
+        convert(r#"string_list[0] + name == "ab""#, &options).unwrap(),
+        "string_list[1] || name = 'ab'"
+    );
+    assert_eq!(
+        convert("scores[0] + age > 1", &options).unwrap(),
+        "scores[1] + age > 1"
+    );
+}
