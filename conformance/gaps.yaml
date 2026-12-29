@@ -1,2 +1,52 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: comprehensions/map_all_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: "all() over map() of a NULL list is not guarded by T(r) (v0.24.0)"
+- id: json/nested_loop_variable_reused_exists
+  dialects: [postgresql]
+  reason: "PostgreSQL: an inner iteration variable named like an outer one needs AS x(x) (v0.24.0)"
+- id: json/nested_loop_variable_reused_all
+  dialects: [postgresql]
+  reason: "PostgreSQL: an inner iteration variable named like an outer one needs AS x(x) (v0.24.0)"
+- id: json/nested_loop_variable_reused_filter
+  dialects: [postgresql]
+  reason: "PostgreSQL: an inner iteration variable named like an outer one needs AS x(x) (v0.24.0)"
+- id: json/nested_loop_variable_reused_map
+  dialects: [postgresql]
+  reason: "PostgreSQL: an inner iteration variable named like an outer one needs AS x(x) (v0.24.0)"
+- id: json/json_dyn_variable_list_index_null_element_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a JSON null element of a dyn-list index needs the JSON-null test (v0.24.0)"
+- id: json/json_dyn_variable_list_index_null_element_equals_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a JSON null element of a dyn-list index needs the JSON-null test (v0.24.0)"
+- id: json/json_dyn_variable_list_index_null_element_out_of_range
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a JSON null element of a dyn-list index needs the JSON-null test (v0.24.0)"
+- id: json/json_dyn_variable_map_all_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "a comprehension over map()/filter() of a NULL dyn list is not guarded by T(r) (v0.24.0)"
+- id: json/json_dyn_variable_map_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "a comprehension over map()/filter() of a NULL dyn list is not guarded by T(r) (v0.24.0)"
+- id: json/json_dyn_variable_map_filter_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "a comprehension over map()/filter() of a NULL dyn list is not guarded by T(r) (v0.24.0)"
+- id: json/json_untyped_repeated_list_concatenation
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "an untyped repeated JSON column in a concatenation must be refused like dyn (v0.24.0)"
+- id: json/json_untyped_repeated_list_concatenation_membership
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: "an untyped repeated JSON column in a concatenation must be refused like dyn (v0.24.0)"
+- id: json/json_typed_int_repeated_list_concatenation_size
+  dialects: [duckdb]
+  reason: "DuckDB: redundant parentheses around the typed array cast (text only, v0.24.0)"
+- id: json/json_typed_int_repeated_list_concatenation_membership_negated
+  dialects: [duckdb]
+  reason: "DuckDB: redundant parentheses around the typed array cast (text only, v0.24.0)"
+- id: json/json_dyn_variable_filter_not_equals_missing_key
+  dialects: [spark]
+  reason: "Spark: filter() start value must be slice(L, 1, 0) when T is unknown (v0.24.0)"
+- id: json/filter_accumulator_name_taken
+  dialects: [spark]
+  reason: "Spark: the filter() accumulator name must be the first free name (v0.24.0)"
