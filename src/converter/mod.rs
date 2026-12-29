@@ -93,8 +93,8 @@ pub(crate) struct Converter {
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
     /// The variables of the Spark lambdas whose body is being written,
-    /// innermost last, each with whether it is the element of an `exists()`
-    /// away from the top (see `null_safe_operands`).
+    /// innermost last, each with whether its body is in null-safe scope (see
+    /// `in_null_safe_scope`).
     lambda_bindings: Vec<(String, bool)>,
     /// Nodes (by id) that nothing precedes in the SQL.
     whole: HashSet<u64>,
@@ -554,6 +554,14 @@ impl Converter {
                     is_not,
                 );
             }
+            // On Spark, an element compared with anything: != everywhere, ==
+            // in a lambda in null-safe scope, null-safe and NULL where the
+            // other operand fails in CEL (SPEC.md, "Comprehensions on Spark").
+            if let Some(other) = self.lambda_element_other(lhs, rhs) {
+                if is_not || self.in_null_safe_scope() {
+                    return self.write_element_comparison(f, lhs, rhs, other, whole);
+                }
+            }
             // A column whose NULL is CEL's null compared with a literal or
             // another column: != everywhere, == below the top, null-safe
             // (SPEC.md, "NULL columns").
@@ -608,6 +616,116 @@ impl Converter {
             return self.write_negated_in(lhs, rhs);
         }
         self.visit_in(lhs, rhs, whole, top)
+    }
+
+    /// `lhs <=> rhs` or `NOT (lhs <=> rhs)` of an element and `other`, the
+    /// other operand: `CASE WHEN F(other) THEN ... END` where `other` has a
+    /// failure test (SPEC.md, "Comprehensions on Spark", "The other
+    /// operand").
+    fn write_element_comparison(
+        &mut self,
+        f: &str,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+        other: &IdedExpr,
+        whole: bool,
+    ) -> R {
+        let d = self.d;
+        let tested = self.has_failure_test(other);
+        if tested {
+            self.w("CASE WHEN ");
+            let (elem, right) = if std::ptr::eq(other, rhs) {
+                (lhs, true)
+            } else {
+                (rhs, false)
+            };
+            self.write_failure_test(other, &mut |c: &mut Converter| {
+                c.write_comparison_operand(other, elem, false, Some(f), right)
+            })?;
+            self.w(" THEN ");
+        }
+        let mut write_lhs = |c: &mut Converter| {
+            c.write_comparison_operand(lhs, rhs, whole && !tested, Some(f), false)
+        };
+        let mut write_rhs =
+            |c: &mut Converter| c.write_comparison_operand(rhs, lhs, false, Some(f), true);
+        if f == op::NOT_EQUALS {
+            d.write_null_safe_ne(self, &mut write_lhs, &mut write_rhs)?;
+        } else {
+            d.write_null_safe_eq(self, &mut write_lhs, &mut write_rhs)?;
+        }
+        if tested {
+            self.w(" END");
+        }
+        Ok(())
+    }
+
+    /// Whether `e`, compared with an element, has a failure test: it is not
+    /// a literal, an identifier (a column, a variable or an element) or a
+    /// field of a row-typed variable. A conditional always has one.
+    fn has_failure_test(&self, e: &IdedExpr) -> bool {
+        if ast::literal(e).is_some() || ast::ident(e).is_some() {
+            return false;
+        }
+        if let Some((obj, _)) = ast::select(e) {
+            if ast::has_test(e).is_some() {
+                return true;
+            }
+            return match ast::ident(obj) {
+                Some(table) => {
+                    self.is_comprehension_var(table)
+                        || self.is_json_variable_root(Some(table))
+                        || self.schema(table).is_none()
+                }
+                None => true,
+            };
+        }
+        true
+    }
+
+    /// Writes `F(e)` of an `e` that has a failure test, `e` written by
+    /// `write_e` as in the comparison: `e IS NOT NULL`, or for a conditional
+    /// `c IS NOT NULL` when neither branch has a test, and otherwise `CASE c
+    /// WHEN TRUE THEN F(a) WHEN FALSE THEN F(b) END`, `TRUE` for a branch
+    /// that has none. The conditional counts one level toward the depth
+    /// limit, as visiting it would.
+    fn write_failure_test(&mut self, e: &IdedExpr, write_e: F) -> R {
+        let Some((op::CONDITIONAL, None, [cond, a, b])) = ast::call(e) else {
+            write_e(self)?;
+            self.w(" IS NOT NULL");
+            return Ok(());
+        };
+        self.deeper(|c| {
+            let (a_test, b_test) = (c.has_failure_test(a), c.has_failure_test(b));
+            if !a_test && !b_test {
+                let parens = matches!(ast::call(cond), Some((g, None, args)) if args.len() >= 2 && ast::precedence(g) > 0);
+                if parens {
+                    c.w("(");
+                    c.mark_whole(cond);
+                }
+                c.visit_predicate(cond)?;
+                if parens {
+                    c.w(")");
+                }
+                c.w(" IS NOT NULL");
+                return Ok(());
+            }
+            c.case_conditions.insert(cond.id);
+            c.w("CASE ");
+            c.visit_predicate(cond)?;
+            for (when, branch, test) in [(" WHEN TRUE THEN ", a, a_test), (" WHEN FALSE THEN ", b, b_test)] {
+                c.w(when);
+                if test {
+                    c.write_failure_test(branch, &mut |c: &mut Converter| {
+                        c.visit_maybe_nested(op::EQUALS, branch, false)
+                    })?;
+                } else {
+                    c.w("TRUE");
+                }
+            }
+            c.w(" END");
+            Ok(())
+        })
     }
 
     fn duration_value_error(&self) -> Error {

@@ -340,7 +340,7 @@ fn spark_comprehensions_are_higher_order_functions() {
         // null-safe; at the top it is not.
         (
             r#"!tags.exists(t, t == name + "!")"#,
-            "NOT exists(tags, t -> t <=> concat(name, '!'))",
+            "NOT exists(tags, t -> CASE WHEN concat(name, '!') IS NOT NULL THEN t <=> concat(name, '!') END)",
         ),
         (
             r#"tags.exists(t, t == name + "!")"#,
@@ -1393,10 +1393,11 @@ fn spark_length_of_a_computed_list_stays_null() {
 }
 
 #[test]
-fn spark_below_exists_element_is_the_nearest_binding() {
-    // The element of an exists() away from the top is compared null-safely
-    // in its predicate only, not in a receiver lambda that binds the same
-    // name, and an inner lambda rebinding the name shadows it.
+fn spark_null_safe_scope() {
+    // An element is compared null-safely in the predicate of an exists()
+    // away from the top, of every forall(), and in every lambda inside one,
+    // whichever lambda binds it; not in a receiver lambda written before the
+    // exists() binds its name.
     let spark = Options::new().dialect(Dialect::Spark).schema(
         "people",
         Schema::new(vec![
@@ -1411,11 +1412,11 @@ fn spark_below_exists_element_is_the_nearest_binding() {
         ),
         (
             r#"!string_list.exists(x, x == name + "!")"#,
-            "NOT exists(string_list, x -> x <=> concat(name, '!'))",
+            "NOT exists(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)",
         ),
         (
             r#"!string_list.exists(x, string_list.all(x, x == name + "!"))"#,
-            "NOT exists(string_list, x -> forall(string_list, x -> x = concat(name, '!')))",
+            "NOT exists(string_list, x -> forall(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END))",
         ),
     ] {
         assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
@@ -1665,4 +1666,58 @@ fn timestamps_moved_by_computed_durations() {
             "{dialect:?}"
         );
     }
+}
+
+#[test]
+fn spark_failure_test_of_the_other_operand() {
+    // An element compared with an operand that may fail in CEL is NULL where
+    // the operand is (SPEC.md, "Comprehensions on Spark", "The other
+    // operand").
+    let spark = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("page", Some("string"))
+        .schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("age", "int"),
+                FieldSchema::new("active", "bool"),
+                FieldSchema::new("string_list", "text").repeated(),
+            ]),
+        );
+    for (cel, want) in [
+        // A branch that fails is tested in its branch.
+        (
+            r#"!["a"].exists(x, x == (active ? page.t : "x"))"#,
+            "NOT exists(array('a'), x -> CASE WHEN CASE active WHEN TRUE THEN get_json_object(page, '$.t') IS NOT NULL WHEN FALSE THEN TRUE END THEN x <=> (CASE active WHEN TRUE THEN get_json_object(page, '$.t') WHEN FALSE THEN 'x' END) END)",
+        ),
+        // A condition that is an operator is parenthesized.
+        (
+            r#"!["a"].exists(x, x == (age > 3 ? name : "x"))"#,
+            "NOT exists(array('a'), x -> CASE WHEN (age > 3) IS NOT NULL THEN x <=> (CASE age > 3 WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)",
+        ),
+        // Every forall() is in scope, and so is every lambda inside one.
+        (
+            r#"string_list.all(x, x == name + "!")"#,
+            "forall(string_list, x -> CASE WHEN concat(name, '!') IS NOT NULL THEN x <=> concat(name, '!') END)",
+        ),
+        (
+            r#"!string_list.exists(y, string_list.filter(x, x == y + "!").size() > 0)"#,
+            "NOT exists(string_list, y -> array_size(filter(string_list, x -> CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END)) > 0)",
+        ),
+        // At the top == keeps =.
+        (
+            r#"string_list.exists(x, x == name + "!")"#,
+            "exists(string_list, x -> x = concat(name, '!'))",
+        ),
+    ] {
+        assert_eq!(convert(cel, &spark).unwrap(), want, "{cel}");
+    }
+    // The tested operand's parameters are bound again.
+    let got = convert_parameterized(r#"string_list.exists(x, x != name + "!")"#, &spark).unwrap();
+    assert_eq!(
+        got.sql,
+        "exists(string_list, x -> CASE WHEN concat(name, ?) IS NOT NULL THEN NOT (x <=> concat(name, ?)) END)"
+    );
+    assert_eq!(got.params.len(), 2);
 }

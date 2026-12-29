@@ -452,7 +452,7 @@ impl Converter {
             }
             CompKind::All => {
                 let pred = comp.pred.expect("all has a predicate");
-                self.write_lambda_call("forall", source, var, &body, &mut |c| {
+                self.write_lambda_call_as("forall", source, var, &body, true, &mut |c| {
                     c.visit_condition(pred, false)
                 })
             }
@@ -523,21 +523,22 @@ impl Converter {
         self.write_lambda_call_as(func, source, var, body, false, write_body)
     }
 
-    /// `func(L, var -> body)`, with `var` the element of an `exists()` away
-    /// from the top while the body is written when `below_exists`.
+    /// `func(L, var -> body)`; with `null_safe`, the body is in null-safe
+    /// scope (the predicate of an `exists()` away from the top, or of a
+    /// `forall()`).
     fn write_lambda_call_as(
         &mut self,
         func: &str,
         source: &IdedExpr,
         var: &str,
         body: &[&IdedExpr],
-        below_exists: bool,
+        null_safe: bool,
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
         self.w(func);
         self.w("(");
         self.write_lambda_list(source)?;
-        self.write_lambda_as(source, var, body, below_exists, write_body)?;
+        self.write_lambda_as(source, var, body, null_safe, write_body)?;
         self.w(")");
         Ok(())
     }
@@ -555,21 +556,23 @@ impl Converter {
     }
 
     /// [`Converter::write_lambda`]; the binding of `var` goes on the lambda
-    /// binding stack, marked `below_exists`, and the nearest binding of a
-    /// name wins (see `null_safe_operands`).
+    /// binding stack, marked in null-safe scope with `null_safe` or when the
+    /// lambda around it is (see `in_null_safe_scope`).
     fn write_lambda_as(
         &mut self,
         source: &IdedExpr,
         var: &str,
         body: &[&IdedExpr],
-        below_exists: bool,
+        null_safe: bool,
         write_body: &mut dyn FnMut(&mut Converter) -> R,
     ) -> R {
         self.w(", ");
         self.w(var);
         self.w(" -> ");
         self.bind_iter_var(var, source, body);
-        self.lambda_bindings.push((var.to_string(), below_exists));
+        // Null-safe scope holds in every lambda inside one that has it.
+        let scope = null_safe || self.in_null_safe_scope();
+        self.lambda_bindings.push((var.to_string(), scope));
         let result = write_body(self);
         self.lambda_bindings.pop();
         self.unbind_iter_var(var);

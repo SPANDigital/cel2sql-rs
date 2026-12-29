@@ -259,32 +259,44 @@ impl Converter {
         let is_literal = |e: &IdedExpr| matches!(ast::literal(e), Some(l) if !matches!(l, LiteralValue::Null | LiteralValue::Boolean(_)));
         let lhs_col = self.is_null_column(lhs);
         let rhs_col = self.is_null_column(rhs);
-        if (lhs_col && (rhs_col || is_literal(rhs))) || (rhs_col && is_literal(lhs)) {
-            return true;
-        }
-        // Inside a Spark exists() away from the top, an element compared with
-        // any expression (SPEC.md, "Comprehensions on Spark").
+        (lhs_col && (rhs_col || is_literal(rhs))) || (rhs_col && is_literal(lhs))
+    }
+
+    /// On Spark, for a comparison of `lhs` and `rhs` one of which is an
+    /// element (the iteration variable of any lambda around it, over a list
+    /// of scalars or of lists), the other operand; if both are, `rhs`.
+    /// `None` where the other is `null` or a boolean.
+    pub(super) fn lambda_element_other<'e>(
+        &self,
+        lhs: &'e IdedExpr,
+        rhs: &'e IdedExpr,
+    ) -> Option<&'e IdedExpr> {
         let is_null_or_bool = |e: &IdedExpr| {
             matches!(
                 ast::literal(e),
                 Some(LiteralValue::Null | LiteralValue::Boolean(_))
             )
         };
-        (lhs_col && self.is_below_exists_element(lhs) && !is_null_or_bool(rhs))
-            || (rhs_col && self.is_below_exists_element(rhs) && !is_null_or_bool(lhs))
+        let other = if self.is_lambda_element(lhs) {
+            rhs
+        } else if self.is_lambda_element(rhs) {
+            lhs
+        } else {
+            return None;
+        };
+        (!is_null_or_bool(other)).then_some(other)
     }
 
-    /// Whether `e` is the iteration variable of a Spark `exists()` written
-    /// away from the top.
-    fn is_below_exists_element(&self, e: &IdedExpr) -> bool {
-        // The nearest binding of the name wins.
-        ast::ident(e).is_some_and(|name| {
-            self.lambda_bindings
-                .iter()
-                .rev()
-                .find(|(v, _)| v == name)
-                .is_some_and(|(_, below)| *below)
-        })
+    fn is_lambda_element(&self, e: &IdedExpr) -> bool {
+        ast::ident(e).is_some_and(|name| self.lambda_bindings.iter().any(|(v, _)| v == name))
+            && self.is_null_column(e)
+    }
+
+    /// Whether the lambda being written is in null-safe scope: the predicate
+    /// of an `exists()` away from the top or of a `forall()`, or any lambda
+    /// inside one (SPEC.md, "Comprehensions on Spark").
+    pub(super) fn in_null_safe_scope(&self) -> bool {
+        self.lambda_bindings.last().is_some_and(|(_, scope)| *scope)
     }
 
     /// Whether `e` is a column of a native list type (SPEC.md, "NULL list
