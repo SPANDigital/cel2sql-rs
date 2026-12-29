@@ -2309,3 +2309,43 @@ fn membership_in_a_concatenation_below_the_top_is_guarded() {
         "NOT ('y' IN UNNEST(string_list || ['z']))"
     );
 }
+
+#[test]
+fn a_json_list_of_numbers_is_refused_in_a_native_concatenation() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("nd", Some("list<int>"))
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("nums", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("int"),
+                ]),
+            )
+    };
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+    ] {
+        for cel in ["size(nd.nums + [1]) == 2", "size(product.nums + [1]) == 2"] {
+            assert_eq!(
+                convert(cel, &opts(dialect)).unwrap_err().kind(),
+                "unsupported-dialect-feature",
+                "{cel} on {dialect:?}"
+            );
+        }
+        // A list of strings is concatenated.
+        assert!(convert(r#"size(doc.labels + ["x"]) == 2"#, &opts(dialect)).is_ok());
+    }
+    // MySQL's lists are JSON arrays: no conversion, no refusal.
+    assert_eq!(
+        convert("size(nd.nums + [1]) == 2", &opts(Dialect::MySql)).unwrap(),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(nd->'$.nums', JSON_ARRAY(1))) = 2"
+    );
+}

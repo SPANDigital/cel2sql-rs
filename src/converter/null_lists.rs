@@ -273,7 +273,19 @@ impl Converter {
             }
         }
         if let Some(src) = self.json_array_source(e, true) {
-            // A list held in JSON: the dialect's native list of it.
+            // A list held in JSON: the dialect's native list of it, of its
+            // elements as text, so only of strings (or dyn values) where
+            // that list is native.
+            if d.json_array_in_concat_is_native() {
+                if let Some(t) = self.json_list_element_type(e) {
+                    if !matches!(t.as_str(), "string" | "dyn") {
+                        return Err(Error::UnsupportedDialectFeature(format!(
+                            "a concatenation with a JSON list of {t} is not supported by {}: its elements are read as text",
+                            d.display_name()
+                        )));
+                    }
+                }
+            }
             let is_jsonb = src.is_jsonb;
             return d.write_json_array_in_concat(
                 self,

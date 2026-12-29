@@ -344,6 +344,10 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn json_array_in_concat_is_native(&self) -> bool {
+        false
+    }
+
     fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
         // Lists are JSON arrays already.
         array(c)

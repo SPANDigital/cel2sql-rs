@@ -145,6 +145,12 @@ pub(crate) trait SqlDialect: Sync {
         ))
     }
 
+    /// Whether [`SqlDialect::write_json_array_in_concat`] makes a native
+    /// list of the elements as text (false for MySQL, whose lists are JSON).
+    fn json_array_in_concat_is_native(&self) -> bool {
+        true
+    }
+
     /// Whether the operands of [`SqlDialect::write_list_concat`] are function
     /// arguments, which take no parentheses (MySQL's `JSON_MERGE_PRESERVE`).
     fn list_concat_operands_are_arguments(&self) -> bool {

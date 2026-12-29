@@ -312,6 +312,40 @@ impl Converter {
         Ok(true)
     }
 
+    /// The CEL element type of a list held in JSON, where it is declared:
+    /// `T` of a JSON variable's `list<T>` values, or the element type of a
+    /// repeated JSON column (`string` for a text type, `dyn` for JSON or
+    /// none). `None` where it is not known.
+    pub(super) fn json_list_element_type(&self, e: &IdedExpr) -> Option<String> {
+        let src = self.json_array_source(e, true)?;
+        let root = ast::ident(src.root)?;
+        if src.root_is_column {
+            let t = self.json_value_type(root, &src.parts)?.trim();
+            return Some(
+                t.strip_prefix("list<")?
+                    .strip_suffix('>')?
+                    .trim()
+                    .to_string(),
+            );
+        }
+        if src.parts.len() != 1 {
+            return None;
+        }
+        let field = self.schema(root)?.find_field(&src.parts[0])?;
+        let t = field.element_type.trim().to_ascii_lowercase();
+        Some(
+            match t.as_str() {
+                "" | "json" | "jsonb" | "nested" | "dyn" => "dyn",
+                "text" | "string" | "varchar" => "string",
+                "int" | "integer" | "bigint" | "int64" => "int",
+                "double" | "float" | "real" | "float64" | "numeric" => "double",
+                "bool" | "boolean" => "bool",
+                other => other,
+            }
+            .to_string(),
+        )
+    }
+
     /// `obj[i]`, an int literal index into a list read from a JSON key: the
     /// root, the keys, whether the root is a JSON variable, and the index.
     fn json_list_index_source<'e>(
