@@ -103,9 +103,10 @@ impl Converter {
                 }
                 // timestamp(n) of an int is n seconds after the Unix epoch
                 // (SPEC.md, "Timestamps from numbers").
-                None if self.is_int_expression(x) => {
-                    d.write_timestamp_from_unix_seconds(self, &mut |c: &mut Converter| c.visit(x))
-                }
+                None if self.is_int_expression(x) => d
+                    .write_timestamp_from_unix_seconds(self, &mut |c: &mut Converter| {
+                        c.visit_json_int_cast(x)
+                    }),
                 None => d.write_timestamp_cast(self, &mut |c: &mut Converter| c.visit(x)),
             },
             [x, tz] => {
@@ -481,6 +482,7 @@ impl Converter {
         d.write_timestamp_comparison_operand(
             self,
             &mut |c: &mut Converter| match cast_arg {
+                Some(arg) if unix_seconds => c.visit_json_int_cast(arg),
                 Some(arg) => c.visit(arg),
                 None => c.visit_inner(value),
             },

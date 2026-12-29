@@ -128,6 +128,11 @@ fn normalize_type(type_name: &str) -> String {
 }
 
 impl SqlDialect for BigQuery {
+    fn int_division_operator(&self) -> Option<&'static str> {
+        // / is a FLOAT64; DIV(a, b) truncates.
+        None
+    }
+
     fn display_name(&self) -> &'static str {
         "BigQuery"
     }

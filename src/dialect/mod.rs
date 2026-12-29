@@ -268,6 +268,38 @@ pub(crate) trait SqlDialect: Sync {
         })
     }
 
+    /// A JSON value whose CEL type is `int`, extracted as text, as an operand
+    /// of integer `/` or `%` or in the argument of `timestamp()`: cast to the
+    /// integer type, `CAST(x->>'k' AS BIGINT)` (SPEC.md, "JSON numbers").
+    fn write_json_int(&self, c: &mut Converter, access: F) -> R {
+        c.w("CAST(");
+        access(c)?;
+        c.w(" AS ");
+        let t = self.type_name("int");
+        c.w(&t);
+        c.w(")");
+        Ok(())
+    }
+
+    /// Whether [`SqlDialect::write_json_int`] is one term, which takes no
+    /// parentheses of its own as an operand of `/` or `%`.
+    fn json_int_is_one_term(&self) -> bool {
+        true
+    }
+
+    /// The infix operator of CEL's `/` between ints, which truncates toward
+    /// zero, or `None` for the function `DIV(a, b)` (SPEC.md, "Integer
+    /// division"). It binds as `*` does.
+    fn int_division_operator(&self) -> Option<&'static str> {
+        Some("/")
+    }
+
+    /// The infix operator of CEL's `%`, with the sign of the dividend, or
+    /// `None` for `MOD(a, b)`.
+    fn modulo_operator(&self) -> Option<&'static str> {
+        None
+    }
+
     /// The SQL type of a CEL type name, for `CAST`.
     fn type_name(&self, cel_type: &str) -> String {
         cel_type.to_ascii_uppercase()

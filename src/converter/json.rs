@@ -174,6 +174,22 @@ impl Converter {
         }
     }
 
+    /// Whether `e` is a value of a JSON variable whose values are ints
+    /// (`map<string,int>`).
+    pub(super) fn is_json_int_access(&self, e: &IdedExpr) -> bool {
+        if !is_json_step(e) {
+            return false;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        match ast::ident(root_node) {
+            Some(root) => {
+                self.is_json_variable_root(Some(root))
+                    && matches!(self.json_value_type(root, &parts), Some("int" | "uint"))
+            }
+            None => false,
+        }
+    }
+
     /// Whether `e` is a JSON value of CEL type `dyn` read as text: a field of
     /// a JSON column, or of an iteration variable over JSON objects; not a
     /// value of a JSON variable.
@@ -233,6 +249,16 @@ impl Converter {
         let root_is_column = self.is_json_variable_root(root);
         if root_is_column && self.is_json_number(root.unwrap_or_default(), &parts) {
             let d = self.d;
+            if self.json_int_cast
+                && matches!(
+                    self.json_value_type(root.unwrap_or_default(), &parts),
+                    Some("int" | "uint")
+                )
+            {
+                return d.write_json_int(self, &mut |c: &mut Converter| {
+                    c.emit_json_path(root_node, &parts, true, false)
+                });
+            }
             return d.write_json_number(self, &mut |c: &mut Converter| {
                 c.emit_json_path(root_node, &parts, true, false)
             });

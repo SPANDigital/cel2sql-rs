@@ -51,18 +51,6 @@
   dialects: [spark]
   reason: >-
     Text only. Spark: the null-safe comparison with a concatenation takes the CASE WHEN e IS NOT NULL test now. Same rows.
-- id: json/json_int_divided
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    A JSON int in / is its numeric form, not cast to the integer type (SPEC.md, "A JSON int in integer division"). Real defect except on SQLite (text only).
-- id: json/json_int_divided_negative
-  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
-  reason: >-
-    A JSON int in / is its numeric form, not cast to the integer type. Real defect except on SQLite (text only).
-- id: json/json_int_in_timestamp
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. timestamp() of an int expression with a JSON int is not recognised as seconds after the epoch, and the JSON int is not cast.
 - id: json/json_dyn_list_exists_not_equals_expression
   dialects: [spark]
   reason: >-
@@ -75,67 +63,7 @@
   dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
   reason: >-
     Real defect. size() of map() over a repeated JSON column takes no NULL guard (rows 4 to 7 selected).
-- id: json/json_int_timestamp
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. timestamp() of a JSON int is not recognised as seconds after the epoch, and the JSON int is not cast.
-- id: operators/modulo
-  dialects: [opensearch]
-  reason: >-
-    Text only. OpenSearch writes MOD(); SPEC.md expects %. Same rows.
-- id: operators/int_division
-  dialects: [bigquery, duckdb, mysql, spark]
-  reason: >-
-    Real defect. Integer / is written /, which does not truncate here (SPEC.md, "Integer division").
-- id: operators/int_division_negative
-  dialects: [bigquery, duckdb, mysql, spark]
-  reason: >-
-    Real defect. Integer / is written /, which does not truncate here.
-- id: operators/int_division_in_arithmetic
-  dialects: [bigquery, duckdb, mysql, spark]
-  reason: >-
-    Real defect. Integer / is written /, which does not truncate here.
-- id: operators/int_modulo_negative
-  dialects: [opensearch]
-  reason: >-
-    Real defect. OpenSearch MOD() takes the sign of the divisor; SPEC.md expects %.
-- id: operators/int_division_by_expression
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. A divisor that is not an int literal is not NULLIF(d, 0) (and / does not truncate on MySQL, DuckDB, BigQuery, Spark).
-- id: operators/int_modulo_by_expression
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. A divisor that is not an int literal is not NULLIF(d, 0); OpenSearch writes MOD, not %.
-- id: operators/int_division_by_zero
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. A literal 0 divisor converts; it must fail with invalid-arguments.
-- id: operators/int_modulo_by_zero
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    Real defect. A literal 0 divisor converts; it must fail with invalid-arguments.
 - id: strings/split_filter_size_zero_null
   dialects: [bigquery, duckdb, postgresql]
   reason: >-
     Real defect. size() of filter() over a split takes no NULL guard (row 29, NULL name).
-- id: timestamps/timestamp_of_int_compare
-  dialects: [mysql]
-  reason: >-
-    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone); SPEC.md expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. Same rows in a UTC session.
-- id: timestamps/timestamp_of_int_expression
-  dialects: [mysql]
-  reason: >-
-    MySQL timestamp(n) is FROM_UNIXTIME(n); SPEC.md expects the epoch + INTERVAL form. Same rows in a UTC session.
-- id: timestamps/timestamp_of_int_getFullYear
-  dialects: [mysql]
-  reason: >-
-    MySQL timestamp(n) is FROM_UNIXTIME(n); SPEC.md expects the epoch + INTERVAL form. Same rows in a UTC session.
-- id: timestamps/timestamp_of_int_division
-  dialects: [bigquery, duckdb, mysql, spark]
-  reason: >-
-    Real defect. Integer / does not truncate (MySQL is also FROM_UNIXTIME).
-- id: timestamps/timestamp_of_negative_int_getFullYear
-  dialects: [mysql]
-  reason: >-
-    Real defect. MySQL FROM_UNIXTIME(n) is NULL for a negative n.

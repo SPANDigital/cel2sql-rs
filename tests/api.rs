@@ -1025,7 +1025,10 @@ fn timestamp_of_an_int_is_unix_seconds() {
     let cases = [
         (Dialect::PostgreSql, "to_timestamp(1)"),
         (Dialect::DuckDb, "to_timestamp(1)"),
-        (Dialect::MySql, "FROM_UNIXTIME(1)"),
+        (
+            Dialect::MySql,
+            "TIMESTAMP '1970-01-01 00:00:00' + INTERVAL 1 SECOND",
+        ),
         (Dialect::OpenSearch, "FROM_UNIXTIME(1)"),
         (Dialect::BigQuery, "TIMESTAMP_SECONDS(1)"),
         (Dialect::Spark, "CAST(1 AS TIMESTAMP)"),
@@ -1526,4 +1529,87 @@ fn size_of_nested_conditional_lists_counts_toward_the_depth_limit() {
     }
     assert!(convert(cel, &options(6)).is_ok());
     assert!(convert(r#"(a ? (b ? [1] : [2]) : [3])[0] == 1"#, &options(5)).is_err());
+}
+
+fn with_ints(dialect: Dialect) -> Options {
+    Options::new()
+        .dialect(dialect)
+        .json_variable("m", Some("int"))
+        .schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("age", "int"),
+                FieldSchema::new("score", "double"),
+            ]),
+        )
+}
+
+#[test]
+fn integer_division() {
+    // CEL's / between ints truncates and % takes the sign of the dividend
+    // (SPEC.md, "Integer division"); a double literal keeps /.
+    let pg = with_ints(Dialect::PostgreSql);
+    for (cel, want) in [
+        ("age / 2.0 == 1.0", "age / 2.0 = 1.0"),
+        ("score / 2.0 == 1.0", "score / 2.0 = 1.0"),
+        ("age / -7 == 1", "age / -7 = 1"),
+        ("10 / age * 2 == 1", "10 / NULLIF(age, 0) * 2 = 1"),
+        ("age % (age - 1) == 1", "MOD(age, NULLIF(age - 1, 0)) = 1"),
+        (
+            "m.one / m.two == 1",
+            "CAST(m->>'one' AS BIGINT) / NULLIF(CAST(m->>'two' AS BIGINT), 0) = 1",
+        ),
+        // A JSON int keeps its numeric form outside / and %, and inside a
+        // call that is not arithmetic.
+        ("m.one * 2 == 1", "((m->>'one')::numeric) * 2 = 1"),
+        (
+            "timestamp(int(m.one)) == created_at",
+            "to_timestamp(CAST((m->>'one')::numeric AS BIGINT)) = created_at",
+        ),
+    ] {
+        assert_eq!(convert(cel, &pg).unwrap(), want, "{cel}");
+    }
+    for (dialect, want) in [
+        (Dialect::MySql, "2 * (age DIV 3) = 1"),
+        (Dialect::DuckDb, "2 * (age // 3) = 1"),
+        (Dialect::Spark, "2 * (age div 3) = 1"),
+        (Dialect::BigQuery, "2 * (DIV(age, 3)) = 1"),
+        (Dialect::OpenSearch, "2 * (age / 3) = 1"),
+    ] {
+        assert_eq!(
+            convert("2 * (age / 3) == 1", &with_ints(dialect)).unwrap(),
+            want
+        );
+    }
+    for cel in [
+        "age / 0 == 1",
+        "age % 0 == 1",
+        "age / -0 == 1",
+        "age / 0u == 1",
+    ] {
+        let err = convert(cel, &pg).unwrap_err();
+        assert!(matches!(err, Error::InvalidArguments(_)), "{cel}: {err}");
+    }
+    // The literal divisor is bound as any int literal, with no NULLIF.
+    let got = convert_parameterized("age / 7 == 4", &pg).unwrap();
+    assert_eq!(got.sql, "age / $1 = $2");
+}
+
+#[test]
+fn a_long_chain_of_divisions_converts_quickly() {
+    // Whether an operand is an int is asked at every level of the chain; it
+    // is memoized, so the chain is classified once.
+    let cel = format!("age{} == 1", " / 2".repeat(120));
+    let opts = with_ints(Dialect::MySql).max_depth(2000);
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || {
+            let start = std::time::Instant::now();
+            let sql = convert(&cel, &opts).unwrap();
+            assert!(sql.starts_with("age DIV 2 DIV 2"), "{sql}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

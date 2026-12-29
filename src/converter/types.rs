@@ -170,8 +170,21 @@ impl Converter {
     /// `int(x)`, `uint(x)`, `size(x)`, `x.size()`, a timestamp accessor
     /// (`x.getSeconds()`, ...), a column declared with an integer type, a
     /// negation of one, `*`, `/`, `%`, `+` or `-` of two, or a conditional
-    /// whose two branches are.
+    /// whose two branches are, or a value of a JSON variable whose values are
+    /// ints. Memoized, so that asking at every level of nested arithmetic
+    /// stays linear.
     pub(super) fn is_int_expression(&self, e: &IdedExpr) -> bool {
+        let key = (e.id, self.comprehension_vars.len());
+        if let Some(&found) = self.int_memo.borrow().get(&key) {
+            return found;
+        }
+        let found = self.infer_int(e);
+        self.int_memo.borrow_mut().insert(key, found);
+        found
+    }
+
+    /// [`Converter::is_int_expression`], uncached.
+    fn infer_int(&self, e: &IdedExpr) -> bool {
         if let Some(l) = ast::literal(e) {
             return matches!(l, LiteralValue::Int(_) | LiteralValue::UInt(_));
         }
@@ -191,6 +204,9 @@ impl Converter {
         }
         if let Some((m, _, _)) = ast::method(e) {
             return m == "size" || super::timestamps::accessor_part(m).is_some();
+        }
+        if self.is_json_int_access(e) {
+            return true;
         }
         self.declared_type(e)
             .is_some_and(|t| INT_TYPE_NAMES.contains(&t.as_str()))

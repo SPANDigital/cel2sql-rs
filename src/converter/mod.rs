@@ -27,6 +27,7 @@ mod strings;
 mod timestamps;
 mod types;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use cel::IdedExpr;
@@ -114,6 +115,13 @@ pub(crate) struct Converter {
     julian_operands: HashSet<u64>,
     /// Above zero while writing a value rather than a condition.
     value_depth: usize,
+    /// True while writing an operand of integer `/` or `%`, or the argument
+    /// of `timestamp()` of an int, through arithmetic only: a JSON int there
+    /// is cast to the integer type (SPEC.md, "JSON numbers").
+    json_int_cast: bool,
+    /// `is_int_expression` by (node id, iteration variables in scope), so
+    /// that asking at every level of nested arithmetic stays linear.
+    int_memo: RefCell<HashMap<(u64, usize), bool>>,
     /// The last id given to a node the converter built itself.
     synthetic_id: u64,
 }
@@ -147,6 +155,8 @@ impl Converter {
             case_conditions: HashSet::new(),
             julian_operands: HashSet::new(),
             value_depth: 0,
+            json_int_cast: false,
+            int_memo: RefCell::new(HashMap::new()),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
         })
@@ -258,6 +268,18 @@ impl Converter {
     }
 
     fn visit_inner(&mut self, e: &IdedExpr) -> R {
+        // A JSON int is cast through arithmetic only: any other call, or a
+        // comprehension, ends it.
+        if self.json_int_cast && !is_arithmetic_or_index(e) {
+            self.json_int_cast = false;
+            let result = self.visit_node(e);
+            self.json_int_cast = true;
+            return result;
+        }
+        self.visit_node(e)
+    }
+
+    fn visit_node(&mut self, e: &IdedExpr) -> R {
         match &e.expr {
             Expr::Literal(l) => self.literal(l, true),
             Expr::Ident(name) => self.ident(name),
@@ -835,17 +857,98 @@ impl Converter {
     }
 
     fn multiplication(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
-        if f == op::MODULO {
-            self.w("MOD(");
-            self.visit(lhs)?;
-            self.w(", ");
-            self.visit(rhs)?;
-            self.w(")");
-            return Ok(());
+        // CEL has % of ints only, and no arithmetic between an int and a
+        // double: one int operand makes / integer division (a double literal
+        // on either side keeps /).
+        let is_double = |e: &IdedExpr| matches!(ast::literal(e), Some(LiteralValue::Double(_)));
+        if f == op::MODULO
+            || (f == op::DIVIDE
+                && !is_double(lhs)
+                && !is_double(rhs)
+                && (self.is_int_expression(lhs) || self.is_int_expression(rhs)))
+        {
+            return self.write_int_division(f, lhs, rhs);
         }
         self.visit_arith_operand(f, lhs, false, true, None)?;
         self.w(if f == op::MULTIPLY { " * " } else { " / " });
         self.visit_arith_operand(f, rhs, true, true, None)
+    }
+
+    /// CEL's `/` between ints, or `%`, in the dialect's form that truncates
+    /// toward zero (SPEC.md, "Integer division"). A literal 0 divisor fails,
+    /// as CEL does on every row; any other divisor but an int literal is
+    /// `NULLIF(d, 0)`, NULL where CEL fails. A JSON int in either operand,
+    /// through its arithmetic, is cast to the integer type.
+    fn write_int_division(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+        let divisor = int_literal_value(rhs);
+        if divisor == Some(0) {
+            let sym = if f == op::MODULO { "%" } else { "/" };
+            return Err(Error::InvalidArguments(format!(
+                "integer {sym} by the literal 0 always fails"
+            )));
+        }
+        let d = self.d;
+        let operator = if f == op::MODULO {
+            d.modulo_operator()
+        } else {
+            d.int_division_operator()
+        };
+        let saved = self.json_int_cast;
+        self.json_int_cast = true;
+        let result = (|| match operator {
+            Some(operator) => {
+                self.visit_arith_operand(f, lhs, false, true, None)?;
+                self.w(" ");
+                self.w(operator);
+                self.w(" ");
+                if divisor.is_some() {
+                    self.visit_arith_operand(f, rhs, true, true, None)
+                } else {
+                    self.write_int_divisor(rhs)
+                }
+            }
+            None => {
+                self.w(if f == op::MODULO { "MOD(" } else { "DIV(" });
+                self.write_division_argument(lhs)?;
+                self.w(", ");
+                if divisor.is_some() {
+                    self.write_division_argument(rhs)?;
+                } else {
+                    self.write_int_divisor(rhs)?;
+                }
+                self.w(")");
+                Ok(())
+            }
+        })();
+        self.json_int_cast = saved;
+        result
+    }
+
+    /// `NULLIF(d, 0)` of a divisor that is not an int literal.
+    fn write_int_divisor(&mut self, divisor: &IdedExpr) -> R {
+        self.w("NULLIF(");
+        self.write_division_argument(divisor)?;
+        self.w(", 0)");
+        Ok(())
+    }
+
+    /// An operand of `/` or `%` written as a function argument (`DIV(a, b)`,
+    /// `MOD(a, b)`, `NULLIF(d, 0)`): without parentheses of its own, a JSON
+    /// value read as text made a number.
+    fn write_division_argument(&mut self, e: &IdedExpr) -> R {
+        if self.is_json_text_access(e) {
+            return self.write_as_json_number(e);
+        }
+        self.visit(e)
+    }
+
+    /// Writes `e` with a JSON int in its arithmetic cast to the integer type.
+    pub(super) fn visit_json_int_cast(&mut self, e: &IdedExpr) -> R {
+        let saved = self.json_int_cast;
+        self.json_int_cast = true;
+        let result = self.visit(e);
+        self.json_int_cast = saved;
+        result
     }
 
     fn unary_minus(&mut self, x: &IdedExpr) -> R {
@@ -871,6 +974,10 @@ impl Converter {
         tight: bool,
         other: Option<&IdedExpr>,
     ) -> R {
+        if self.json_int_cast && self.d.json_int_is_one_term() && self.is_json_int_access(e) {
+            // A cast is one term: CAST(x->>'k' AS BIGINT) / 2.
+            return self.visit(e);
+        }
         let as_number =
             self.is_json_text_access(e) && (tight || other.is_some_and(|o| self.says_number(o)));
         if as_number || self.is_json_number_access(e) {
@@ -1144,6 +1251,25 @@ impl Converter {
 
 /// The field that `obj.field` reads of the table its chain starts from: the
 /// field selected directly on the root identifier, or `fallback`.
+/// Whether `e` is a node through which a JSON int stays cast: arithmetic, an
+/// index, or a node that is not a call (a field, an identifier, a literal).
+fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
+    match &e.expr {
+        Expr::Call(c) => matches!(
+            c.func_name.as_str(),
+            op::ADD
+                | op::SUBTRACT
+                | op::MULTIPLY
+                | op::DIVIDE
+                | op::MODULO
+                | op::NEGATE
+                | op::INDEX
+        ),
+        Expr::Comprehension(_) | Expr::List(_) | Expr::Map(_) => false,
+        _ => true,
+    }
+}
+
 fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
     let mut e = obj;
     while let Some((operand, field)) = ast::select(e) {
@@ -1156,6 +1282,18 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
 }
 
 /// Whether a string literal appears anywhere in `e`.
+/// The value of `e` if it is an int or uint literal, or the negation of one.
+fn int_literal_value(e: &IdedExpr) -> Option<i128> {
+    if let Some(x) = ast::unary(e, op::NEGATE) {
+        return int_literal_value(x).map(|v| -v);
+    }
+    match ast::literal(e)? {
+        LiteralValue::Int(i) => Some(i128::from(*i.inner())),
+        LiteralValue::UInt(u) => Some(i128::from(*u.inner())),
+        _ => None,
+    }
+}
+
 fn contains_string_literal(e: &IdedExpr) -> bool {
     let mut found = false;
     ast::walk(e, &mut |x| {
