@@ -6,6 +6,36 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.25.0 (590 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 101 failing
+  units in 19 cases, all fixed below.
+- **SQL text change:** `==` and `!=` of two values that can be null, a
+  `dyn` JSON value beside another or beside a column (an element of a list
+  of scalars included), compare the nulls first, wherever they are, the
+  top included: `CASE WHEN Na OR Nb THEN Na AND Nb ELSE a = b END`, and
+  `CASE WHEN Na OR Nb THEN NOT (Na AND Nb) ELSE a != b END`. On Spark the
+  JSON null test there is `schema_of_variant(...) = 'VOID'`. OpenSearch
+  refuses `==` of two such values at the top too.
+- **SQL text change:** beside an operand that may fail but is never null
+  (a value of a `map` variable, arithmetic, a call, an index), the JSON-null
+  branch of a `dyn` value requires it to be present: `CASE WHEN
+  jsonb_typeof(slots->0) = 'null' AND page->>'title' IS NOT NULL THEN TRUE
+  ELSE ... END`.
+- **SQL text change:** on PostgreSQL the `AS x(x)` collision check compares
+  names without regard to ASCII case (an iteration variable `AGE` beside a
+  variable `age`, `x` inside `X`). On Spark the `filter()` accumulator is the
+  first `__result*__` name free without regard to case.
+- `Options::variables`: where no names are given, only the names the
+  expression uses (and its enclosing iteration variables) are taken, no
+  longer every field of the schemas.
+- Naming the Spark accumulator reads each node's names once (memoized),
+  and an aliased column the expression never uses no longer makes it walk
+  everything below.
+- The parser's thread asks for 32 MB of stack on 32-bit targets (64 MB on
+  64-bit ones), and where that cannot be had, for what the input needs.
+
 ## [0.9.0] - 2026-12-29
 
 ### Added

@@ -229,11 +229,14 @@ impl Options {
 
     /// The names of the variables the CEL environment declares, whether or
     /// not the expression uses them. On PostgreSQL an iteration variable
-    /// over a JSON list with one of these names names its column too,
-    /// `jsonb_array_elements_text(l) AS v(v)`, so that `v` is the element
-    /// and not the outer column (conformance SPEC.md, "JSON lists"). JSON
-    /// variables, the fields of every schema and enclosing iteration
-    /// variables count without this. Each call adds to the names.
+    /// over a JSON list with one of these names, compared without regard to
+    /// ASCII case, names its column too, `jsonb_array_elements_text(l) AS
+    /// v(v)`, so that `v` is the element and not the outer column
+    /// (conformance SPEC.md, "JSON lists"). JSON variables and enclosing
+    /// iteration variables count without this. Where no names are given,
+    /// the names the expression itself uses stand for them, not every field
+    /// of the schemas (SPEC.md, "Environments", "Variable names"). Each call
+    /// adds to the names.
     pub fn variables<I, S>(mut self, names: I) -> Self
     where
         I: IntoIterator<Item = S>,
