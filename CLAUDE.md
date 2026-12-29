@@ -20,7 +20,8 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
 - `src/ast.rs` — reading the `cel` crate's AST: calls, literals, operator
   precedence, and `Comp`, which recognises the comprehension each macro
   (`all`, `exists`, `exists_one`, `map`, `filter`) expands to.
-- `src/converter/` — the converter, split by concern: `mod.rs` (dispatch,
+- `src/converter/` — the converter, split by concern: `null_lists.rs` (the
+  NULL test of a list, concatenations, lists of lists), `mod.rs` (dispatch,
   logical operators, comparisons, `in`, arithmetic, fields, indexes,
   literals), `types.rs` (type inference without a checker: boolean, bytes,
   NULL columns, list columns), `json.rs`, `strings.rs` (methods, functions,
@@ -98,27 +99,49 @@ and Python's schema-based decisions (`_converter.py`):
   (`is_int_expression`, memoized by node so it stays linear; a double
   literal keeps `/`), or any `%`, takes the dialect's truncating form
   (`int_division_operator`: `DIV`, `//`, `div`, BigQuery's `DIV(a, b)`;
-  `modulo_operator`: OpenSearch's `%`, else `MOD()`). A literal 0 divisor
+  `modulo_operator`: `%` on OpenSearch and SQLite, else `MOD()`). A literal 0 divisor
   is `invalid-arguments`; any other non-literal divisor is `NULLIF(d, 0)`.
   While an operand is written (`json_int_cast`, `int_division_operand`,
   through arithmetic only) a JSON int or uint is cast to the dialect's type
-  (`write_json_int`; the unsigned type for a uint on MySQL and DuckDB), as
-  in the argument of `timestamp(n)`, and on PostgreSQL, whose EXTRACT is a
-  numeric (`accessor_is_integer`), an accessor is cast to BIGINT.
+  (`write_json_int`), as in the argument of `timestamp(n)`, and on
+  PostgreSQL, whose EXTRACT is a numeric (`accessor_is_integer`), an
+  accessor is cast to BIGINT. A JSON uint is cast to
+  `SqlDialect::json_uint_type` wherever it is (`build_json_path`; refused
+  where `None`: SQLite, OpenSearch), and `/` with one takes
+  `json_uint_division_operator` (`DIV(a, b)` on PostgreSQL, refused on
+  Spark).
+- Duration accessors (`write_duration_accessor`, for an `is_duration_value`
+  receiver) are totals through `SqlDialect::write_duration_total`, refused
+  where `supports_duration_values` is false.
 - Lists that may be NULL: Spark's list length is always `array_size()`
   (`size()` is -1 for NULL without ANSI mode), and `exists_one()` takes no
   list guard there; elsewhere `size()` of `map()`/`filter()` over a list
-  that may be NULL (list column, JSON key, repeated JSON column, split; the
-  last three on BigQuery too) is `CASE WHEN L IS NOT NULL THEN <length> END`
-  (`write_size_list_guard`). `size(a + b)` takes no `COALESCE`; `size([])`
-  is `0`.
+  that may be NULL is `CASE WHEN T(L) THEN <length> END`. `T(l)`, the
+  NULL test of a list (`converter/null_lists.rs`, `has_list_null_test`
+  memoized by node; SPEC.md, "NULL lists in a concatenation"): none for a
+  literal, `l IS NOT NULL` for a list column (not on BigQuery), a repeated
+  JSON column, a JSON key list or a split, `T(r)` for map()/filter() of
+  `r`, `T(a) AND T(b)` for `a + b`, per branch for a conditional. It guards
+  a concatenation on PostgreSQL (`guards_list_concatenation`, once around a
+  chain: `covered_concats`) and a map()/filter() operand of `+` on MySQL
+  and DuckDB (`guards_built_list_concat_operand`). An empty literal operand
+  of `+` is dropped (`skip_empty_concat`). A repeated JSON column takes
+  the guards of a list column (`write_null_list_guard`, `has_null_list_guard`,
+  membership via `json_column_membership_is_null_safe`). A column of lists
+  (`is_list_of_lists_column`) is measured by `write_list_of_lists_length`;
+  BigQuery refuses lists of lists (`supports_lists_of_lists`).
+  `size(a + b)` takes no `COALESCE`; `size([])` is `0`.
 - Spark element comparisons: an element (any lambda's iteration variable,
   `lambda_element_other`) compared by `!=` anywhere, or by `==` in null-safe
   scope (`in_null_safe_scope`: an `exists()` away from the top, any
   `forall()`, and every lambda inside one), is `<=>`, wrapped in `CASE WHEN
   F(e) THEN ... END` where the other operand has a failure test
   (`has_failure_test`, `write_failure_test`; SPEC.md, "The other
-  operand").
+  operand"); a field of a row element is tested on the row, `r IS NOT
+  NULL` (`row_element_of_field`). A `filter()` whose predicate wrote a
+  failure test (`failure_tests`) or reads a JSON object field is rewritten
+  as `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN filter(...) END`.
+  List indexes are `get(L, i)`; zone accessors `from_utc_timestamp`.
 
 ## Running
 
@@ -141,6 +164,7 @@ CEL2SQL_RS_ROWS_ENGINES=sqlite,duckdb cargo test -p cel2sql-rows   # no containe
 export DOCKER_HOST=unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}') TESTCONTAINERS_RYUK_DISABLED=true
 cargo test -p cel2sql-rows                                          # + postgres:16, mysql:8.4
 CEL2SQL_RS_POSTGRES_IMAGE=postgres:17 CEL2SQL_RS_MYSQL_IMAGE=mysql:8.0 cargo test -p cel2sql-rows
+CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION=17 cargo test -p cel2sql-rows   # the suite's convention, when no *_IMAGE is set
 CEL2SQL_RS_TEST_OPENSEARCH=1 CEL2SQL_RS_ROWS_ENGINES=opensearch cargo test -p cel2sql-rows
 CEL2SQL_RS_DUCKDB_SCRIPT=/path/x.sql ...   # inline DuckDB queries for `duckdb -csv -noheader < x.sql`
 ```
