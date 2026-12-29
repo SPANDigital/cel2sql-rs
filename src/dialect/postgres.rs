@@ -19,6 +19,21 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn guards_list_concatenation(&self) -> bool {
+        true
+    }
+
+    fn write_list_of_lists_length(&self, c: &mut Converter, list: F) -> R {
+        // CARDINALITY counts every element of a two-dimensional array; the
+        // first dimension's ARRAY_LENGTH is NULL for an empty one.
+        c.w("COALESCE(ARRAY_LENGTH(");
+        list(c)?;
+        c.w(", 1), CARDINALITY(");
+        list(c)?;
+        c.w("))");
+        Ok(())
+    }
+
     fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
         // CARDINALITY counts every element of every dimension; the first
         // dimension's ARRAY_LENGTH is NULL for an empty array too.

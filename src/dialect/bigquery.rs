@@ -205,6 +205,10 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn supports_lists_of_lists(&self) -> bool {
+        false
+    }
+
     fn json_uint_type(&self) -> Option<&'static str> {
         Some("NUMERIC")
     }

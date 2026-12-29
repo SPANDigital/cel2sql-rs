@@ -120,6 +120,39 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// Whether a concatenation of lists is guarded by the NULL tests of its
+    /// operands, `CASE WHEN T(a) AND T(b) THEN a || b END` (PostgreSQL,
+    /// whose `||` takes a NULL array as an empty one; SPEC.md, "NULL lists in
+    /// a concatenation").
+    fn guards_list_concatenation(&self) -> bool {
+        false
+    }
+
+    /// Whether a `map()` or `filter()` operand of a concatenation, or such a
+    /// branch of a conditional operand, is guarded in place by the NULL test
+    /// of the list it reads (MySQL, DuckDB).
+    fn guards_built_list_concat_operand(&self) -> bool {
+        false
+    }
+
+    /// Whether the operands of [`SqlDialect::write_list_concat`] are function
+    /// arguments, which take no parentheses (MySQL's `JSON_MERGE_PRESERVE`).
+    fn list_concat_operands_are_arguments(&self) -> bool {
+        false
+    }
+
+    /// Whether a list may hold lists (false for BigQuery, which has no
+    /// array of arrays).
+    fn supports_lists_of_lists(&self) -> bool {
+        true
+    }
+
+    /// `size()` of a list column whose elements are lists: the number of
+    /// inner lists, NULL for a NULL list (SPEC.md, "Lists of lists").
+    fn write_list_of_lists_length(&self, c: &mut Converter, list: F) -> R {
+        self.write_list_column_length(c, list)
+    }
+
     /// `size()` of a concatenation `list` that may hold lists: the length of
     /// its first dimension, NULL where it is NULL. The default is
     /// [`SqlDialect::write_list_column_length`].

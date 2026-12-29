@@ -43,6 +43,7 @@ impl Converter {
             }
         }
         let d = self.d;
+        self.check_list_of_lists(e)?;
         if d.exists_as_field_predicate() {
             if comp.kind != CompKind::Exists {
                 return Err(unsupported_comprehension(
@@ -223,24 +224,6 @@ impl Converter {
             return Ok(true);
         }
         if self.is_native_list_column(source) && self.d.list_columns_can_be_null() {
-            self.w("CASE WHEN ");
-            self.visit(source)?;
-            self.w(" IS NOT NULL THEN ");
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
-    /// The guard of `size()` of `map()` or `filter()` over `source`, which
-    /// covers any list that may be NULL (SPEC.md, "NULL list columns"): as
-    /// [`Converter::write_null_list_guard`], and also a split, on every
-    /// dialect (BigQuery included: a split may be NULL there, and UNNEST of
-    /// NULL gives no rows).
-    pub(super) fn write_size_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
-        if self.write_null_list_guard(source)? {
-            return Ok(true);
-        }
-        if matches!(ast::method(source), Some(("split", _, _))) {
             self.w("CASE WHEN ");
             self.visit(source)?;
             self.w(" IS NOT NULL THEN ");

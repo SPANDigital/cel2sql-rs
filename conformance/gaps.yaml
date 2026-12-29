@@ -3,57 +3,12 @@
 # The runner fails when a case fails and is not listed here, and when a case
 # is listed here and passes. Each entry: id, dialects (optional; without it the
 # gap covers every dialect), reason.
-- id: arrays/size_concatenation
-  dialects: [postgresql]
-  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
-- id: arrays/size_concatenation_null_list
-  dialects: [postgresql]
-  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
-- id: arrays/concatenation_null_list_membership
-  dialects: [postgresql]
-  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
-- id: arrays/size_concatenation_empty_list
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: 'Suite v0.22.0. An empty literal operand of + is kept (ARRAY[] fails on PostgreSQL with "cannot determine type of empty array"; a concatenation or refusal elsewhere); SPEC.md drops it.'
-- id: arrays/concatenation_empty_list_membership
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: 'Suite v0.22.0. An empty literal operand of + is kept (ARRAY[] fails on PostgreSQL with "cannot determine type of empty array"; a concatenation or refusal elsewhere); SPEC.md drops it.'
-- id: arrays/size_concatenation_conditional
-  dialects: [postgresql, mysql]
-  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
-- id: arrays/size_concatenation_conditional_filter_branch
-  dialects: [postgresql, mysql, duckdb]
-  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
-- id: arrays/size_list_of_lists_column
-  dialects: [postgresql, bigquery]
-  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
-- id: arrays/size_list_of_lists_column_empty
-  dialects: [postgresql, bigquery]
-  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
-- id: comprehensions/map_concatenation_membership_null_list
-  dialects: [postgresql, duckdb]
-  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
-- id: comprehensions/filter_concatenation_size_null_list
-  dialects: [postgresql, duckdb]
-  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
-- id: comprehensions/filter_size_over_conditional
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
-  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
-- id: comprehensions/filter_size_over_concatenation
-  dialects: [postgresql, mysql, duckdb]
-  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
-- id: comprehensions/map_to_lists_size
-  dialects: [bigquery]
-  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
 - id: comprehensions/exists_negated_row_list_null_row
   dialects: [spark]
   reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
 - id: comprehensions/filter_not_equals_missing_key
   dialects: [spark]
   reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
-- id: operators/list_concat_columns_in
-  dialects: [postgresql]
-  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
 - id: json/json_array_all
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
   reason: 'Awaiting suite v0.22.1. Suite inconsistency: SPEC.md "NULL list columns" (v0.22.0) guards every repeated JSON field of a row-typed variable (json/json_repeated_list_* on product.notes), but this case, on product.tags or product.items with the same declaration, still expects the unguarded form. The library follows SPEC.md; text-only.'

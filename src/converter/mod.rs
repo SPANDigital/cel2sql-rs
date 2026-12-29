@@ -23,6 +23,7 @@
 mod comprehensions;
 mod json;
 mod negation;
+mod null_lists;
 mod strings;
 mod timestamps;
 mod types;
@@ -127,6 +128,11 @@ pub(crate) struct Converter {
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// `has_list_null_test` by (node id, iteration variables in scope).
+    list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Concatenations (by id) inside the NULL-list guard of an enclosing one
+    /// (SPEC.md, "NULL lists in a concatenation").
+    covered_concats: HashSet<u64>,
     /// The last id given to a node the converter built itself.
     synthetic_id: u64,
 }
@@ -163,6 +169,8 @@ impl Converter {
             json_int_cast: false,
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
+            list_null_memo: RefCell::new(HashMap::new()),
+            covered_concats: HashSet::new(),
             // Above any id the parser gives.
             synthetic_id: 1 << 48,
         })
@@ -333,7 +341,7 @@ impl Converter {
                     (op::LOGICAL_NOT, None, [x]) => self.not(e, x),
                     (op::NEGATE, None, [x]) => self.unary_minus(x),
                     (f, None, [_, _]) if is_comparison(f) || f == op::IN => self.relation(e, false),
-                    (f @ (op::ADD | op::SUBTRACT), None, [l, r]) => self.addition(f, l, r),
+                    (f @ (op::ADD | op::SUBTRACT), None, [l, r]) => self.addition(e, f, l, r),
                     (f @ (op::MULTIPLY | op::DIVIDE | op::MODULO), None, [l, r]) => {
                         self.multiplication(f, l, r)
                     }
@@ -865,6 +873,7 @@ impl Converter {
     /// `x in [1, 2]`, `x in list_column`, `x in t.json_array`.
     fn visit_in(&mut self, lhs: &IdedExpr, rhs: &IdedExpr, _whole: bool, top: bool) -> R {
         let d = self.d;
+        let rhs = self.skip_empty_concat(rhs);
         // x in [] is false whatever x is (SPEC.md, "Empty lists"); a JSON
         // value that may be missing is not, below the top.
         if ast::is_empty_list(rhs) {
@@ -919,7 +928,7 @@ impl Converter {
 
     // ---- Arithmetic ----
 
-    fn addition(&mut self, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
+    fn addition(&mut self, e: &IdedExpr, f: &str, lhs: &IdedExpr, rhs: &IdedExpr) -> R {
         let d = self.d;
         if f == op::ADD {
             // Timestamps and durations first: a timestamp("...") holds a
@@ -934,13 +943,15 @@ impl Converter {
                     self.write_temporal_arithmetic("+", lhs, rhs)
                 };
             }
-            // Lists, before strings: a list literal may hold strings.
+            // Lists, before strings: a list literal may hold strings. An
+            // empty literal operand is left out (SPEC.md, "NULL lists in a
+            // concatenation").
             if self.is_array_expression(lhs) || self.is_array_expression(rhs) {
-                return d.write_list_concat(
-                    self,
-                    &mut |c: &mut Converter| c.write_list_concat_operand(f, lhs, false),
-                    &mut |c: &mut Converter| c.write_list_concat_operand(f, rhs, true),
-                );
+                let kept = self.skip_empty_concat(e);
+                if kept.id != e.id {
+                    return self.visit(kept);
+                }
+                return self.write_list_concatenation(e, lhs, rhs);
             }
             if contains_string_literal(lhs) || contains_string_literal(rhs) {
                 return d.write_string_concat(
@@ -975,29 +986,6 @@ impl Converter {
         self.visit_arith_operand(f, lhs, false, false, Some(rhs))?;
         self.w(" - ");
         self.visit_arith_operand(f, rhs, true, false, Some(lhs))
-    }
-
-    /// An operand of list concatenation. A `map()` or `filter()` whose empty
-    /// result is NULL (MySQL) is an empty list instead, guarded on the list
-    /// it starts from where that may be NULL, so that the concatenation is
-    /// NULL only where CEL fails.
-    fn write_list_concat_operand(&mut self, f: &str, e: &IdedExpr, right: bool) -> R {
-        let comprehension_list = ast::comprehension(e).is_some_and(|c| c.kind.gives_list())
-            && !self.is_lambda_comprehension_result(e);
-        if !comprehension_list || !self.d.empty_comprehension_list_is_null() {
-            return self.visit_maybe_nested(f, e, right);
-        }
-        let mut source = e;
-        while let Some(comp) = ast::comprehension(source).filter(|c| c.kind.gives_list()) {
-            source = comp.range;
-        }
-        let guarded = self.write_size_list_guard(source)?;
-        let d = self.d;
-        d.write_comprehension_list_in_concat(self, &mut |c: &mut Converter| c.visit(e))?;
-        if guarded {
-            self.w(" END");
-        }
-        Ok(())
     }
 
     /// The right operand of string concatenation; a JSON access there is

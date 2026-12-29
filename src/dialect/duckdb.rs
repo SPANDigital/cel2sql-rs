@@ -178,6 +178,10 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn guards_built_list_concat_operand(&self) -> bool {
+        true
+    }
+
     fn json_uint_type(&self) -> Option<&'static str> {
         Some("UBIGINT")
     }

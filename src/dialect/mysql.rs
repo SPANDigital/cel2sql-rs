@@ -344,6 +344,14 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn guards_built_list_concat_operand(&self) -> bool {
+        true
+    }
+
+    fn list_concat_operands_are_arguments(&self) -> bool {
+        true
+    }
+
     fn empty_comprehension_list_is_null(&self) -> bool {
         true
     }
