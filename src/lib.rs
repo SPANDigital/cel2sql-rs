@@ -301,8 +301,35 @@ const PARSER_RECURSION_LIMIT: u16 = 250;
 /// The cel crate's parser recurses through a dozen grammar rules for each
 /// bracket. Unoptimized, it takes about 180 KB of stack per bracket level
 /// and up to about 30 MB for input within [`MAX_SOURCE_NESTING`] and its
-/// own recursion limit; optimized, a tenth of that. Twice the most measured.
-const PARSER_STACK_SIZE: usize = 64 << 20;
+/// own recursion limit; optimized, a tenth of that. On a 64-bit target the
+/// stack is twice the most measured. A 32-bit target has less address space
+/// to reserve, and smaller frames (half-width pointers and `usize`s), and
+/// takes 32 MB. Where even that cannot be had, [`parse`] asks for no more
+/// than the input needs ([`parser_stack_needed`]).
+const PARSER_STACK_SIZE: usize = if cfg!(target_pointer_width = "64") {
+    64 << 20
+} else {
+    32 << 20
+};
+
+/// Stack per bracket level of the source, unoptimized, with a margin; see
+/// [`PARSER_STACK_SIZE`].
+const PARSER_STACK_PER_LEVEL: usize = 200 << 10;
+
+/// Stack per conditional of the source, unoptimized, with a margin.
+const PARSER_STACK_PER_CONDITIONAL: usize = 12 << 10;
+
+/// Stack the parser needs whatever the input, with a margin.
+const PARSER_STACK_BASE: usize = 1 << 20;
+
+/// The stack the parser needs for input `nesting` brackets deep with
+/// `conditionals` conditionals, unoptimized, at most [`PARSER_STACK_SIZE`].
+fn parser_stack_needed(nesting: usize, conditionals: usize) -> usize {
+    PARSER_STACK_BASE
+        .saturating_add(nesting.saturating_mul(PARSER_STACK_PER_LEVEL))
+        .saturating_add(conditionals.saturating_mul(PARSER_STACK_PER_CONDITIONAL))
+        .min(PARSER_STACK_SIZE)
+}
 
 /// Input at most this deeply bracketed, with at most
 /// [`INLINE_MAX_CONDITIONALS`] conditionals, is parsed on the caller's
@@ -316,8 +343,9 @@ const INLINE_MAX_CONDITIONALS: usize = 16;
 /// input nested past what the parser takes to [`Error::LimitExceeded`].
 ///
 /// Deeply nested input is parsed on a thread of its own with a stack of
-/// [`PARSER_STACK_SIZE`], so that whatever the build profile and the
-/// caller's stack, the parser never overflows it.
+/// [`PARSER_STACK_SIZE`], or where that cannot be had of what the input
+/// needs, so that whatever the build profile and the caller's stack, the
+/// parser never overflows it.
 fn parse(expr: &str) -> Result<cel::IdedExpr, Error> {
     let (nesting, conditionals) = util::source_nesting(expr);
     if nesting > MAX_SOURCE_NESTING {
@@ -328,18 +356,27 @@ fn parse(expr: &str) -> Result<cel::IdedExpr, Error> {
     if nesting <= INLINE_MAX_NESTING && conditionals <= INLINE_MAX_CONDITIONALS {
         return parse_here(expr);
     }
-    let source = expr.to_string();
-    let spawned = std::thread::Builder::new()
-        .name("cel2sql-parser".into())
-        .stack_size(PARSER_STACK_SIZE)
-        .spawn(move || parse_here(&source));
-    match spawned {
-        Ok(handle) => handle
-            .join()
-            .unwrap_or_else(|_| Err(Error::Parse("the CEL parser panicked".into()))),
-        // No threads on this platform: parse here.
-        Err(_) => parse_here(expr),
+    // The full stack first; where it cannot be had (a 32-bit target short
+    // of address space, a constrained platform), only what this input needs.
+    let needed = parser_stack_needed(nesting, conditionals);
+    let mut sizes = vec![PARSER_STACK_SIZE];
+    if needed < PARSER_STACK_SIZE {
+        sizes.push(needed);
     }
+    for size in sizes {
+        let source = expr.to_string();
+        let spawned = std::thread::Builder::new()
+            .name("cel2sql-parser".into())
+            .stack_size(size)
+            .spawn(move || parse_here(&source));
+        if let Ok(handle) = spawned {
+            return handle
+                .join()
+                .unwrap_or_else(|_| Err(Error::Parse("the CEL parser panicked".into())));
+        }
+    }
+    // No threads on this platform: parse here.
+    parse_here(expr)
 }
 
 /// [`parse`], on the current thread.
@@ -392,3 +429,26 @@ pub fn convert_parameterized(expr: &str, options: &Options) -> Result<Converted,
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 pub struct ReadmeDoctests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parser_stack_fits_the_deepest_input_on_every_target() {
+        // The deepest input the pre-scan lets through needs more than the
+        // about 30 MB measured unoptimized, and no more than the stack asked
+        // for first, which a 32-bit target can reserve too.
+        let deepest = parser_stack_needed(MAX_SOURCE_NESTING, 0);
+        assert!(deepest >= 30 << 20, "{deepest}");
+        assert!(deepest <= PARSER_STACK_SIZE);
+        const { assert!(PARSER_STACK_SIZE <= 64 << 20) };
+        #[cfg(target_pointer_width = "32")]
+        const {
+            assert!(PARSER_STACK_SIZE == 32 << 20)
+        };
+        // Shallow input asks for little; a run of conditionals is capped.
+        assert!(parser_stack_needed(4, 0) < 2 << 20);
+        assert_eq!(parser_stack_needed(10, usize::MAX), PARSER_STACK_SIZE);
+    }
+}
