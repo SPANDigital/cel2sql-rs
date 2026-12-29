@@ -302,9 +302,15 @@ impl Converter {
     fn visit_node(&mut self, e: &IdedExpr) -> R {
         match &e.expr {
             Expr::Literal(l) => self.literal(l, true),
-            Expr::Ident(name) => self.ident(name),
+            Expr::Ident(name) => {
+                self.check_list_of_lists(e)?;
+                self.ident(name)
+            }
             Expr::Select(s) if s.test => self.visit_has(e, &s.operand, &s.field),
-            Expr::Select(s) => self.member_dot(e, &s.operand, &s.field),
+            Expr::Select(s) => {
+                self.check_list_of_lists(e)?;
+                self.member_dot(e, &s.operand, &s.field)
+            }
             Expr::List(l) => {
                 let d = self.d;
                 d.write_array_literal_open(self);

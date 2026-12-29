@@ -2106,3 +2106,50 @@ fn review_fixes_for_suite_v0_22_0() {
         "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) = 90"
     );
 }
+
+#[test]
+fn concatenations_with_empty_lists_and_lists_of_lists_keep_null() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .schema(
+                "product",
+                Schema::new(vec![FieldSchema::new("sizes", "text").repeated()]),
+            )
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("matrix", "text")
+                        .repeated()
+                        .element_type("list<string>"),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // A native field joined with [] is the field: NULL for a NULL list, no
+    // COALESCE.
+    assert_eq!(
+        at(Dialect::PostgreSql, "size(product.sizes + []) == 0"),
+        "CARDINALITY(product.sizes) = 0"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "size([] + product.sizes) == 0"),
+        "CARDINALITY(product.sizes) = 0"
+    );
+    // A list of lists joined with a literal: NULL for a NULL matrix (the
+    // concatenation is guarded, and the nested length keeps NULL).
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"size(matrix + [["x", "y"]]) == 2"#),
+        "CASE WHEN CASE WHEN matrix IS NOT NULL THEN matrix || ARRAY[ARRAY['x', 'y']] END IS NULL THEN NULL ELSE COALESCE(ARRAY_LENGTH(CASE WHEN matrix IS NOT NULL THEN matrix || ARRAY[ARRAY['x', 'y']] END, 1), 0) END = 2"
+    );
+    // BigQuery has no list of lists, wherever the column is.
+    assert_eq!(
+        convert(
+            r#"size(matrix + [["x", "y"]]) == 2"#,
+            &opts(Dialect::BigQuery)
+        )
+        .unwrap_err()
+        .kind(),
+        "unsupported-dialect-feature"
+    );
+}
