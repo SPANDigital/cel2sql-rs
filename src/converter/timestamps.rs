@@ -32,7 +32,7 @@ fn is_zero_based(method: &str) -> bool {
 }
 
 /// Functions that give a timestamp, a date, a time or a duration.
-const TEMPORAL_FUNCTIONS: &[&str] = &[
+pub(super) const TEMPORAL_FUNCTIONS: &[&str] = &[
     "duration",
     "interval",
     "timestamp",

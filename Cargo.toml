@@ -32,3 +32,4 @@ serde_norway = "0.9"
 name = "conformance"
 path = "tests/conformance/main.rs"
 harness = false
+

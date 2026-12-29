@@ -6,6 +6,40 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deeply nested input no longer overflows the stack. The cel crate's parser
+  overflowed a 2 MB thread (the default for a spawned thread) at about a
+  dozen nested brackets in a debug build, and at about 250 in a release
+  build, before the depth limit was reached. Source text whose brackets
+  nest more than 150 deep is now refused with `limit-exceeded` before it
+  is parsed, the parser's own recursion limit is reported as
+  `limit-exceeded` rather than `parse`, and input with more than 3 levels
+  of brackets or more than 16 conditionals is parsed on a thread of its own
+  with a 64 MB stack (reserved, not committed), so the result is the same
+  in any build profile and on any caller's stack. A panic in the parser is
+  a `parse` error.
+- **SQL text change:** `+` of a number given by a call on a string is
+  addition, not string concatenation: `duration("90m").getMinutes() + 1`
+  is `TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1` on
+  PostgreSQL, not `... || 1`, and not `concat(...)` on Spark. `+` is string
+  concatenation where an operand may give a string: a string literal,
+  `string(x)` or a string method (`lowerAscii()`, `trim()`, ...), or a
+  conditional or concatenation with one; a string literal inside an
+  accessor, `size()`, `int()`, `uint()`, `double()`, `bool()`,
+  `timestamp()`, `duration()`, `indexOf()`, `lastIndexOf()`, a comparison,
+  a comprehension, a conditional's condition or an index key no longer
+  counts. `string(x) + name` and `name.lowerAscii() + name` now
+  concatenate too. An index is a string where its list's elements may be:
+  `split()`, a list literal holding a string, a list column or JSON list of
+  strings (a JSON variable declared `list<string>` too), `filter()` of one,
+  `map()` whose transform may give a string or is its iteration variable
+  over one, an element of a literal list of such lists, or a concatenation
+  or conditional of these; so `string_list[0] + name` and
+  `["a"].filter(x, true)[0] + name` concatenate, and `scores[0] + age`
+  adds. An iteration variable hides a JSON variable or column of its name
+  while its transform is read.
+
 ## [0.7.0] - 2026-12-29
 
 ### Changed

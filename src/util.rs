@@ -956,9 +956,77 @@ pub(crate) fn has_top_level_operator(sql: &str) -> bool {
     false
 }
 
+/// How deeply the brackets (`(`, `[`, `{`) of the CEL source `expr` nest,
+/// and how many `?` (conditionals) it has, outside string and bytes
+/// literals and comments. A cheap scan, run before parsing: a stray closing
+/// bracket is a syntax error the parser reports.
+pub(crate) fn source_nesting(expr: &str) -> (usize, usize) {
+    let b = expr.as_bytes();
+    let (mut i, mut depth, mut max, mut conditionals) = (0, 0usize, 0usize, 0usize);
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+                i += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+            }
+            b'?' => {
+                conditionals += 1;
+                i += 1;
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            q @ (b'"' | b'\'') => {
+                // A raw literal has an `r` among the letters just before it.
+                let raw = b[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_')
+                    .any(|c| matches!(c, b'r' | b'R'));
+                let triple = b.get(i + 1) == Some(&q) && b.get(i + 2) == Some(&q);
+                i += if triple { 3 } else { 1 };
+                while i < b.len() {
+                    if b[i] == b'\\' && !raw {
+                        i += 2;
+                    } else if b[i] == q
+                        && (!triple || (b.get(i + 1) == Some(&q) && b.get(i + 2) == Some(&q)))
+                    {
+                        i += if triple { 3 } else { 1 };
+                        break;
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    (max, conditionals)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_nesting_skips_literals_and_comments() {
+        assert_eq!(source_nesting("a > 0").0, 0);
+        assert_eq!(source_nesting("size([a, (b)]) > {1: 2}.size()").0, 3);
+        assert_eq!(source_nesting(r#"a == "(((" && b == '[[['"#).0, 0);
+        assert_eq!(source_nesting(r#"a == "\"((" && (b)"#).0, 1);
+        assert_eq!(source_nesting(r#"a == r"\" + (b)"#).0, 1);
+        assert_eq!(source_nesting(r#"a == """ "( """ + b'''(''' + (c)"#).0, 1);
+        assert_eq!(source_nesting("a // (((\n+ (b)").0, 1);
+        assert_eq!(source_nesting(")))((").0, 2);
+        assert_eq!(source_nesting(r#"a ? "?" : b ? 1 : 2"#), (0, 2));
+    }
 
     #[test]
     fn doubles_follow_the_spec_table() {

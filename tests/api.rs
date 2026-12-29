@@ -2349,3 +2349,255 @@ fn a_json_list_of_numbers_is_refused_in_a_native_concatenation() {
         "JSON_LENGTH(JSON_MERGE_PRESERVE(nd->'$.nums', JSON_ARRAY(1))) = 2"
     );
 }
+
+#[test]
+fn an_int_from_a_call_on_a_string_is_added_not_concatenated() {
+    // A string literal inside a call whose result is a number (an accessor,
+    // size(), int(), indexOf()) does not make `+` string concatenation.
+    let minutes = r#"duration("90m").getMinutes() + 1 > 0"#;
+    let hours = r#"timestamp("2024-01-01T00:00:00Z").getHours() + 1 > 0"#;
+    let seconds = r#"duration("90s").getSeconds() + 2 > 0"#;
+    let cases: &[(&str, Dialect, &str)] = &[
+        (
+            minutes,
+            Dialect::PostgreSql,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::DuckDb,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::BigQuery,
+            "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 MINUTE), 60000000) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::Spark,
+            "(unix_micros(timestamp_micros(0) + INTERVAL 90 MINUTE) div 60000000) + 1 > 0",
+        ),
+        (
+            seconds,
+            Dialect::PostgreSql,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 SECOND')) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::DuckDb,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 SECOND)) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::BigQuery,
+            "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 SECOND), 1000000) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::Spark,
+            "(unix_micros(timestamp_micros(0) + INTERVAL 90 SECOND) div 1000000) + 2 > 0",
+        ),
+        (
+            hours,
+            Dialect::PostgreSql,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP WITH TIME ZONE)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::MySql,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS DATETIME)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::Sqlite,
+            "CAST(strftime('%H', datetime('2024-01-01T00:00:00Z')) AS INTEGER) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::DuckDb,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMPTZ)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::BigQuery,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::Spark,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::OpenSearch,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            r#"size("abc") + 1 > 0"#,
+            Dialect::PostgreSql,
+            "LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#"size("abc") + 1 > 0"#,
+            Dialect::MySql,
+            "CHAR_LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#""abc".size() + 1 > 0"#,
+            Dialect::Spark,
+            "LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#"int("5") + 1 > 0"#,
+            Dialect::MySql,
+            "CAST('5' AS SIGNED) + 1 > 0",
+        ),
+        (
+            r#"int("5") + 1 > 0"#,
+            Dialect::OpenSearch,
+            "CAST('5' AS LONG) + 1 > 0",
+        ),
+        (
+            r#"double("1.5") + 1.0 > 0.0"#,
+            Dialect::Sqlite,
+            "CAST('1.5' AS REAL) + 1.0 > 0.0",
+        ),
+        (
+            r#"(name == "a" ? 1 : 2) + 1 > 0"#,
+            Dialect::Spark,
+            "(CASE name <=> 'a' WHEN TRUE THEN 1 WHEN FALSE THEN 2 END) + 1 > 0",
+        ),
+        (r#"m["k"] + 1 > 0"#, Dialect::MySql, "m.k + 1 > 0"),
+        (
+            r#"name.indexOf("a") + 1 > 0"#,
+            Dialect::PostgreSql,
+            "CASE WHEN POSITION('a' IN name) > 0 THEN POSITION('a' IN name) - 1 ELSE -1 END + 1 > 0",
+        ),
+        // string() and a conditional with a string branch still concatenate.
+        (
+            r#"string(age) + "x" == "1x""#,
+            Dialect::PostgreSql,
+            "CAST(age AS TEXT) || 'x' = '1x'",
+        ),
+        (
+            r#"string(age) + name == "1x""#,
+            Dialect::Spark,
+            "concat(CAST(age AS STRING), name) = '1x'",
+        ),
+        (
+            r#"name.lowerAscii() + name == "aa""#,
+            Dialect::PostgreSql,
+            "LOWER(name) || name = 'aa'",
+        ),
+        (
+            r#"(age > 1 ? "x" : name) + name == "z""#,
+            Dialect::MySql,
+            "CONCAT((CASE age > 1 WHEN TRUE THEN 'x' WHEN FALSE THEN name END), name) = 'z'",
+        ),
+    ];
+    for (cel, dialect, want) in cases {
+        let options = Options::new().dialect(*dialect);
+        assert_eq!(
+            &convert(cel, &options).unwrap(),
+            want,
+            "{cel} on {dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn an_index_is_a_string_where_its_list_holds_strings() {
+    // `+` of an element is string concatenation where the list's elements
+    // may be strings, and addition where they are numbers; the other
+    // operand is a bare column, with no literal in the `+`.
+    let schema = Schema::new(vec![
+        FieldSchema::new("string_list", "text").repeated(),
+        FieldSchema::new("scores", "bigint").repeated(),
+        FieldSchema::new("name", "text"),
+        FieldSchema::new("age", "bigint"),
+        FieldSchema::new("items", "jsonb").repeated().json(true),
+    ]);
+    let strings = [
+        r#"["a"].filter(x, true)[0] + name == "ab""#,
+        r#"name.split(",")[0] + name == "ab""#,
+        r#"string_list[0] + name == "ab""#,
+        r#"string_list.filter(s, s != "")[0] + name == "ab""#,
+        r#"string_list.map(s, s)[0] + name == "ab""#,
+        r#"scores.map(s, string(s))[0] + name == "ab""#,
+        r#"[["a"]][0][0] + name == "ab""#,
+        r#"(age > 1 ? string_list : ["b"])[0] + name == "ab""#,
+        r#"(string_list + ["b"])[0] + name == "ab""#,
+        r#"tags.labels[0] + name == "ab""#,
+        r#"scores.map(y, tags.labels[0])[0] + name == "ab""#,
+    ];
+    let numbers = [
+        "scores[0] + age > 1",
+        "scores.map(s, s * 2)[0] + age > 1",
+        // The iteration variable hides the JSON variable of its name.
+        "items.map(x, x.score)[0] + 1 > 1",
+        "scores.map(tags, tags.labels[0])[0] + age > 1",
+    ];
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ] {
+        let options = Options::new()
+            .dialect(dialect)
+            .schema("t", schema.clone())
+            .json_variable("x", Some("string"))
+            .json_variable("tags", Some("list<string>"));
+        let sqls = |cel: &'static str| {
+            [
+                convert(cel, &options),
+                convert_parameterized(cel, &options).map(|c| c.sql),
+            ]
+            .into_iter()
+            .filter_map(move |r| match r {
+                Ok(sql) => Some(sql),
+                Err(Error::UnsupportedDialectFeature(_)) => None,
+                Err(e) => panic!("{cel} on {dialect:?}: {e}"),
+            })
+            .collect::<Vec<_>>()
+        };
+        let concatenates = |sql: &str| sql.contains(" || name") || sql.contains(", name)");
+        for cel in strings {
+            for sql in sqls(cel) {
+                assert!(
+                    concatenates(&sql) && !sql.contains(" + name"),
+                    "{cel} on {dialect:?}: {sql}"
+                );
+            }
+        }
+        for cel in numbers {
+            for sql in sqls(cel) {
+                assert!(sql.contains(" + "), "{cel} on {dialect:?}: {sql}");
+                assert!(
+                    !sql.contains("||") && !sql.to_lowercase().contains("concat("),
+                    "{cel} on {dialect:?}: {sql}"
+                );
+            }
+        }
+    }
+    let options = Options::new()
+        .dialect(Dialect::Spark)
+        .schema("t", schema.clone());
+    assert_eq!(
+        convert(r#"["a"].filter(x, true)[0] + name == "ab""#, &options).unwrap(),
+        "concat(get(filter(array('a'), x -> TRUE), 0), name) = 'ab'"
+    );
+    let options = Options::new().schema("t", schema);
+    assert_eq!(
+        convert(r#"string_list[0] + name == "ab""#, &options).unwrap(),
+        "string_list[1] || name = 'ab'"
+    );
+    assert_eq!(
+        convert("scores[0] + age > 1", &options).unwrap(),
+        "scores[1] + age > 1"
+    );
+}

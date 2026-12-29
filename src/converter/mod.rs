@@ -1000,7 +1000,9 @@ impl Converter {
                 }
                 return self.write_list_concatenation(e, lhs, rhs);
             }
-            if contains_string_literal(lhs) || contains_string_literal(rhs) {
+            if self.may_give_string(lhs, &mut Vec::new())
+                || self.may_give_string(rhs, &mut Vec::new())
+            {
                 return d.write_string_concat(
                     self,
                     &mut |c: &mut Converter| {
@@ -1445,6 +1447,134 @@ impl Converter {
         self.comprehension_vars.get(name).is_some_and(|n| *n > 0)
     }
 
+    /// Whether `e` may give a string, as a string literal or a call that gives
+    /// a string (`string(x)`, `name.lowerAscii()`) in it says, or an index
+    /// into a list or map whose elements may be strings: `+` of such an
+    /// operand is string concatenation. These count where the value of `e`
+    /// may be them or be built from them; not inside a call whose result is
+    /// never a string though its arguments may be (`size("abc")`,
+    /// `int("5")`, `duration("90m").getMinutes()`, `name.indexOf("a")`, a
+    /// comparison, a comprehension), nor in a conditional's condition or an
+    /// index's key. `shadow` holds the iteration variables of the
+    /// comprehensions being looked into, which hide columns and JSON
+    /// variables of their names.
+    fn may_give_string<'e>(&self, e: &'e IdedExpr, shadow: &mut Vec<&'e str>) -> bool {
+        match &e.expr {
+            Expr::Literal(LiteralValue::String(_)) => true,
+            Expr::Literal(_) | Expr::Ident(_) | Expr::Struct(_) | Expr::Unspecified => false,
+            // A comprehension gives a boolean or a list.
+            Expr::Comprehension(_) => false,
+            Expr::Select(s) => !s.test && self.may_give_string(&s.operand, shadow),
+            Expr::List(l) => l.elements.iter().any(|x| self.may_give_string(x, shadow)),
+            Expr::Map(m) => m.entries.iter().any(|entry| match &entry.expr {
+                EntryExpr::MapEntry(me) => self.may_give_string(&me.value, shadow),
+                _ => false,
+            }),
+            Expr::Call(c) => match (c.func_name.as_str(), c.target.as_deref(), &c.args[..]) {
+                (op::CONDITIONAL, None, [_, a, b]) => {
+                    self.may_give_string(a, shadow) || self.may_give_string(b, shadow)
+                }
+                (op::INDEX, None, [obj, _]) => self.elements_may_be_strings(obj, shadow),
+                (f, None, _) if ast::precedence(f) > 0 && f != op::ADD => false,
+                (f, target, _) if gives_no_string(f, target.is_some()) => false,
+                (f, target, _) if gives_string(f, target.is_some()) => true,
+                (_, target, args) => {
+                    target.is_some_and(|t| self.may_give_string(t, shadow))
+                        || args.iter().any(|x| self.may_give_string(x, shadow))
+                }
+            },
+        }
+    }
+
+    /// Whether the elements (the values, of a map) of the list or map `e`
+    /// may be strings: `e` is a literal holding one, `split()`, a list
+    /// column or JSON list of strings, `filter()` of such a list, `map()`
+    /// whose transform may give a string (or is the iteration variable over
+    /// such a list), an element of a literal list of such lists, or a
+    /// concatenation or conditional with such an operand or branch.
+    fn elements_may_be_strings<'e>(&self, e: &'e IdedExpr, shadow: &mut Vec<&'e str>) -> bool {
+        match &e.expr {
+            Expr::List(l) => l.elements.iter().any(|x| self.may_give_string(x, shadow)),
+            Expr::Map(m) => m.entries.iter().any(|entry| match &entry.expr {
+                EntryExpr::MapEntry(me) => self.may_give_string(&me.value, shadow),
+                _ => false,
+            }),
+            Expr::Comprehension(_) => {
+                let Some(comp) = ast::comprehension(e) else {
+                    return false;
+                };
+                match comp.kind {
+                    ast::CompKind::Filter => self.elements_may_be_strings(comp.range, shadow),
+                    ast::CompKind::Map | ast::CompKind::MapFilter => {
+                        let Some(t) = comp.transform else {
+                            return false;
+                        };
+                        if ast::ident(t) == Some(comp.var) {
+                            return self.elements_may_be_strings(comp.range, shadow);
+                        }
+                        shadow.push(comp.var);
+                        let found = self.may_give_string(t, shadow);
+                        shadow.pop();
+                        found
+                    }
+                    _ => false,
+                }
+            }
+            Expr::Call(c) => match (c.func_name.as_str(), c.target.as_deref(), &c.args[..]) {
+                (op::CONDITIONAL, None, [_, a, b]) => {
+                    self.elements_may_be_strings(a, shadow)
+                        || self.elements_may_be_strings(b, shadow)
+                }
+                (op::ADD, None, [a, b]) => {
+                    self.elements_may_be_strings(a, shadow)
+                        || self.elements_may_be_strings(b, shadow)
+                }
+                ("split", Some(_), _) => true,
+                // An element of a literal list of lists.
+                (op::INDEX, None, [obj, _]) => match &obj.expr {
+                    Expr::List(l) => l
+                        .elements
+                        .iter()
+                        .any(|x| self.elements_may_be_strings(x, shadow)),
+                    _ => false,
+                },
+                _ => false,
+            },
+            Expr::Ident(_) | Expr::Select(_) => {
+                if self.root_ident(e).is_some_and(|r| shadow.contains(&r)) {
+                    return false;
+                }
+                self.is_string_list(e)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `e` is a list column of strings (repeated, not JSON, of a
+    /// text type) or a JSON list declared to hold strings.
+    fn is_string_list(&self, e: &IdedExpr) -> bool {
+        if self.json_list_element_type(e).as_deref() == Some("string") {
+            return true;
+        }
+        if !self.is_native_list_column(e) {
+            return false;
+        }
+        let field = match ast::ident(e) {
+            Some(name) => self.find_any_field(name),
+            None => self.object_path_field(e),
+        };
+        field.is_some_and(|f| {
+            let t = if f.element_type.trim().is_empty() {
+                f.type_lower()
+            } else {
+                f.element_type.trim().to_ascii_lowercase()
+            };
+            matches!(t.as_str(), "text" | "string" | "char")
+                || t.starts_with("varchar")
+                || t.starts_with("character")
+        })
+    }
+
     /// The root identifier of a chain of fields, indexes and method calls.
     fn root_ident<'e>(&self, e: &'e IdedExpr) -> Option<&'e str> {
         let mut e = e;
@@ -1499,7 +1629,6 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
     fallback
 }
 
-/// Whether a string literal appears anywhere in `e`.
 /// The value of `e` if it is an int or uint literal, or the negation of one.
 fn int_literal_value(e: &IdedExpr) -> Option<i128> {
     if let Some(x) = ast::unary(e, op::NEGATE) {
@@ -1512,12 +1641,48 @@ fn int_literal_value(e: &IdedExpr) -> Option<i128> {
     }
 }
 
-fn contains_string_literal(e: &IdedExpr) -> bool {
-    let mut found = false;
-    ast::walk(e, &mut |x| {
-        if ast::string_literal(x).is_some() {
-            found = true;
-        }
-    });
-    found
+/// Whether the function or method `f` always gives a string: `string(x)`
+/// and the string methods of the strings extension.
+fn gives_string(f: &str, method: bool) -> bool {
+    if method {
+        matches!(
+            f,
+            "lowerAscii"
+                | "upperAscii"
+                | "trim"
+                | "substring"
+                | "replace"
+                | "reverse"
+                | "charAt"
+                | "format"
+                | "join"
+        )
+    } else {
+        f == "string"
+    }
+}
+
+/// Whether the function or method `f` gives a number, a boolean, a
+/// timestamp or a duration, whatever its arguments.
+fn gives_no_string(f: &str, method: bool) -> bool {
+    if method && timestamps::accessor_part(f).is_some() {
+        return true;
+    }
+    if !method && timestamps::TEMPORAL_FUNCTIONS.contains(&f) {
+        return true;
+    }
+    matches!(
+        f,
+        "size"
+            | "int"
+            | "uint"
+            | "double"
+            | "bool"
+            | "matches"
+            | "contains"
+            | "startsWith"
+            | "endsWith"
+            | "indexOf"
+            | "lastIndexOf"
+    )
 }
