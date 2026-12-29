@@ -18,6 +18,18 @@ follows [Semantic Versioning](https://semver.org/).
   optimize the cel crate (`[profile.dev.package.cel]`). A crate depending
   on cel2sql that runs its debug build on small stacks may want the same
   profile setting.
+- **SQL text change:** `+` of a number given by a call on a string is
+  addition, not string concatenation: `duration("90m").getMinutes() + 1`
+  is `TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1` on
+  PostgreSQL, not `... || 1`, and not `concat(...)` on Spark. `+` is string
+  concatenation where an operand may give a string: a string literal,
+  `string(x)` or a string method (`lowerAscii()`, `trim()`, ...), or a
+  conditional or concatenation with one; a string literal inside an
+  accessor, `size()`, `int()`, `uint()`, `double()`, `bool()`,
+  `timestamp()`, `duration()`, `indexOf()`, `lastIndexOf()`, a comparison,
+  a comprehension, a conditional's condition or an index key no longer
+  counts. `string(x) + name` and `name.lowerAscii() + name` now
+  concatenate too.
 
 ## [0.7.0] - 2026-12-29
 

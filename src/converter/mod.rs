@@ -1000,7 +1000,7 @@ impl Converter {
                 }
                 return self.write_list_concatenation(e, lhs, rhs);
             }
-            if contains_string_literal(lhs) || contains_string_literal(rhs) {
+            if may_give_string(lhs) || may_give_string(rhs) {
                 return d.write_string_concat(
                     self,
                     &mut |c: &mut Converter| {
@@ -1499,7 +1499,6 @@ fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
     fallback
 }
 
-/// Whether a string literal appears anywhere in `e`.
 /// The value of `e` if it is an int or uint literal, or the negation of one.
 fn int_literal_value(e: &IdedExpr) -> Option<i128> {
     if let Some(x) = ast::unary(e, op::NEGATE) {
@@ -1512,12 +1511,92 @@ fn int_literal_value(e: &IdedExpr) -> Option<i128> {
     }
 }
 
-fn contains_string_literal(e: &IdedExpr) -> bool {
-    let mut found = false;
-    ast::walk(e, &mut |x| {
-        if ast::string_literal(x).is_some() {
-            found = true;
+/// Whether `e` may give a string, as a string literal or a call that gives
+/// a string (`string(x)`, `name.lowerAscii()`) in it says: `+` of such an
+/// operand is string concatenation. These count where the value of `e` may
+/// be them or be built from them; not inside a call whose result is never a
+/// string though its arguments may be (`size("abc")`, `int("5")`,
+/// `duration("90m").getMinutes()`, `name.indexOf("a")`, a comparison, a
+/// comprehension), nor in a conditional's condition or an index's key.
+fn may_give_string(e: &IdedExpr) -> bool {
+    let mut pending = vec![e];
+    while let Some(x) = pending.pop() {
+        match &x.expr {
+            Expr::Literal(LiteralValue::String(_)) => return true,
+            Expr::Literal(_) | Expr::Ident(_) | Expr::Struct(_) | Expr::Unspecified => {}
+            // A comprehension gives a boolean or a list.
+            Expr::Comprehension(_) => {}
+            Expr::Select(s) => {
+                if !s.test {
+                    pending.push(&s.operand);
+                }
+            }
+            Expr::List(l) => pending.extend(l.elements.iter()),
+            Expr::Map(m) => {
+                for entry in &m.entries {
+                    if let EntryExpr::MapEntry(me) = &entry.expr {
+                        pending.push(&me.value);
+                    }
+                }
+            }
+            Expr::Call(c) => match (c.func_name.as_str(), c.target.as_deref(), &c.args[..]) {
+                (op::CONDITIONAL, None, [_, a, b]) => pending.extend([a, b]),
+                (op::INDEX, None, [obj, _]) => pending.push(obj),
+                (f, None, _) if ast::precedence(f) > 0 && f != op::ADD => {}
+                (f, target, _) if gives_no_string(f, target.is_some()) => {}
+                (f, target, _) if gives_string(f, target.is_some()) => return true,
+                (_, target, args) => {
+                    pending.extend(target);
+                    pending.extend(args.iter());
+                }
+            },
         }
-    });
-    found
+    }
+    false
+}
+
+/// Whether the function or method `f` always gives a string: `string(x)`
+/// and the string methods of the strings extension.
+fn gives_string(f: &str, method: bool) -> bool {
+    if method {
+        matches!(
+            f,
+            "lowerAscii"
+                | "upperAscii"
+                | "trim"
+                | "substring"
+                | "replace"
+                | "reverse"
+                | "charAt"
+                | "format"
+                | "join"
+        )
+    } else {
+        f == "string"
+    }
+}
+
+/// Whether the function or method `f` gives a number, a boolean, a
+/// timestamp or a duration, whatever its arguments.
+fn gives_no_string(f: &str, method: bool) -> bool {
+    if method && timestamps::accessor_part(f).is_some() {
+        return true;
+    }
+    if !method && timestamps::TEMPORAL_FUNCTIONS.contains(&f) {
+        return true;
+    }
+    matches!(
+        f,
+        "size"
+            | "int"
+            | "uint"
+            | "double"
+            | "bool"
+            | "matches"
+            | "contains"
+            | "startsWith"
+            | "endsWith"
+            | "indexOf"
+            | "lastIndexOf"
+    )
 }

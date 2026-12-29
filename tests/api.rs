@@ -2349,3 +2349,159 @@ fn a_json_list_of_numbers_is_refused_in_a_native_concatenation() {
         "JSON_LENGTH(JSON_MERGE_PRESERVE(nd->'$.nums', JSON_ARRAY(1))) = 2"
     );
 }
+
+#[test]
+fn an_int_from_a_call_on_a_string_is_added_not_concatenated() {
+    // A string literal inside a call whose result is a number (an accessor,
+    // size(), int(), indexOf()) does not make `+` string concatenation.
+    let minutes = r#"duration("90m").getMinutes() + 1 > 0"#;
+    let hours = r#"timestamp("2024-01-01T00:00:00Z").getHours() + 1 > 0"#;
+    let seconds = r#"duration("90s").getSeconds() + 2 > 0"#;
+    let cases: &[(&str, Dialect, &str)] = &[
+        (
+            minutes,
+            Dialect::PostgreSql,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::DuckDb,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::BigQuery,
+            "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 MINUTE), 60000000) + 1 > 0",
+        ),
+        (
+            minutes,
+            Dialect::Spark,
+            "(unix_micros(timestamp_micros(0) + INTERVAL 90 MINUTE) div 60000000) + 1 > 0",
+        ),
+        (
+            seconds,
+            Dialect::PostgreSql,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 SECOND')) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::DuckDb,
+            "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 SECOND)) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::BigQuery,
+            "DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + INTERVAL 90 SECOND), 1000000) + 2 > 0",
+        ),
+        (
+            seconds,
+            Dialect::Spark,
+            "(unix_micros(timestamp_micros(0) + INTERVAL 90 SECOND) div 1000000) + 2 > 0",
+        ),
+        (
+            hours,
+            Dialect::PostgreSql,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP WITH TIME ZONE)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::MySql,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS DATETIME)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::Sqlite,
+            "CAST(strftime('%H', datetime('2024-01-01T00:00:00Z')) AS INTEGER) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::DuckDb,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMPTZ)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::BigQuery,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::Spark,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            hours,
+            Dialect::OpenSearch,
+            "EXTRACT(HOUR FROM CAST('2024-01-01T00:00:00Z' AS TIMESTAMP)) + 1 > 0",
+        ),
+        (
+            r#"size("abc") + 1 > 0"#,
+            Dialect::PostgreSql,
+            "LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#"size("abc") + 1 > 0"#,
+            Dialect::MySql,
+            "CHAR_LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#""abc".size() + 1 > 0"#,
+            Dialect::Spark,
+            "LENGTH('abc') + 1 > 0",
+        ),
+        (
+            r#"int("5") + 1 > 0"#,
+            Dialect::MySql,
+            "CAST('5' AS SIGNED) + 1 > 0",
+        ),
+        (
+            r#"int("5") + 1 > 0"#,
+            Dialect::OpenSearch,
+            "CAST('5' AS LONG) + 1 > 0",
+        ),
+        (
+            r#"double("1.5") + 1.0 > 0.0"#,
+            Dialect::Sqlite,
+            "CAST('1.5' AS REAL) + 1.0 > 0.0",
+        ),
+        (
+            r#"(name == "a" ? 1 : 2) + 1 > 0"#,
+            Dialect::Spark,
+            "(CASE name <=> 'a' WHEN TRUE THEN 1 WHEN FALSE THEN 2 END) + 1 > 0",
+        ),
+        (r#"m["k"] + 1 > 0"#, Dialect::MySql, "m.k + 1 > 0"),
+        (
+            r#"name.indexOf("a") + 1 > 0"#,
+            Dialect::PostgreSql,
+            "CASE WHEN POSITION('a' IN name) > 0 THEN POSITION('a' IN name) - 1 ELSE -1 END + 1 > 0",
+        ),
+        // string() and a conditional with a string branch still concatenate.
+        (
+            r#"string(age) + "x" == "1x""#,
+            Dialect::PostgreSql,
+            "CAST(age AS TEXT) || 'x' = '1x'",
+        ),
+        (
+            r#"string(age) + name == "1x""#,
+            Dialect::Spark,
+            "concat(CAST(age AS STRING), name) = '1x'",
+        ),
+        (
+            r#"name.lowerAscii() + name == "aa""#,
+            Dialect::PostgreSql,
+            "LOWER(name) || name = 'aa'",
+        ),
+        (
+            r#"(age > 1 ? "x" : name) + name == "z""#,
+            Dialect::MySql,
+            "CONCAT((CASE age > 1 WHEN TRUE THEN 'x' WHEN FALSE THEN name END), name) = 'z'",
+        ),
+    ];
+    for (cel, dialect, want) in cases {
+        let options = Options::new().dialect(*dialect);
+        assert_eq!(
+            &convert(cel, &options).unwrap(),
+            want,
+            "{cel} on {dialect:?}"
+        );
+    }
+}
