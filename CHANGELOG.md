@@ -6,6 +6,19 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Deeply nested input no longer overflows the stack. The cel crate's parser
+  overflowed a 2 MB thread (the default for a spawned thread) at about a
+  dozen nested brackets in a debug build, and at about 250 in a release
+  build, before the depth limit was reached. Source text whose brackets
+  nest more than 150 deep is now refused with `limit-exceeded` before it
+  is parsed, the parser's own recursion limit is reported as
+  `limit-exceeded` rather than `parse`, and this repository's debug builds
+  optimize the cel crate (`[profile.dev.package.cel]`). A crate depending
+  on cel2sql that runs its debug build on small stacks may want the same
+  profile setting.
+
 ## [0.7.0] - 2026-12-29
 
 ### Changed
