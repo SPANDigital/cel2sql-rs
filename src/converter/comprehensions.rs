@@ -205,13 +205,21 @@ impl Converter {
     }
 
     /// A list that is NULL where CEL fails, and the guard `<list> IS NOT
-    /// NULL` for it: a list read from a JSON key, or a native list column
-    /// where the dialect stores NULL lists.
+    /// NULL` for it: a list read from a JSON key, a repeated JSON column, or
+    /// a native list column where the dialect stores NULL lists (SPEC.md,
+    /// "NULL list columns").
     pub(super) fn write_null_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
         if let Some((src, steps)) = self.json_key_list(source) {
             self.w("CASE WHEN ");
             self.write_json_key_list_guard(&src, steps)?;
             self.w(" THEN ");
+            return Ok(true);
+        }
+        if let Some(src) = self.repeated_json_column(source) {
+            // On every dialect: a JSON value may be NULL on BigQuery too.
+            self.w("CASE WHEN ");
+            self.write_json_array(&src, true)?;
+            self.w(" IS NOT NULL THEN ");
             return Ok(true);
         }
         if self.is_native_list_column(source) && self.d.list_columns_can_be_null() {
@@ -225,18 +233,11 @@ impl Converter {
 
     /// The guard of `size()` of `map()` or `filter()` over `source`, which
     /// covers any list that may be NULL (SPEC.md, "NULL list columns"): as
-    /// [`Converter::write_null_list_guard`], and also a repeated JSON column
-    /// and a split, on every dialect (BigQuery included: a JSON value or a
-    /// split may be NULL there, and UNNEST of NULL gives no rows).
+    /// [`Converter::write_null_list_guard`], and also a split, on every
+    /// dialect (BigQuery included: a split may be NULL there, and UNNEST of
+    /// NULL gives no rows).
     pub(super) fn write_size_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
         if self.write_null_list_guard(source)? {
-            return Ok(true);
-        }
-        if let Some(src) = self.json_array_source(source, true) {
-            // A JSON column itself (a key read from one is a JSON key list).
-            self.w("CASE WHEN ");
-            self.write_json_array(&src, true)?;
-            self.w(" IS NOT NULL THEN ");
             return Ok(true);
         }
         if matches!(ast::method(source), Some(("split", _, _))) {
@@ -251,6 +252,7 @@ impl Converter {
     fn has_null_list_guard(&self, source: &IdedExpr) -> bool {
         self.json_key_list(source).is_some()
             || (self.is_native_list_column(source) && self.d.list_columns_can_be_null())
+            || self.repeated_json_column(source).is_some()
     }
 
     /// `exists()` or `all()` (SPEC.md, "Missing keys and JSON null").
@@ -650,6 +652,12 @@ impl Converter {
             return Err(unsupported_comprehension(
                 name,
                 "a negated exists() over a list column",
+            ));
+        }
+        if negated && self.repeated_json_column(src).is_some() {
+            return Err(unsupported_comprehension(
+                name,
+                "a negated exists() over a repeated JSON field",
             ));
         }
         if negated && self.json_key_list(src).is_some() {

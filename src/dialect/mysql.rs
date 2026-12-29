@@ -652,6 +652,10 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn json_column_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn json_array_membership_is_null_safe(&self) -> bool {
         true
     }

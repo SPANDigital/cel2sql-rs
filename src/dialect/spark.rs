@@ -569,6 +569,10 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn json_column_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn json_array_membership_needs_coalesce(&self) -> bool {
         true
     }

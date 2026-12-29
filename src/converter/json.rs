@@ -471,6 +471,13 @@ impl Converter {
         (steps >= 1).then_some((src, steps))
     }
 
+    /// A JSON column declared repeated, `table.col` itself: NULL where the
+    /// row has no list (SPEC.md, "NULL list columns").
+    pub(super) fn repeated_json_column<'e>(&self, e: &'e IdedExpr) -> Option<JsonArraySource<'e>> {
+        self.json_array_source(e, true)
+            .filter(|src| !src.root_is_column && src.parts.len() == 1)
+    }
+
     /// `<list> IS NOT NULL` for a list from [`Converter::json_key_list`]; a
     /// single step in parentheses where the dialect needs it (DuckDB).
     pub(super) fn write_json_key_list_guard(
@@ -577,6 +584,18 @@ impl Converter {
                 } else {
                     write_form(self)?;
                 }
+                self.w(" END");
+            }
+            // A repeated JSON column below the top, where the dialect's
+            // form is false for a NULL list.
+            None if !top
+                && !d.json_column_membership_is_null_safe()
+                && self.repeated_json_column(rhs).is_some() =>
+            {
+                self.w("CASE WHEN ");
+                self.visit(rhs)?;
+                self.w(" IS NOT NULL THEN ");
+                write_form(self)?;
                 self.w(" END");
             }
             _ => write_form(self)?,

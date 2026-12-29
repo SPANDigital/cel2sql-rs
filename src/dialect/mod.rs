@@ -574,6 +574,13 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// Whether membership in a repeated JSON column is NULL for a NULL
+    /// list (MySQL's JSON_OVERLAPS, Spark's array_contains), so that it
+    /// takes no guard below the top.
+    fn json_column_membership_is_null_safe(&self) -> bool {
+        false
+    }
+
     fn write_json_array_elements(
         &self,
         c: &mut Converter,
