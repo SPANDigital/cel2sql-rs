@@ -272,6 +272,15 @@ impl Converter {
                 }
             }
         }
+        if let Some(src) = self.json_array_source(e, true) {
+            // A list held in JSON: the dialect's native list of it.
+            let is_jsonb = src.is_jsonb;
+            return d.write_json_array_in_concat(
+                self,
+                &mut |c: &mut Converter| c.write_json_array(&src, true),
+                is_jsonb,
+            );
+        }
         if d.list_concat_operands_are_arguments() {
             return self.visit(e);
         }
@@ -323,15 +332,26 @@ impl Converter {
 
     /// Fails where the dialect has no list of lists (BigQuery) and `e` is
     /// one: a column whose elements are lists, or `map()` to lists.
-    pub(super) fn check_list_of_lists(&self, e: &IdedExpr) -> Result<(), Error> {
+    pub(super) fn check_list_of_lists(&mut self, e: &IdedExpr) -> Result<(), Error> {
         if self.d.supports_lists_of_lists() {
             return Ok(());
         }
-        let nested = self.is_list_of_lists_column(e)
-            || ast::comprehension(e).is_some_and(|c| {
-                matches!(c.kind, ast::CompKind::Map | ast::CompKind::MapFilter)
-                    && c.transform.is_some_and(|t| self.is_array_expression(t))
-            });
+        let mut nested = self.is_list_of_lists_column(e);
+        if let Some(c) = ast::comprehension(e) {
+            if let (ast::CompKind::Map | ast::CompKind::MapFilter, Some(t)) = (c.kind, c.transform)
+            {
+                // The transform is read in the comprehension's scope, where
+                // its variable shadows a column of its name.
+                *self
+                    .comprehension_vars
+                    .entry(c.var.to_string())
+                    .or_default() += 1;
+                nested |= self.is_array_expression(t);
+                if let Some(n) = self.comprehension_vars.get_mut(c.var) {
+                    *n -= 1;
+                }
+            }
+        }
         if nested {
             return Err(Error::UnsupportedDialectFeature(format!(
                 "a list of lists is not supported by {}: it has no array of arrays",

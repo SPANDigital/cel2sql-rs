@@ -743,6 +743,10 @@ impl SqlDialect for Spark {
         true
     }
 
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        self.write_json_array_as_list(c, array)
+    }
+
     fn write_json_array_as_list(&self, c: &mut Converter, array: F) -> R {
         // An object element comes out of ARRAY<STRING> as its JSON text,
         // which get_json_object reads.

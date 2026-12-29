@@ -368,6 +368,9 @@ impl Converter {
             }
         }
         if let Some(name) = ast::ident(e) {
+            if self.is_comprehension_var(name) {
+                return false;
+            }
             return self
                 .opts
                 .schemas

@@ -205,6 +205,13 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        c.w("JSON_VALUE_ARRAY(");
+        array(c)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn supports_lists_of_lists(&self) -> bool {
         false
     }

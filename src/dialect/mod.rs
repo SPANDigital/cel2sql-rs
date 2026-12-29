@@ -135,6 +135,16 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// A list held in JSON as an operand of a concatenation, written as the
+    /// dialect's native list of its elements as text (PostgreSQL has no
+    /// `jsonb || text[]`). Refused by default.
+    fn write_json_array_in_concat(&self, _c: &mut Converter, _array: F, _is_jsonb: bool) -> R {
+        Err(unsupported(
+            "a concatenation with a list held in JSON",
+            self.as_dyn(),
+        ))
+    }
+
     /// Whether the operands of [`SqlDialect::write_list_concat`] are function
     /// arguments, which take no parentheses (MySQL's `JSON_MERGE_PRESERVE`).
     fn list_concat_operands_are_arguments(&self) -> bool {

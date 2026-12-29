@@ -182,6 +182,14 @@ impl SqlDialect for DuckDb {
         false
     }
 
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        // NULL for a NULL value, as the comprehension source reads it.
+        c.w("CAST(");
+        array(c)?;
+        c.w(" AS VARCHAR[])");
+        Ok(())
+    }
+
     fn guards_built_list_concat_operand(&self) -> bool {
         true
     }

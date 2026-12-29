@@ -23,6 +23,15 @@ impl SqlDialect for Postgres {
         false
     }
 
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, is_jsonb: bool) -> R {
+        // The elements as text, as JSON membership reads them; the
+        // concatenation's guard makes a NULL list NULL.
+        c.w("ARRAY(SELECT ");
+        self.write_json_array_elements(c, is_jsonb, true, array)?;
+        c.w(")");
+        Ok(())
+    }
+
     fn guards_list_concatenation(&self) -> bool {
         true
     }

@@ -1933,7 +1933,7 @@ fn suite_v0_22_0_fixes() {
     // A repeated JSON column in a concatenation is tested.
     assert_eq!(
         at(Dialect::PostgreSql, r#"size(product.notes + ["x"]) == 1"#),
-        "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN product.notes || ARRAY['x'] END) = 1"
+        "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || ARRAY['x'] END) = 1"
     );
     // A conditional whose branches have no test (BigQuery) is tested on its
     // condition, in parentheses where it is an operator.
@@ -2193,5 +2193,68 @@ fn typed_json_list_index_and_dropped_empty_operand() {
     assert_eq!(
         at(Dialect::Sqlite, r#"!("a" in string_list + [])"#),
         "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' IN (SELECT value FROM json_each(string_list)) END)"
+    );
+}
+
+#[test]
+fn json_lists_in_concatenations_and_map_transform_scope() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                    FieldSchema::new("sizes", "text").repeated(),
+                ]),
+            )
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("string_list", "text").repeated(),
+                    FieldSchema::new("tags", "text").repeated(),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // A list held in JSON is the dialect's native list in a concatenation.
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            r#""x" in product.notes + product.sizes"#
+        ),
+        "'x' = ANY(CASE WHEN product.notes IS NOT NULL AND product.sizes IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(product.notes)) || product.sizes END)"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, r#""x" in doc.labels + ["y"]"#),
+        "'x' = ANY(CASE WHEN doc->'labels' IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(doc->'labels')) || ARRAY['y'] END)"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#"size(product.notes + ["x"]) == 1"#),
+        "array_length(CAST(product.notes AS VARCHAR[]) || ['x']) = 1"
+    );
+    assert_eq!(
+        at(Dialect::MySql, r#"size(product.notes + ["x"]) == 1"#),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(product.notes, JSON_ARRAY('x'))) = 1"
+    );
+    // A string JSON element on the right of ||.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#""x" + doc.labels[0] == "xy""#),
+        "'x' || (doc->'labels'->>0) = 'xy'"
+    );
+    // A map() transform is read in its scope: tags is the element there.
+    assert_eq!(
+        at(Dialect::BigQuery, "size(string_list.map(tags, tags)) == 2"),
+        "ARRAY_LENGTH(ARRAY(SELECT tags FROM UNNEST(string_list) AS tags)) = 2"
+    );
+    assert_eq!(
+        convert(
+            "size(string_list.map(x, [x])) == 2",
+            &opts(Dialect::BigQuery)
+        )
+        .unwrap_err()
+        .kind(),
+        "unsupported-dialect-feature"
     );
 }
