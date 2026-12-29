@@ -65,7 +65,25 @@ and Python's schema-based decisions (`_converter.py`):
   in `schemas[table]`.
 - JSON: a `json_variable` root, or a schema field with `is_json`. A JSON
   variable's declared value type (`int`, `list<string>`, ...) makes a value a
-  number or a list.
+  number or a list. A JSON variable with no value type is `dyn`
+  (`is_json_list_variable`): used as a list it is a JSON list with an empty
+  path (`json_array_source`, `json_key_list` with 0 steps,
+  `write_json_root_index`). An index into a JSON list with no element type
+  (`is_untyped_json_list_index`) is a JSON number beside a number. JSON
+  lists of declared numbers are typed native arrays
+  (`json_number_list_type`, `write_typed_json_array`, the `number` argument
+  of `write_json_array_in_concat`; `has_typed_json_arrays`). A
+  comprehension's list is read with its own variable hidden
+  (`with_var_hidden`); PostgreSQL aliases `AS v(v)` where `v` names an
+  environment variable (`names_environment_variable`).
+- `+` (`may_give_string`): concatenation where an operand may give a
+  string, a column declared with a text type and a JSON value declared
+  `string` included; its operands go in `concat_operands`, and on MySQL an
+  index there, or into a list of strings (`is_string_element`), is read as
+  text (`write_string_list_index[_const]`).
+- Limits: depth 100 and 50,000 bytes of SQL by default (`check_limits` on
+  every visit and once at the end); in the parameterized conversion bound
+  string and bytes values count toward the length (`param_text_length`).
 - Lists: schema `repeated`. Booleans and bytes: the schema's `type_name`.
 - Timestamps on SQLite: a comparison of two timestamps writes each operand
   with `write_julian_day_operand`, which steps through moves and identity
@@ -139,8 +157,11 @@ and Python's schema-based decisions (`_converter.py`):
   (`has_failure_test`, `write_failure_test`; SPEC.md, "The other
   operand"); a field of a row element is tested on the row, `r IS NOT
   NULL` (`row_element_of_field`). A `filter()` whose predicate wrote a
-  failure test (`failure_tests`) or reads a JSON object field is rewritten
-  as `CASE WHEN forall(L, x -> (p) IS NOT NULL) THEN filter(...) END`.
+  failure test (`failure_tests`) or reads a JSON object field is one pass
+  of `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p
+  WHEN TRUE ... END)`: `filter(L, x -> p)` is written once and its `L` and
+  `p` moved into the `aggregate()` (`spark_element_type` gives `T`), so the
+  text and the time stay linear in the nesting.
   List indexes are `get(L, i)`; zone accessors `from_utc_timestamp`.
 
 ## Running
