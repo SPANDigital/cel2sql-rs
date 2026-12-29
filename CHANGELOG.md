@@ -6,6 +6,42 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.21.0 (442 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 127 failing
+  units, all fixed below.
+- **SQL text change:** CEL's `/` between ints truncates toward zero: `DIV`
+  on MySQL, `//` on DuckDB, `DIV(a, b)` on BigQuery, `div` on Spark (`/`
+  elsewhere). `%` is `%` on OpenSearch, whose `MOD()` takes the sign of
+  the divisor. A divisor that is not an int literal is `NULLIF(d, 0)`; a
+  literal 0 divisor fails with `invalid-arguments`.
+- **SQL text change:** a JSON int (a value of a `map<string,int>`
+  variable) in integer `/` or `%`, or in the argument of `timestamp()`, is
+  cast to the integer type (`CAST(x->>'k' AS BIGINT)`); a JSON uint to the
+  unsigned type on MySQL (`UNSIGNED`) and DuckDB (`UBIGINT`). On
+  PostgreSQL a timestamp accessor in integer `/` or `%` is cast to
+  `BIGINT`, as `EXTRACT` is a numeric that `/` divides exactly.
+- **SQL text change on MySQL:** `timestamp(n)` is `TIMESTAMP '1970-01-01
+  00:00:00' + INTERVAL n SECOND`, which is the UTC instant in any session
+  time zone and right for a negative `n` (`FROM_UNIXTIME` was neither).
+- **SQL text change:** `size()` of `map()`/`filter()` is guarded over a
+  repeated JSON column and a split as well, on BigQuery too. `size(a + b)`
+  has no `COALESCE` (`CARDINALITY` on PostgreSQL), and `size([])` is `0`
+  on every dialect, OpenSearch included.
+- **SQL text change:** a timestamp moved by a sum or difference of
+  durations moves by each in turn with its sign (`x - (d1 + d2)` was
+  written as `x - d1 + d2`); nested `TIMESTAMP_SUB`/`DATE_SUB` on BigQuery
+  and OpenSearch, one modifier per duration on SQLite. A conditional
+  duration is a parenthesized interval value (`TIMESTAMP + INTERVAL` on
+  BigQuery) and fails with `unsupported-dialect-feature` on MySQL. A
+  duration in `in` fails with `unsupported-dialect-feature` on MySQL,
+  SQLite and OpenSearch.
+- **SQL text change on Spark:** an element compared by `!=` anywhere, or by
+  `==` inside an `exists()` away from the top, any `forall()` or a lambda
+  inside one, is `<=>`, and where the other operand may fail in CEL it is
+  `CASE WHEN F(e) THEN x <=> e END` (SPEC.md's failure test).
+
 ## [0.5.0] - 2026-12-28
 
 ### Changed

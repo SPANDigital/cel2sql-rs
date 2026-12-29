@@ -78,21 +78,47 @@ and Python's schema-based decisions (`_converter.py`):
   `duration()`, `interval()`, `date()`, ...) and by a few column names, as
   in Python.
 - `timestamp(n)` of an int (`is_int_expression`: an int or uint literal,
-  `int(x)`, a column declared with an integer type, a negation or arithmetic
-  of those) is seconds after the epoch, through
+  `int(x)`, a column declared with an integer type, a JSON int, a negation
+  or arithmetic of those) is seconds after the epoch (MySQL: `TIMESTAMP
+  '1970-01-01 00:00:00' + INTERVAL n SECOND`), through
   `SqlDialect::write_timestamp_from_unix_seconds` (`unix_seconds` of
   `write_timestamp_comparison_operand` on SQLite).
 - A duration outside timestamp arithmetic (a comparison with a `duration()`
   operand, or timestamp − timestamp via `write_timestamp_difference`) is
   refused where `SqlDialect::supports_duration_values` is false (MySQL,
-  SQLite, OpenSearch). A timestamp ± `interval()` goes through
-  `write_timestamp_interval_arithmetic` (BigQuery: the operators).
+  SQLite, OpenSearch), and so is a duration in `in`. A timestamp ±
+  `interval()`, or ± a conditional of durations (parenthesized; refused
+  where `supports_conditional_durations` is false, MySQL), goes through
+  `write_timestamp_interval_arithmetic` (BigQuery: the operators). A sum or
+  difference of durations moves the timestamp by each in turn
+  (`duration_moves`, one pass; each sum still counts toward the depth
+  limit): `x - (d1 + d2)` is `x - d1 - d2`, nested calls on BigQuery and
+  OpenSearch, one `julianday()` modifier per duration on SQLite.
+- Integer `/` and `%` (`write_int_division`): one int operand
+  (`is_int_expression`, memoized by node so it stays linear; a double
+  literal keeps `/`), or any `%`, takes the dialect's truncating form
+  (`int_division_operator`: `DIV`, `//`, `div`, BigQuery's `DIV(a, b)`;
+  `modulo_operator`: OpenSearch's `%`, else `MOD()`). A literal 0 divisor
+  is `invalid-arguments`; any other non-literal divisor is `NULLIF(d, 0)`.
+  While an operand is written (`json_int_cast`, `int_division_operand`,
+  through arithmetic only) a JSON int or uint is cast to the dialect's type
+  (`write_json_int`; the unsigned type for a uint on MySQL and DuckDB), as
+  in the argument of `timestamp(n)`, and on PostgreSQL, whose EXTRACT is a
+  numeric (`accessor_is_integer`), an accessor is cast to BIGINT.
 - Lists that may be NULL: Spark's list length is always `array_size()`
   (`size()` is -1 for NULL without ANSI mode), and `exists_one()` takes no
-  list guard there; elsewhere `size()` of `map()`/`filter()` over such a list
-  is `CASE WHEN L IS NOT NULL THEN <length> END`. Inside a Spark `exists()`
-  away from the top (`below_exists_vars`), the element compared with any
-  expression is `<=>`.
+  list guard there; elsewhere `size()` of `map()`/`filter()` over a list
+  that may be NULL (list column, JSON key, repeated JSON column, split; the
+  last three on BigQuery too) is `CASE WHEN L IS NOT NULL THEN <length> END`
+  (`write_size_list_guard`). `size(a + b)` takes no `COALESCE`; `size([])`
+  is `0`.
+- Spark element comparisons: an element (any lambda's iteration variable,
+  `lambda_element_other`) compared by `!=` anywhere, or by `==` in null-safe
+  scope (`in_null_safe_scope`: an `exists()` away from the top, any
+  `forall()`, and every lambda inside one), is `<=>`, wrapped in `CASE WHEN
+  F(e) THEN ... END` where the other operand has a failure test
+  (`has_failure_test`, `write_failure_test`; SPEC.md, "The other
+  operand").
 
 ## Running
 
