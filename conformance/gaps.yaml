@@ -1,2 +1,141 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: arrays/size_concatenation
+  dialects: [duckdb, mysql, postgresql]
+  reason: >-
+    Real defect. size(a + b) is wrapped in COALESCE(..., 0), which turns two NULL lists into 0 (row 28); SPEC.md, "NULL list columns", takes no COALESCE for a concatenation.
+- id: arrays/size_empty_list
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    size([]) is written as the length of an empty array; SPEC.md expects 0. Real defect on PostgreSQL (ARRAY[] has no type) and OpenSearch (refused); text only elsewhere.
+- id: comprehensions/exists_negated_element_vs_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: an element compared null-safely with an operand that is NULL because CEL fails takes no CASE WHEN e IS NOT NULL test (SPEC.md, "Comprehensions on Spark").
+- id: comprehensions/exists_negated_element_vs_missing_key_arithmetic
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: no CASE WHEN e IS NOT NULL test for arithmetic on a missing key.
+- id: comprehensions/exists_not_equals_missing_key
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: != of an element and an expression below the top is not null-safe and has no failure test.
+- id: comprehensions/exists_negated_element_vs_conditional
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: a conditional operand takes no failure test F(e) (c IS NOT NULL).
+- id: comprehensions/exists_negated_element_vs_conditional_null_condition
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: a conditional operand takes no failure test F(e) (row 24's NULL condition).
+- id: durations/timestamp_plus_duration_sum
+  dialects: [bigquery, opensearch, sqlite]
+  reason: >-
+    Real defect. A sum of durations is one nested interval expression (strftime of modifiers on SQLite, TIMESTAMP_ADD/DATE_ADD of two intervals), not one move per duration.
+- id: durations/timestamp_minus_duration_sum
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. x - (d1 + d2) is written x - d1 + d2 (adds the second duration), or as a nested interval sum; SPEC.md moves step by step.
+- id: durations/timestamp_plus_conditional_duration
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    A conditional duration is unparenthesised (text only on PostgreSQL, DuckDB, Spark, SQLite, OpenSearch), TIMESTAMP_ADD of a CASE on BigQuery (invalid), and converts on MySQL, which must refuse it.
+- id: durations/duration_in_list
+  dialects: [mysql, opensearch, sqlite]
+  reason: >-
+    Real defect. A duration in `in` is a duration outside timestamp arithmetic and must fail with unsupported-dialect-feature here; it converts.
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Text only. Spark: the null-safe comparison with a concatenation takes the CASE WHEN e IS NOT NULL test now. Same rows.
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [spark]
+  reason: >-
+    Text only. Spark: the null-safe comparison with a concatenation takes the CASE WHEN e IS NOT NULL test now. Same rows.
+- id: json/json_int_divided
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    A JSON int in / is its numeric form, not cast to the integer type (SPEC.md, "A JSON int in integer division"). Real defect except on SQLite (text only).
+- id: json/json_int_divided_negative
+  dialects: [bigquery, duckdb, mysql, postgresql, spark, sqlite]
+  reason: >-
+    A JSON int in / is its numeric form, not cast to the integer type. Real defect except on SQLite (text only).
+- id: json/json_int_in_timestamp
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. timestamp() of an int expression with a JSON int is not recognised as seconds after the epoch, and the JSON int is not cast.
+- id: json/json_dyn_list_exists_not_equals_expression
+  dialects: [spark]
+  reason: >-
+    Real defect. Spark: != of an element and an expression below the top is not null-safe and has no failure test.
+- id: json/json_repeated_list_filter_size_zero_null
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect. size() of filter() over a repeated JSON column takes no NULL guard (rows 4 to 7 selected).
+- id: json/json_repeated_list_map_size_zero_null
+  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
+  reason: >-
+    Real defect. size() of map() over a repeated JSON column takes no NULL guard (rows 4 to 7 selected).
+- id: json/json_int_timestamp
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. timestamp() of a JSON int is not recognised as seconds after the epoch, and the JSON int is not cast.
+- id: operators/modulo
+  dialects: [opensearch]
+  reason: >-
+    Text only. OpenSearch writes MOD(); SPEC.md expects %. Same rows.
+- id: operators/int_division
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    Real defect. Integer / is written /, which does not truncate here (SPEC.md, "Integer division").
+- id: operators/int_division_negative
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    Real defect. Integer / is written /, which does not truncate here.
+- id: operators/int_division_in_arithmetic
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    Real defect. Integer / is written /, which does not truncate here.
+- id: operators/int_modulo_negative
+  dialects: [opensearch]
+  reason: >-
+    Real defect. OpenSearch MOD() takes the sign of the divisor; SPEC.md expects %.
+- id: operators/int_division_by_expression
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. A divisor that is not an int literal is not NULLIF(d, 0) (and / does not truncate on MySQL, DuckDB, BigQuery, Spark).
+- id: operators/int_modulo_by_expression
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. A divisor that is not an int literal is not NULLIF(d, 0); OpenSearch writes MOD, not %.
+- id: operators/int_division_by_zero
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. A literal 0 divisor converts; it must fail with invalid-arguments.
+- id: operators/int_modulo_by_zero
+  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
+  reason: >-
+    Real defect. A literal 0 divisor converts; it must fail with invalid-arguments.
+- id: strings/split_filter_size_zero_null
+  dialects: [bigquery, duckdb, postgresql]
+  reason: >-
+    Real defect. size() of filter() over a split takes no NULL guard (row 29, NULL name).
+- id: timestamps/timestamp_of_int_compare
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n) (session time zone); SPEC.md expects TIMESTAMP '1970-01-01 00:00:00' + INTERVAL n SECOND. Same rows in a UTC session.
+- id: timestamps/timestamp_of_int_expression
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n); SPEC.md expects the epoch + INTERVAL form. Same rows in a UTC session.
+- id: timestamps/timestamp_of_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    MySQL timestamp(n) is FROM_UNIXTIME(n); SPEC.md expects the epoch + INTERVAL form. Same rows in a UTC session.
+- id: timestamps/timestamp_of_int_division
+  dialects: [bigquery, duckdb, mysql, spark]
+  reason: >-
+    Real defect. Integer / does not truncate (MySQL is also FROM_UNIXTIME).
+- id: timestamps/timestamp_of_negative_int_getFullYear
+  dialects: [mysql]
+  reason: >-
+    Real defect. MySQL FROM_UNIXTIME(n) is NULL for a negative n.
