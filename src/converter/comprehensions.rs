@@ -928,13 +928,29 @@ impl Converter {
                 bound.truncate(n);
             }
             _ => {
-                let mut children = Vec::new();
+                use cel::common::ast::{EntryExpr, IdedEntryExpr};
+                let mut children: Vec<&IdedExpr> = Vec::new();
+                fn entry_children<'a>(entries: &'a [IdedEntryExpr], out: &mut Vec<&'a IdedExpr>) {
+                    for entry in entries {
+                        match &entry.expr {
+                            EntryExpr::MapEntry(me) => {
+                                out.push(&me.key);
+                                out.push(&me.value);
+                            }
+                            EntryExpr::StructField(sf) => out.push(&sf.value),
+                        }
+                    }
+                }
                 match &e.expr {
                     Expr::Call(c) => {
                         children.extend(c.target.as_deref());
                         children.extend(c.args.iter());
                     }
                     Expr::List(l) => children.extend(l.elements.iter()),
+                    // Map keys and values, and struct field values, are
+                    // written into the SQL too (Spark's struct(...)).
+                    Expr::Map(m) => entry_children(&m.entries, &mut children),
+                    Expr::Struct(st) => entry_children(&st.entries, &mut children),
                     _ => {}
                 }
                 for x in children {

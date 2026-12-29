@@ -464,10 +464,15 @@ impl SqlDialect for DuckDb {
         c.w("json_type(");
         if keys.is_empty() {
             base(c)?;
+            c.w(&format!("->{index}"));
         } else {
+            // A chain of more than one step, parenthesized, as
+            // write_json_path_index writes it.
+            c.w("(");
             self.json_path_steps(c, base, keys, false)?;
+            c.w(&format!("->{index})"));
         }
-        c.w(&format!("->{index}) = 'NULL'"));
+        c.w(") = 'NULL'");
         Ok(())
     }
 

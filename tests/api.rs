@@ -2845,3 +2845,103 @@ fn declared_variables_name_the_postgresql_column() {
         "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS flag WHERE flag = 'x')"
     );
 }
+
+#[test]
+fn spark_filter_accumulator_sees_names_in_maps() {
+    let options = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("page", Some("string"))
+        .column_alias("c", "__result__")
+        .schema(
+            "t",
+            Schema::new(vec![
+                FieldSchema::new("l", "text")
+                    .repeated()
+                    .element_type("text"),
+                FieldSchema::new("c", "text"),
+            ]),
+        );
+    for cel in [
+        r#"size(l.filter(x, x != page.title && {"k": c} == {"k": x})) == 1"#,
+        r#"size(l.filter(x, x != page.title && {c: 1} == {x: 1})) == 1"#,
+        r#"size(l.filter(x, x != page.title && [c] == [x])) == 1"#,
+    ] {
+        let sql = convert(cel, &options).unwrap();
+        assert!(sql.contains("(__result_1__, x) ->"), "{cel}: {sql}");
+    }
+}
+
+#[test]
+fn json_null_index_test_reads_the_storage_type() {
+    // A JSON variable is jsonb, whether or not its values are declared.
+    let options = Options::new().json_variable("doc", None);
+    assert_eq!(
+        convert(r#"doc.labels[0] != "x""#, &options).unwrap(),
+        "CASE WHEN jsonb_typeof(doc->'labels'->0) = 'null' THEN TRUE ELSE doc->'labels'->>0 != 'x' END"
+    );
+    let options = Options::new().schema(
+        "t",
+        Schema::new(vec![
+            FieldSchema::new("j", "json").json(false),
+            FieldSchema::new("r", "json").repeated().json(false),
+        ]),
+    );
+    assert_eq!(
+        convert(r#"t.j.labels[0] != "x" && t.r[1] != "y""#, &options).unwrap(),
+        "CASE WHEN json_typeof(t.j->'labels'->0) = 'null' THEN TRUE ELSE t.j->'labels'->>0 != 'x' END AND CASE WHEN json_typeof(t.r->1) = 'null' THEN TRUE ELSE t.r->>1 != 'y' END"
+    );
+}
+
+#[test]
+fn a_string_typed_json_list_index_takes_no_null_test() {
+    let options = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("tags", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("text"),
+                    FieldSchema::new("slugs", "jsonb")
+                        .repeated()
+                        .json(true)
+                        .element_type("character varying(20)"),
+                ]),
+            )
+    };
+    for (cel, want) in [
+        (
+            r#"product.tags[0] != "x""#,
+            "get_json_object(product.tags, '$[0]') != 'x'",
+        ),
+        (
+            r#"product.slugs[0] != "x""#,
+            "get_json_object(product.slugs, '$[0]') != 'x'",
+        ),
+        (
+            r#"doc.labels[0] != "x""#,
+            "get_json_object(doc, '$.labels[0]') != 'x'",
+        ),
+    ] {
+        assert_eq!(
+            convert(cel, &options(Dialect::Spark)).unwrap(),
+            want,
+            "{cel}"
+        );
+    }
+}
+
+#[test]
+fn duckdb_json_null_index_test_parenthesizes_a_chain() {
+    let options = Options::new().dialect(Dialect::DuckDb).schema(
+        "product",
+        Schema::new(vec![FieldSchema::new("metadata", "json").json(false)]),
+    );
+    assert_eq!(
+        convert(r#"product.metadata.labels[0] != "x""#, &options).unwrap(),
+        "CASE WHEN json_type((product.metadata->'labels'->0)) = 'NULL' THEN TRUE ELSE (product.metadata->'labels'->>0) != 'x' END"
+    );
+}

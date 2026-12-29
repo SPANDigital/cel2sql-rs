@@ -344,9 +344,15 @@ impl Converter {
         for part in &parts {
             util::validate_field_name(part)?;
         }
-        let is_jsonb = ast::binary(e, op::INDEX)
-            .and_then(|(obj, _)| self.json_array_source(obj, true))
-            .is_some_and(|src| src.is_jsonb);
+        // The storage of the root: a JSON variable is jsonb, a JSON column
+        // as its schema says, whether or not a list type is declared.
+        let is_jsonb = match ast::ident(root_node) {
+            Some(root) if root_is_column => self.json_root_is_jsonb(Some(root)),
+            Some(table) => parts
+                .first()
+                .is_some_and(|first| self.is_field_jsonb(table, first)),
+            None => false,
+        };
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
         let d = self.d;
         self.w("CASE WHEN ");
@@ -462,9 +468,7 @@ impl Converter {
                 return None;
             }
             let (obj, _) = ast::binary(e, op::INDEX)?;
-            return self
-                .json_list_element_type(obj)
-                .filter(|t| t != "dyn" && t != "string");
+            return self.json_list_element_type(obj).filter(|t| t != "dyn");
         }
         let t = self.json_value_type(ast::ident(root_node)?, &parts)?.trim();
         Some(
