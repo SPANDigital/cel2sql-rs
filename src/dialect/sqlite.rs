@@ -573,6 +573,13 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("json_type(");
+        base(c)?;
+        c.w(&format!(", '$[{index}]') = 'null'"));
+        Ok(())
+    }
+
     fn write_json_array_membership(
         &self,
         c: &mut Converter,

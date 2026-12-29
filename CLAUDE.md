@@ -75,9 +75,14 @@ and Python's schema-based decisions (`_converter.py`):
   of `write_json_array_in_concat`; `has_typed_json_arrays`). A
   comprehension's list is read with its own variable hidden
   (`with_var_hidden`); PostgreSQL aliases `AS v(v)` where `v` names an
-  environment variable (`names_environment_variable`).
+  environment variable (`names_environment_variable`) or an enclosing
+  iteration variable (`shadows_iteration_variable`). `==`/`!=` of an
+  untyped JSON list index tests the element for JSON null
+  (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
+  An untyped repeated JSON column in a concatenation is refused like `dyn`.
 - `+` (`may_give_string`): concatenation where an operand may give a
-  string, a column declared with a text type and a JSON value declared
+  string, a column declared with a text type (`schema::is_text_type`, the
+  suite's text family) and a JSON value declared
   `string` included; its operands go in `concat_operands`, and on MySQL an
   index there, or into a list of strings (`is_string_element`), is read as
   text (`write_string_list_index[_const]`).
@@ -145,7 +150,9 @@ and Python's schema-based decisions (`_converter.py`):
   and DuckDB (`guards_built_list_concat_operand`). An empty literal operand
   of `+` is dropped (`skip_empty_concat`). A repeated JSON column takes
   the guards of a list column (`write_null_list_guard`, `has_null_list_guard`,
-  membership via `json_column_membership_is_null_safe`). A column of lists
+  membership via `json_column_membership_is_null_safe`); so does
+  `map()`/`filter()` of a list with a `T` as the list of `all()`/`exists()`/
+  `exists_one()` (`is_built_list_over_null_list`, guard `T(r)`). A column of lists
   (`is_list_of_lists_column`) is measured by `write_list_of_lists_length`;
   BigQuery refuses lists of lists (`supports_lists_of_lists`).
   `size(a + b)` takes no `COALESCE`; `size([])` is `0`.
@@ -161,7 +168,12 @@ and Python's schema-based decisions (`_converter.py`):
   of `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p
   WHEN TRUE ... END)`: `filter(L, x -> p)` is written once and its `L` and
   `p` moved into the `aggregate()` (`spark_element_type` gives `T`), so the
-  text and the time stay linear in the nesting.
+  text and the time stay linear in the nesting. Where `T` is unknown
+  (`spark_element_type_is_unknown`: a `dyn` list, an untyped repeated JSON
+  column) the start is `slice(L, 1, 0)`. The accumulator is the first free
+  name (`accumulator_name`): a memoized scan (`has_accumulator_like_name`)
+  finds no `__result*__` name in nearly every case, and only then are the
+  names of `L` and `p` collected.
   List indexes are `get(L, i)`; zone accessors `from_utc_timestamp`.
 
 ## Running

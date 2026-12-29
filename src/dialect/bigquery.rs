@@ -116,6 +116,9 @@ fn escape_key(key: &str) -> String {
 
 /// The BigQuery type of an element type name, for `ARRAY<T>[]`.
 fn normalize_type(type_name: &str) -> String {
+    if crate::schema::is_text_type(type_name) {
+        return "STRING".to_string();
+    }
     match type_name.to_ascii_lowercase().as_str() {
         "text" | "string" | "varchar" => "STRING",
         "int" | "integer" | "bigint" | "int64" => "INT64",
@@ -211,6 +214,7 @@ impl SqlDialect for BigQuery {
         array: F,
         _is_jsonb: bool,
         number: Option<&str>,
+        _column: bool,
     ) -> R {
         let cast = number.map(|t| match t {
             "double" => "FLOAT64",
@@ -420,6 +424,13 @@ impl SqlDialect for BigQuery {
         c.w("JSON_TYPE(");
         self.write_json_path_as_json(c, base, keys)?;
         c.w(") = 'null'");
+        Ok(())
+    }
+
+    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
+        c.w("JSON_TYPE(JSON_QUERY(");
+        base(c)?;
+        c.w(&format!(", '$[{index}]')) = 'null'"));
         Ok(())
     }
 

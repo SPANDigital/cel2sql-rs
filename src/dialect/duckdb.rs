@@ -194,12 +194,17 @@ impl SqlDialect for DuckDb {
         array: F,
         is_jsonb: bool,
         number: Option<&str>,
+        column: bool,
     ) -> R {
-        // NULL for a NULL value, as the comprehension source reads it; in
-        // parentheses as an operand of || (SPEC.md, "JSON lists").
-        c.w("(");
+        // NULL for a NULL value, as the comprehension source reads it; a
+        // path in parentheses as an operand of || (SPEC.md, "JSON lists").
+        if !column {
+            c.w("(");
+        }
         self.write_typed_json_array(c, array, is_jsonb, number.unwrap_or("string"))?;
-        c.w(")");
+        if !column {
+            c.w(")");
+        }
         Ok(())
     }
 
@@ -444,6 +449,29 @@ impl SqlDialect for DuckDb {
     ) -> R {
         c.w("json_type(");
         self.write_json_path_as_json(c, base, keys)?;
+        c.w(") = 'NULL'");
+        Ok(())
+    }
+
+    fn write_json_index_null_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[String],
+        index: i64,
+        _is_jsonb: bool,
+    ) -> R {
+        c.w("json_type(");
+        if keys.is_empty() {
+            base(c)?;
+            c.w(&format!("->{index}"));
+        } else {
+            // A chain of more than one step, parenthesized, as
+            // write_json_path_index writes it.
+            c.w("(");
+            self.json_path_steps(c, base, keys, false)?;
+            c.w(&format!("->{index})"));
+        }
         c.w(") = 'NULL'");
         Ok(())
     }

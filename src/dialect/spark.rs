@@ -134,6 +134,9 @@ fn invalid(detail: &str) -> Error {
 
 /// The Spark element type of an element type name, for an empty array.
 fn element_type(type_name: &str) -> String {
+    if crate::schema::is_text_type(type_name) {
+        return "STRING".to_string();
+    }
     match type_name.to_ascii_lowercase().as_str() {
         "text" | "string" | "varchar" | "char" => "STRING",
         "int" | "integer" | "bigint" | "int64" | "long" => "BIGINT",
@@ -576,6 +579,14 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
+        // Spark 4.0 or later, as write_json_null_test.
+        c.w("is_variant_null(variant_get(parse_json(");
+        base(c)?;
+        c.w(&format!("), '$[{index}]'))"));
+        Ok(())
+    }
+
     fn json_column_membership_is_null_safe(&self) -> bool {
         true
     }
@@ -756,6 +767,7 @@ impl SqlDialect for Spark {
         array: F,
         _is_jsonb: bool,
         number: Option<&str>,
+        _column: bool,
     ) -> R {
         let Some(t) = number else {
             return self.write_json_array_as_list(c, array);

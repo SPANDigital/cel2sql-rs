@@ -159,6 +159,7 @@ pub struct Options {
     pub(crate) schemas: Vec<(String, Schema)>,
     pub(crate) json_variables: Vec<(String, Option<String>)>,
     pub(crate) column_aliases: Vec<(String, String)>,
+    pub(crate) variables: Vec<String>,
     pub(crate) max_depth: usize,
     pub(crate) max_output_length: usize,
     pub(crate) param_start_index: usize,
@@ -172,6 +173,7 @@ impl Default for Options {
             schemas: Vec::new(),
             json_variables: Vec::new(),
             column_aliases: Vec::new(),
+            variables: Vec::new(),
             max_depth: DEFAULT_MAX_DEPTH,
             max_output_length: DEFAULT_MAX_OUTPUT_LENGTH,
             param_start_index: 1,
@@ -222,6 +224,27 @@ impl Options {
         self.json_variables.retain(|(n, _)| *n != name);
         self.json_variables
             .push((name, value_type.map(|t| t.trim().to_string())));
+        self
+    }
+
+    /// The names of the variables the CEL environment declares, whether or
+    /// not the expression uses them. On PostgreSQL an iteration variable
+    /// over a JSON list with one of these names names its column too,
+    /// `jsonb_array_elements_text(l) AS v(v)`, so that `v` is the element
+    /// and not the outer column (conformance SPEC.md, "JSON lists"). JSON
+    /// variables, the fields of every schema and enclosing iteration
+    /// variables count without this. Each call adds to the names.
+    pub fn variables<I, S>(mut self, names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for name in names {
+            let name = name.into();
+            if !self.variables.contains(&name) {
+                self.variables.push(name);
+            }
+        }
         self
     }
 
