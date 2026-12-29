@@ -91,6 +91,15 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("NUMERIC")
+    }
+
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        // DIV of two NUMERICs truncates toward zero.
+        Ok(None)
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOLEAN",

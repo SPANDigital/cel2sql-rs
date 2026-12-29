@@ -178,6 +178,10 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("UBIGINT")
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOLEAN",

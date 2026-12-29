@@ -205,6 +205,19 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("NUMERIC")
+    }
+
+    fn write_uint_literal(&self, c: &mut Converter, value: u64) {
+        // An INT64 literal stops at 2^63 - 1.
+        if i64::try_from(value).is_ok() {
+            c.w(&value.to_string());
+        } else {
+            c.w(&format!("NUMERIC '{value}'"));
+        }
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOL",

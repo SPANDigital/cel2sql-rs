@@ -60,15 +60,6 @@
 - id: json/json_repeated_list_membership_negated_null
   dialects: [postgresql, sqlite, duckdb, bigquery]
   reason: 'Suite v0.22.0. Real: repeated JSON field product.notes is not guarded for all()/exists()/membership away from the top, so rows 4-7 (NULL notes) are selected (SPEC.md "NULL list columns").'
-- id: json/json_uint_divided
-  dialects: [postgresql, sqlite, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
-- id: json/json_uint_equals_large
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
-- id: json/json_uint_modulo
-  dialects: [postgresql, sqlite, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
 - id: operators/list_concat_columns_in
   dialects: [postgresql]
   reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'

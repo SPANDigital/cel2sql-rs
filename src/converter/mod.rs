@@ -1062,6 +1062,8 @@ impl Converter {
         let d = self.d;
         let operator = if f == op::MODULO {
             d.modulo_operator()
+        } else if self.is_json_uint_access(lhs) || self.is_json_uint_access(rhs) {
+            d.json_uint_division_operator()?
         } else {
             d.int_division_operator()
         };
@@ -1328,7 +1330,8 @@ impl Converter {
                 if self.parameterize {
                     self.write_param(Value::Uint(*u.inner()));
                 } else {
-                    self.w(&u.inner().to_string());
+                    let d = self.d;
+                    d.write_uint_literal(self, *u.inner());
                 }
             }
             LiteralValue::Double(x) => {

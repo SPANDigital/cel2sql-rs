@@ -304,6 +304,24 @@ pub(crate) trait SqlDialect: Sync {
         Ok(())
     }
 
+    /// The exact SQL type a JSON value of CEL type `uint` is cast to
+    /// wherever it is used (SPEC.md, "JSON uints"), or `None` where a JSON
+    /// uint is refused (SQLite's json_extract gives a REAL above 2^63 - 1).
+    fn json_uint_type(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The infix operator of `/` with a JSON uint operand, `None` for
+    /// `DIV(a, b)`; an error where the division would not be exact.
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        Ok(self.int_division_operator())
+    }
+
+    /// A uint literal, as its digits.
+    fn write_uint_literal(&self, c: &mut Converter, value: u64) {
+        c.w(&value.to_string());
+    }
+
     /// Whether [`SqlDialect::write_json_int`] is one term, which takes no
     /// parentheses of its own as an operand of `/` or `%`.
     fn json_int_is_one_term(&self) -> bool {

@@ -439,6 +439,10 @@ impl SqlDialect for MySql {
         self.write_json_value_membership(c, elem, array)
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("UNSIGNED")
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" | "uint" => "UNSIGNED",

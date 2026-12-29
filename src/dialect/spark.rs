@@ -378,6 +378,17 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("DECIMAL(20, 0)")
+    }
+
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        // div of a DECIMAL is a BIGINT, which wraps around above 2^63 - 1.
+        Err(Error::UnsupportedDialectFeature(
+            "integer division of a JSON uint is not supported by Spark: div of a DECIMAL(20, 0) wraps around above 2^63 - 1".into(),
+        ))
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOLEAN",

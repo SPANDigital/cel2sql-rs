@@ -191,6 +191,21 @@ impl Converter {
         }
     }
 
+    /// Whether `e` is a value of a JSON variable whose values are uints.
+    pub(super) fn is_json_uint_access(&self, e: &IdedExpr) -> bool {
+        if !is_json_step(e) {
+            return false;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        match ast::ident(root_node) {
+            Some(root) => {
+                self.is_json_variable_root(Some(root))
+                    && self.json_value_type(root, &parts) == Some("uint")
+            }
+            None => false,
+        }
+    }
+
     /// Whether `e` is a JSON value of CEL type `dyn` read as text: a field of
     /// a JSON column, or of an iteration variable over JSON objects; not a
     /// value of a JSON variable.
@@ -290,6 +305,22 @@ impl Converter {
         if root_is_column && self.is_json_number(root.unwrap_or_default(), &parts) {
             let d = self.d;
             let value_type = self.json_value_type(root.unwrap_or_default(), &parts);
+            if value_type == Some("uint") {
+                // Cast to an exact type wherever it is (SPEC.md, "JSON
+                // uints").
+                let Some(t) = d.json_uint_type() else {
+                    return Err(Error::UnsupportedDialectFeature(format!(
+                        "a JSON uint is not supported by {}: it has no exact type for values above 2^63 - 1",
+                        d.display_name()
+                    )));
+                };
+                self.w("CAST(");
+                self.emit_json_path(root_node, &parts, true, false)?;
+                self.w(" AS ");
+                self.w(t);
+                self.w(")");
+                return Ok(());
+            }
             if let (true, Some(t @ ("int" | "uint"))) = (self.json_int_cast, value_type) {
                 let t = t.to_string();
                 return d.write_json_int(self, &t, &mut |c: &mut Converter| {
