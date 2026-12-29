@@ -378,6 +378,17 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("DECIMAL(20, 0)")
+    }
+
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        // div of a DECIMAL is a BIGINT, which wraps around above 2^63 - 1.
+        Err(Error::UnsupportedDialectFeature(
+            "integer division of a JSON uint is not supported by Spark: div of a DECIMAL(20, 0) wraps around above 2^63 - 1".into(),
+        ))
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOLEAN",
@@ -446,17 +457,20 @@ impl SqlDialect for Spark {
     }
 
     fn write_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
-        // Spark arrays are 0-indexed.
+        // Spark arrays are 0-indexed. get() is NULL out of range, where L[i]
+        // fails the query under ANSI mode (INVALID_ARRAY_INDEX); Spark 3.4+.
+        c.w("get(");
         array(c)?;
-        c.w("[");
+        c.w(", ");
         index(c)?;
-        c.w("]");
+        c.w(")");
         Ok(())
     }
 
     fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R {
+        c.w("get(");
         array(c)?;
-        c.w(&format!("[{index}]"));
+        c.w(&format!(", {index})"));
         Ok(())
     }
 
@@ -555,6 +569,10 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn json_column_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn json_array_membership_needs_coalesce(&self) -> bool {
         true
     }
@@ -592,6 +610,18 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        false
+    }
+
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        // The same in any session time zone.
+        c.w("unix_micros(timestamp_micros(0) + ");
+        d(c)?;
+        c.w(&format!(") div {micros}"));
+        Ok(())
+    }
+
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R {
         let (open, close) = match part {
             // dayofweek() is 1 for Sunday; CEL's is 0.
@@ -607,10 +637,16 @@ impl SqlDialect for Spark {
             _ => (format!("EXTRACT({part} FROM "), ")"),
         };
         c.w(&open);
-        x(c)?;
+        // Spark has no AT TIME ZONE: from_utc_timestamp reads the instant in
+        // the zone (in a UTC session).
         if let Some(tz) = tz {
-            c.w(" AT TIME ZONE ");
+            c.w("from_utc_timestamp(");
+            x(c)?;
+            c.w(", ");
             tz(c)?;
+            c.w(")");
+        } else {
+            x(c)?;
         }
         c.w(close);
         Ok(())
@@ -705,6 +741,10 @@ impl SqlDialect for Spark {
         // its column, and the subquery cannot see a column of the outer row
         // (SPEC.md, "Comprehensions on Spark").
         true
+    }
+
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        self.write_json_array_as_list(c, array)
     }
 
     fn write_json_array_as_list(&self, c: &mut Converter, array: F) -> R {

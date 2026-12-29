@@ -178,6 +178,30 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn duration_total_is_integer(&self) -> bool {
+        false
+    }
+
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        // NULL for a NULL value, as the comprehension source reads it.
+        c.w("CAST(");
+        array(c)?;
+        c.w(" AS VARCHAR[])");
+        Ok(())
+    }
+
+    fn guards_built_list_concat_operand(&self) -> bool {
+        true
+    }
+
+    fn concat_membership_needs_guard(&self) -> bool {
+        true
+    }
+
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("UBIGINT")
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOLEAN",
@@ -296,6 +320,14 @@ impl SqlDialect for DuckDb {
         c.w("(");
         self.json_path_steps(c, base, keys, false)?;
         c.w(")");
+        Ok(())
+    }
+
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        // A chain of more than one step, parenthesized: (doc->'labels'->>0).
+        c.w("(");
+        self.json_path_steps(c, base, keys, false)?;
+        c.w(&format!("->>{index})"));
         Ok(())
     }
 

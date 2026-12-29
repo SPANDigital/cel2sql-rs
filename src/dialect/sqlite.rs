@@ -275,9 +275,10 @@ fn write_modifier(c: &mut Converter, op: &str, dur: F) -> R {
 }
 
 impl SqlDialect for Sqlite {
-    fn modulo_is_integer(&self) -> bool {
-        // MOD(7, 4) is 3.0.
-        false
+    fn modulo_operator(&self) -> Option<&'static str> {
+        // MOD() is a REAL (MOD(9007199254741025, 4) is 0.0); % takes two
+        // INTEGERs and keeps the sign of the dividend.
+        Some("%")
     }
 
     fn display_name(&self) -> &'static str {

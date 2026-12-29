@@ -10,8 +10,9 @@ use cel::IdedExpr;
 use cel::common::ast::Expr;
 
 use super::{Converter, first_field};
+use crate::Error;
 use crate::ast::{self, op};
-use crate::dialect::R;
+use crate::dialect::{F, R};
 use crate::util;
 
 /// The JSON value a path reads its keys from: a root expression, and the
@@ -139,6 +140,17 @@ impl Converter {
     /// The number of JSON keys `e` reads as text, or 0 if it is not a JSON
     /// access written as text.
     pub(super) fn json_access_steps(&self, e: &IdedExpr) -> usize {
+        if let Some((_, parts, root_is_column, _)) = self.json_list_index_source(e) {
+            // The keys and the index: two steps at least. An element of a
+            // list of numbers is written as a number.
+            if matches!(
+                self.json_list_index_element_type(e).as_deref(),
+                Some("int" | "uint" | "double")
+            ) {
+                return 0;
+            }
+            return parts.len() + usize::from(root_is_column);
+        }
         if !is_json_step(e) {
             return 0;
         }
@@ -162,6 +174,12 @@ impl Converter {
 
     /// Whether `e` is a value of a JSON variable written as a number.
     pub(super) fn is_json_number_access(&self, e: &IdedExpr) -> bool {
+        if self.json_list_index_source(e).is_some() {
+            return matches!(
+                self.json_list_index_element_type(e).as_deref(),
+                Some("int" | "uint" | "double")
+            );
+        }
         if !is_json_step(e) {
             return false;
         }
@@ -177,6 +195,12 @@ impl Converter {
     /// Whether `e` is a value of a JSON variable whose values are ints
     /// (`map<string,int>`).
     pub(super) fn is_json_int_access(&self, e: &IdedExpr) -> bool {
+        if self.json_list_index_source(e).is_some() {
+            return matches!(
+                self.json_list_index_element_type(e).as_deref(),
+                Some("int" | "uint")
+            );
+        }
         if !is_json_step(e) {
             return false;
         }
@@ -190,11 +214,31 @@ impl Converter {
         }
     }
 
+    /// Whether `e` is a value of a JSON variable whose values are uints.
+    pub(super) fn is_json_uint_access(&self, e: &IdedExpr) -> bool {
+        if self.json_list_index_source(e).is_some() {
+            return self.json_list_index_element_type(e).as_deref() == Some("uint");
+        }
+        if !is_json_step(e) {
+            return false;
+        }
+        let (root_node, parts) = collect_json_chain(e);
+        match ast::ident(root_node) {
+            Some(root) => {
+                self.is_json_variable_root(Some(root))
+                    && self.json_value_type(root, &parts) == Some("uint")
+            }
+            None => false,
+        }
+    }
+
     /// Whether `e` is a JSON value of CEL type `dyn` read as text: a field of
     /// a JSON column, or of an iteration variable over JSON objects; not a
     /// value of a JSON variable.
     pub(super) fn is_json_text_access(&self, e: &IdedExpr) -> bool {
-        if self.json_access_steps(e) == 0 {
+        // An element read by an index has its own path, and a declared type
+        // where its list has one.
+        if self.json_access_steps(e) == 0 || self.json_list_index_source(e).is_some() {
             return false;
         }
         let root = ast::ident(collect_json_chain(e).0);
@@ -241,6 +285,143 @@ impl Converter {
         d.write_json_number(self, &mut |c: &mut Converter| c.visit(e))
     }
 
+    /// Writes `obj[index]` where `obj` is a list read from a JSON key: the
+    /// index is part of the path (SPEC.md, "JSON list index"). False, with
+    /// nothing written, where `obj` is not such a list.
+    pub(super) fn json_list_index(&mut self, e: &IdedExpr) -> Result<bool, Error> {
+        let Some((root_node, parts, root_is_column, index)) = self.json_list_index_source(e) else {
+            return Ok(false);
+        };
+        for part in &parts {
+            util::validate_field_name(part)?;
+        }
+        let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
+        let element = self.json_list_index_element_type(e);
+        let d = self.d;
+        let mut write_path = |c: &mut Converter| {
+            d.write_json_path_index(
+                c,
+                &mut |c: &mut Converter| c.write_json_base(&base),
+                &keys,
+                index,
+            )
+        };
+        // An element of a list of numbers is a number, as a value of a JSON
+        // variable of numbers is.
+        self.write_json_typed(element.as_deref(), &mut write_path)?;
+        Ok(true)
+    }
+
+    /// The CEL element type of a list held in JSON, where it is declared:
+    /// `T` of a JSON variable's `list<T>` values, or the element type of a
+    /// repeated JSON column (`string` for a text type, `dyn` for JSON or
+    /// none). `None` where it is not known.
+    pub(super) fn json_list_element_type(&self, e: &IdedExpr) -> Option<String> {
+        let src = self.json_array_source(e, true)?;
+        let root = ast::ident(src.root)?;
+        if src.root_is_column {
+            let t = self.json_value_type(root, &src.parts)?.trim();
+            return Some(
+                t.strip_prefix("list<")?
+                    .strip_suffix('>')?
+                    .trim()
+                    .to_string(),
+            );
+        }
+        if src.parts.len() != 1 {
+            return None;
+        }
+        let field = self.schema(root)?.find_field(&src.parts[0])?;
+        let t = field.element_type.trim().to_ascii_lowercase();
+        Some(
+            match t.as_str() {
+                "" | "json" | "jsonb" | "nested" | "dyn" => "dyn",
+                "text" | "string" | "varchar" => "string",
+                "int" | "integer" | "bigint" | "int64" => "int",
+                "double" | "float" | "real" | "float64" | "numeric" => "double",
+                "bool" | "boolean" => "bool",
+                other => other,
+            }
+            .to_string(),
+        )
+    }
+
+    /// `obj[i]`, an int literal index into a list read from a JSON key: the
+    /// root, the keys, whether the root is a JSON variable, and the index.
+    fn json_list_index_source<'e>(
+        &self,
+        e: &'e IdedExpr,
+    ) -> Option<(&'e IdedExpr, Vec<String>, bool, i64)> {
+        let (obj, index) = ast::binary(e, op::INDEX)?;
+        let index = ast::int_literal(index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))?;
+        if !is_json_step(obj) {
+            return None;
+        }
+        let (root_node, parts) = collect_json_chain(obj);
+        let root = ast::ident(root_node);
+        let root_is_column = self.is_json_variable_root(root);
+        if root_is_column {
+            if self.is_json_number(root.unwrap_or_default(), &parts) {
+                return None;
+            }
+        } else {
+            let table = root?;
+            if parts.len() < 2
+                || self.is_comprehension_var(table)
+                || !self.is_field_json(table, &parts[0])
+            {
+                return None;
+            }
+        }
+        Some((root_node, parts, root_is_column, index))
+    }
+
+    /// The declared CEL type of the element `e` reads, for an index into a
+    /// value of a JSON variable whose values are lists (`list<int>` gives
+    /// `int`).
+    fn json_list_index_element_type(&self, e: &IdedExpr) -> Option<String> {
+        let (root_node, parts, root_is_column, _) = self.json_list_index_source(e)?;
+        if !root_is_column {
+            return None;
+        }
+        let t = self.json_value_type(ast::ident(root_node)?, &parts)?.trim();
+        Some(
+            t.strip_prefix("list<")?
+                .strip_suffix('>')?
+                .trim()
+                .to_string(),
+        )
+    }
+
+    /// Writes a JSON value written by `write_path` as its declared CEL type
+    /// `value_type`: a uint cast to an exact type (refused where there is
+    /// none), an int cast to the integer type in integer arithmetic, another
+    /// number as a JSON number, and anything else as it is.
+    fn write_json_typed(&mut self, value_type: Option<&str>, write_path: F) -> R {
+        let d = self.d;
+        match value_type {
+            Some("uint") => {
+                // Cast to an exact type wherever it is (SPEC.md, "JSON
+                // uints").
+                let Some(t) = d.json_uint_type() else {
+                    return Err(Error::UnsupportedDialectFeature(format!(
+                        "a JSON uint is not supported by {}: it has no exact type for values above 2^63 - 1",
+                        d.display_name()
+                    )));
+                };
+                self.w("CAST(");
+                write_path(self)?;
+                self.w(" AS ");
+                self.w(t);
+                self.w(")");
+                Ok(())
+            }
+            Some("int") if self.json_int_cast => d.write_json_int(self, "int", write_path),
+            Some("int" | "double") => d.write_json_number(self, write_path),
+            _ => write_path(self),
+        }
+    }
+
     /// Writes the path `e` as a JSON access; a value of a JSON variable whose
     /// values are numbers as a number.
     pub(super) fn build_json_path(&mut self, e: &IdedExpr) -> R {
@@ -248,15 +429,10 @@ impl Converter {
         let root = ast::ident(root_node);
         let root_is_column = self.is_json_variable_root(root);
         if root_is_column && self.is_json_number(root.unwrap_or_default(), &parts) {
-            let d = self.d;
-            let value_type = self.json_value_type(root.unwrap_or_default(), &parts);
-            if let (true, Some(t @ ("int" | "uint"))) = (self.json_int_cast, value_type) {
-                let t = t.to_string();
-                return d.write_json_int(self, &t, &mut |c: &mut Converter| {
-                    c.emit_json_path(root_node, &parts, true, false)
-                });
-            }
-            return d.write_json_number(self, &mut |c: &mut Converter| {
+            let value_type = self
+                .json_value_type(root.unwrap_or_default(), &parts)
+                .map(str::to_string);
+            return self.write_json_typed(value_type.as_deref(), &mut |c: &mut Converter| {
                 c.emit_json_path(root_node, &parts, true, false)
             });
         }
@@ -400,6 +576,13 @@ impl Converter {
         (steps >= 1).then_some((src, steps))
     }
 
+    /// A JSON column declared repeated, `table.col` itself: NULL where the
+    /// row has no list (SPEC.md, "NULL list columns").
+    pub(super) fn repeated_json_column<'e>(&self, e: &'e IdedExpr) -> Option<JsonArraySource<'e>> {
+        self.json_array_source(e, true)
+            .filter(|src| !src.root_is_column && src.parts.len() == 1)
+    }
+
     /// `<list> IS NOT NULL` for a list from [`Converter::json_key_list`]; a
     /// single step in parentheses where the dialect needs it (DuckDB).
     pub(super) fn write_json_key_list_guard(
@@ -506,6 +689,18 @@ impl Converter {
                 } else {
                     write_form(self)?;
                 }
+                self.w(" END");
+            }
+            // A repeated JSON column below the top, where the dialect's
+            // form is false for a NULL list.
+            None if !top
+                && !d.json_column_membership_is_null_safe()
+                && self.repeated_json_column(rhs).is_some() =>
+            {
+                self.w("CASE WHEN ");
+                self.visit(rhs)?;
+                self.w(" IS NOT NULL THEN ");
+                write_form(self)?;
                 self.w(" END");
             }
             _ => write_form(self)?,

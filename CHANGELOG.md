@@ -6,6 +6,54 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.22.1 (481 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The v0.22.0 sync recorded 143
+  failing units in 51 cases, all fixed below; v0.22.1 changed 21 cases to
+  the guarded form the library already wrote.
+- **SQL text change:** NULL lists in a concatenation (SPEC.md, "NULL lists
+  in a concatenation"). On PostgreSQL `a + b` is `CASE WHEN T(a) AND T(b)
+  THEN a || b END`, `T` the NULL test of each list (none for a literal);
+  on MySQL and DuckDB a `map()`/`filter()` operand of `+`, or such a branch
+  of a conditional operand, is guarded in place (MySQL inside
+  `COALESCE(..., JSON_ARRAY())`); `size()` of `map()`/`filter()` over a
+  conditional or a concatenation is guarded by its NULL test. An empty
+  literal operand of `+` is left out on every dialect, so `l + []` works on
+  SQLite too.
+- **SQL text change:** lists of lists. `size()` of a column of lists is
+  `COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x))` on PostgreSQL; BigQuery
+  refuses a list of lists with `unsupported-dialect-feature`.
+- **SQL text change:** a repeated JSON field of a row-typed variable
+  (`product.notes`) is guarded as a list column is: `all()`, `exists()` and
+  `exists_one()` away from the top, and membership away from the top on
+  PostgreSQL, SQLite, DuckDB and BigQuery. OpenSearch refuses a negated
+  `exists()` over one.
+- **SQL text change:** a JSON uint is cast to an exact type wherever it is
+  used: `NUMERIC` (PostgreSQL, BigQuery), `UNSIGNED` (MySQL), `UBIGINT`
+  (DuckDB), `DECIMAL(20, 0)` (Spark). `/` with one is `DIV(a, b)` on
+  PostgreSQL and refused on Spark; SQLite and OpenSearch refuse JSON uints.
+  A uint literal above 2^63 - 1 is `NUMERIC '...'` on BigQuery.
+- **SQL text change on SQLite:** `%` is the modulo operator everywhere
+  (`MOD()` is a REAL, wrong above 2^53).
+- **SQL text change:** duration accessors are totals: `TRUNC(EXTRACT(EPOCH
+  FROM d) / n)` on PostgreSQL and DuckDB, `DIV(UNIX_MICROS(TIMESTAMP_MICROS(0)
+  + d), n)` on BigQuery, `unix_micros(timestamp_micros(0) + d) div n` on
+  Spark; refused on MySQL, SQLite and OpenSearch.
+- **SQL text change on Spark:** a list index is `get(L, i)` (needs Spark
+  3.4); a zone accessor reads `from_utc_timestamp(ts, zone)`; a `filter()`
+  whose predicate can fail is `CASE WHEN forall(L, x -> (p) IS NOT NULL)
+  THEN filter(L, x -> p) END`, binding its parameters twice; a field of a
+  row element has the failure test `r IS NOT NULL`.
+- **SQL text change:** `NOT` as an operand of a comparison is
+  parenthesized (`active = (NOT adult)`; OpenSearch `active = (adult =
+  false)`), and an int index into a list read from a JSON key is part of
+  the path (`doc->'labels'->>0` on PostgreSQL, `'$.labels[0]'` elsewhere).
+- The rows runner takes engine image tags from
+  `CEL2SQL_CONFORMANCE_<ENGINE>_VERSION` (PostgreSQL, MySQL, OpenSearch)
+  when the `CEL2SQL_RS_*_IMAGE` variables are not set, and the text runner
+  builds the suite's `unsigned` and `row-lists` environments.
+
 ## [0.6.0] - 2026-12-29
 
 ### Changed

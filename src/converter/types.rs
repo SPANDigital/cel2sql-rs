@@ -315,6 +315,26 @@ impl Converter {
         found.is_some_and(|f| f.repeated && !(f.is_json || f.is_jsonb))
     }
 
+    /// Whether `e` is a column whose elements are lists (SPEC.md, "Lists of
+    /// lists"): declared repeated with a list element type, or with more
+    /// than one dimension.
+    pub(super) fn is_list_of_lists_column(&self, e: &IdedExpr) -> bool {
+        if !self.is_native_list_column(e) {
+            return false;
+        }
+        let found = match ast::ident(e) {
+            Some(name) => self.find_any_field(name),
+            None => self.object_path_field(e),
+        };
+        found.is_some_and(|f| {
+            f.dimensions > 1
+                || f.element_type
+                    .trim()
+                    .to_ascii_lowercase()
+                    .starts_with("list<")
+        })
+    }
+
     pub(super) fn is_field_array(&self, table: &str, field: &str) -> bool {
         self.schema(table)
             .and_then(|s| s.find_field(field))
@@ -348,6 +368,9 @@ impl Converter {
             }
         }
         if let Some(name) = ast::ident(e) {
+            if self.is_comprehension_var(name) {
+                return false;
+            }
             return self
                 .opts
                 .schemas

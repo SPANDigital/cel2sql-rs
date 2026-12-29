@@ -274,6 +274,7 @@ impl Converter {
     /// a list column, not as a string.
     fn write_size(&mut self, x: &IdedExpr, list: bool) -> R {
         let d = self.d;
+        let x = self.skip_empty_concat(x);
         if ast::is_empty_list(x) {
             // An empty list has no element type to write (PostgreSQL's
             // ARRAY[] does not parse): its length is 0, on every dialect
@@ -292,6 +293,11 @@ impl Converter {
         let mut write_x = |c: &mut Converter| c.visit(x);
         if matches!(ast::method(x), Some(("split", _, _))) {
             return d.write_split_length(self, &mut write_x);
+        }
+        if self.is_list_of_lists_column(x) {
+            // The number of inner lists (SPEC.md, "Lists of lists").
+            self.check_list_of_lists(x)?;
+            return d.write_list_of_lists_length(self, &mut write_x);
         }
         if self.is_native_list_column(x) || self.is_lambda_comprehension_result(x) {
             // NULL for a NULL list (SPEC.md, "NULL list columns"); so is
@@ -355,27 +361,19 @@ impl Converter {
     }
 
     /// The length of a list. Of `map()` or `filter()` (a subquery) over a
-    /// list that may be NULL it is `CASE WHEN L IS NOT NULL THEN <length>
-    /// END`: the subquery over a NULL list is an empty list, where CEL fails
-    /// (SPEC.md, "NULL list columns"). A chain, `L.filter(...).map(...)`, is
-    /// guarded on the list it starts from.
+    /// list that may be NULL it is `CASE WHEN T(L) THEN <length> END`: the
+    /// subquery over a NULL list is an empty list, where CEL fails (SPEC.md,
+    /// "NULL list columns", "NULL lists in a concatenation"). A chain,
+    /// `L.filter(...).map(...)`, is guarded on the list it starts from, and
+    /// a conditional or a concatenation by its NULL test.
     fn write_array_length_guarded(&mut self, x: &IdedExpr) -> R {
-        let mut source = None;
-        let mut cur = x;
-        while let Some(comp) = ast::comprehension(cur).filter(|c| c.kind.gives_list()) {
-            source = Some(comp.range);
-            cur = comp.range;
-        }
-        let guarded = match source {
-            Some(list) => self.write_size_list_guard(list)?,
-            None => false,
-        };
         let d = self.d;
-        d.write_array_length(self, 1, &mut |c: &mut Converter| c.visit(x))?;
-        if guarded {
-            self.w(" END");
+        if ast::comprehension(x).is_none_or(|c| !c.kind.gives_list()) {
+            return d.write_array_length(self, 1, &mut |c: &mut Converter| c.visit(x));
         }
-        Ok(())
+        self.write_list_null_guarded(x, &mut |c: &mut Converter| {
+            d.write_array_length(c, 1, &mut |c: &mut Converter| c.visit(x))
+        })
     }
 
     /// The length of a string in characters, or of bytes in bytes.

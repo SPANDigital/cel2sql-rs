@@ -19,6 +19,34 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn duration_total_is_integer(&self) -> bool {
+        false
+    }
+
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, is_jsonb: bool) -> R {
+        // The elements as text, as JSON membership reads them; the
+        // concatenation's guard makes a NULL list NULL.
+        c.w("ARRAY(SELECT ");
+        self.write_json_array_elements(c, is_jsonb, true, array)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn guards_list_concatenation(&self) -> bool {
+        true
+    }
+
+    fn write_list_of_lists_length(&self, c: &mut Converter, list: F) -> R {
+        // CARDINALITY counts every element of a two-dimensional array; the
+        // first dimension's ARRAY_LENGTH is NULL for an empty one.
+        c.w("COALESCE(ARRAY_LENGTH(");
+        list(c)?;
+        c.w(", 1), CARDINALITY(");
+        list(c)?;
+        c.w("))");
+        Ok(())
+    }
+
     fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
         // CARDINALITY counts every element of every dimension; the first
         // dimension's ARRAY_LENGTH is NULL for an empty array too.
@@ -89,6 +117,15 @@ impl SqlDialect for Postgres {
         array(c)?;
         c.w(")");
         Ok(())
+    }
+
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("NUMERIC")
+    }
+
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        // DIV of two NUMERICs truncates toward zero.
+        Ok(None)
     }
 
     fn type_name(&self, cel_type: &str) -> String {
@@ -196,6 +233,13 @@ impl SqlDialect for Postgres {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
         c.w(&quote_key(field));
+        Ok(())
+    }
+
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        // doc->'labels'->>0: (doc->>'labels')[1] is a syntax error.
+        self.json_path_steps(c, base, keys, false)?;
+        c.w(&format!("->>{index}"));
         Ok(())
     }
 

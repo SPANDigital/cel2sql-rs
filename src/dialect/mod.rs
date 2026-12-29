@@ -120,18 +120,60 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// Whether a concatenation of lists is guarded by the NULL tests of its
+    /// operands, `CASE WHEN T(a) AND T(b) THEN a || b END` (PostgreSQL,
+    /// whose `||` takes a NULL array as an empty one; SPEC.md, "NULL lists in
+    /// a concatenation").
+    fn guards_list_concatenation(&self) -> bool {
+        false
+    }
+
+    /// Whether a `map()` or `filter()` operand of a concatenation, or such a
+    /// branch of a conditional operand, is guarded in place by the NULL test
+    /// of the list it reads (MySQL, DuckDB).
+    fn guards_built_list_concat_operand(&self) -> bool {
+        false
+    }
+
+    /// A list held in JSON as an operand of a concatenation, written as the
+    /// dialect's native list of its elements as text (PostgreSQL has no
+    /// `jsonb || text[]`). Refused by default.
+    fn write_json_array_in_concat(&self, _c: &mut Converter, _array: F, _is_jsonb: bool) -> R {
+        Err(unsupported(
+            "a concatenation with a list held in JSON",
+            self.as_dyn(),
+        ))
+    }
+
+    /// Whether [`SqlDialect::write_json_array_in_concat`] makes a native
+    /// list of the elements as text (false for MySQL, whose lists are JSON).
+    fn json_array_in_concat_is_native(&self) -> bool {
+        true
+    }
+
+    /// Whether the operands of [`SqlDialect::write_list_concat`] are function
+    /// arguments, which take no parentheses (MySQL's `JSON_MERGE_PRESERVE`).
+    fn list_concat_operands_are_arguments(&self) -> bool {
+        false
+    }
+
+    /// Whether a list may hold lists (false for BigQuery, which has no
+    /// array of arrays).
+    fn supports_lists_of_lists(&self) -> bool {
+        true
+    }
+
+    /// `size()` of a list column whose elements are lists: the number of
+    /// inner lists, NULL for a NULL list (SPEC.md, "Lists of lists").
+    fn write_list_of_lists_length(&self, c: &mut Converter, list: F) -> R {
+        self.write_list_column_length(c, list)
+    }
+
     /// `size()` of a concatenation `list` that may hold lists: the length of
     /// its first dimension, NULL where it is NULL. The default is
     /// [`SqlDialect::write_list_column_length`].
     fn write_nested_list_length(&self, c: &mut Converter, list: F) -> R {
         self.write_list_column_length(c, list)
-    }
-
-    /// Whether `MOD()` is an integer. False for SQLite, whose `MOD()` is a
-    /// REAL: as an operand of integer `/` it is cast, or `(7 % 4) / 2` would
-    /// be 1.5.
-    fn modulo_is_integer(&self) -> bool {
-        true
     }
 
     /// Whether a JSON access on the right of `||` is parenthesized
@@ -311,6 +353,24 @@ pub(crate) trait SqlDialect: Sync {
         Ok(())
     }
 
+    /// The exact SQL type a JSON value of CEL type `uint` is cast to
+    /// wherever it is used (SPEC.md, "JSON uints"), or `None` where a JSON
+    /// uint is refused (SQLite's json_extract gives a REAL above 2^63 - 1).
+    fn json_uint_type(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The infix operator of `/` with a JSON uint operand, `None` for
+    /// `DIV(a, b)`; an error where the division would not be exact.
+    fn json_uint_division_operator(&self) -> Result<Option<&'static str>, Error> {
+        Ok(self.int_division_operator())
+    }
+
+    /// A uint literal, as its digits.
+    fn write_uint_literal(&self, c: &mut Converter, value: u64) {
+        c.w(&value.to_string());
+    }
+
     /// Whether [`SqlDialect::write_json_int`] is one term, which takes no
     /// parentheses of its own as an operand of `/` or `%`.
     fn json_int_is_one_term(&self) -> bool {
@@ -474,6 +534,15 @@ pub(crate) trait SqlDialect: Sync {
         self.json_path_steps(c, base, keys, false)
     }
 
+    /// Element `index` of the JSON list at `keys` (at least one) inside
+    /// `base`, as text: the index is part of the path (`'$.labels[0]'`).
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        let mut keys = keys.to_vec();
+        let last = keys.last_mut().expect("at least one key");
+        last.push_str(&format!("[{index}]"));
+        self.write_json_path(c, base, &keys)
+    }
+
     /// One [`SqlDialect::write_json_field_access`] per key.
     fn json_path_steps(&self, c: &mut Converter, base: F, keys: &[String], text: bool) -> R {
         let (last, init) = keys.split_last().expect("at least one key");
@@ -544,6 +613,13 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// Whether membership in a concatenation below the top is guarded by
+    /// the concatenation's NULL test: its form is false for a NULL list
+    /// (DuckDB's `= ANY`, BigQuery's `IN UNNEST`).
+    fn concat_membership_needs_guard(&self) -> bool {
+        false
+    }
+
     /// `size()` of a native list column, NULL for a NULL list.
     fn write_list_column_length(&self, c: &mut Converter, list: F) -> R {
         self.write_split_length(c, list)
@@ -551,6 +627,13 @@ pub(crate) trait SqlDialect: Sync {
 
     /// Whether membership in a JSON list is NULL for a NULL list or value.
     fn json_array_membership_is_null_safe(&self) -> bool {
+        false
+    }
+
+    /// Whether membership in a repeated JSON column is NULL for a NULL
+    /// list (MySQL's JSON_OVERLAPS, Spark's array_contains), so that it
+    /// takes no guard below the top.
+    fn json_column_membership_is_null_safe(&self) -> bool {
         false
     }
 
@@ -603,6 +686,38 @@ pub(crate) trait SqlDialect: Sync {
 
     /// A timestamp accessor's field, `part` such as `MONTH` or `DOW`.
     fn write_extract(&self, c: &mut Converter, part: &str, x: F, tz: Option<F>) -> R;
+
+    /// A duration accessor (`getHours()` ...): the total length of the
+    /// duration `d` in units of `micros` microseconds, truncated toward zero
+    /// (SPEC.md, "Duration accessors"). PostgreSQL and DuckDB:
+    /// `TRUNC(EXTRACT(EPOCH FROM d) / n)`. Only called where
+    /// [`SqlDialect::supports_duration_values`].
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        c.w("TRUNC(EXTRACT(EPOCH FROM ");
+        d(c)?;
+        c.w(")");
+        match micros {
+            1_000_000 => {}
+            m if m < 1_000_000 => c.w(&format!(" * {}", 1_000_000 / m)),
+            m => c.w(&format!(" / {}", m / 1_000_000)),
+        }
+        c.w(")");
+        Ok(())
+    }
+
+    /// Whether [`SqlDialect::write_duration_total`] is an integer. False for
+    /// PostgreSQL (a numeric) and DuckDB (a DOUBLE, which `//` divides
+    /// exactly): as an operand of integer `/` or `%` it is cast.
+    fn duration_total_is_integer(&self) -> bool {
+        true
+    }
+
+    /// Whether [`SqlDialect::write_duration_total`] writes its duration as a
+    /// function argument (`EXTRACT(EPOCH FROM a - b)`), which takes no
+    /// parentheses; false where it is an operand of `+`.
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        true
+    }
 
     fn write_timestamp_arithmetic(&self, c: &mut Converter, op: &str, ts: F, dur: F) -> R {
         ts(c)?;

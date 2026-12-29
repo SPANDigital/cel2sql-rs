@@ -344,6 +344,23 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn json_array_in_concat_is_native(&self) -> bool {
+        false
+    }
+
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        // Lists are JSON arrays already.
+        array(c)
+    }
+
+    fn guards_built_list_concat_operand(&self) -> bool {
+        true
+    }
+
+    fn list_concat_operands_are_arguments(&self) -> bool {
+        true
+    }
+
     fn empty_comprehension_list_is_null(&self) -> bool {
         true
     }
@@ -437,6 +454,10 @@ impl SqlDialect for MySql {
         array: F,
     ) -> R {
         self.write_json_value_membership(c, elem, array)
+    }
+
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("UNSIGNED")
     }
 
     fn type_name(&self, cel_type: &str) -> String {
@@ -646,6 +667,10 @@ impl SqlDialect for MySql {
         self.write_json_path_as_json(c, base, keys)?;
         c.w(") = 'NULL'");
         Ok(())
+    }
+
+    fn json_column_membership_is_null_safe(&self) -> bool {
+        true
     }
 
     fn json_array_membership_is_null_safe(&self) -> bool {

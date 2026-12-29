@@ -205,6 +205,34 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn write_json_array_in_concat(&self, c: &mut Converter, array: F, _is_jsonb: bool) -> R {
+        c.w("JSON_VALUE_ARRAY(");
+        array(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn supports_lists_of_lists(&self) -> bool {
+        false
+    }
+
+    fn concat_membership_needs_guard(&self) -> bool {
+        true
+    }
+
+    fn json_uint_type(&self) -> Option<&'static str> {
+        Some("NUMERIC")
+    }
+
+    fn write_uint_literal(&self, c: &mut Converter, value: u64) {
+        // An INT64 literal stops at 2^63 - 1.
+        if i64::try_from(value).is_ok() {
+            c.w(&value.to_string());
+        } else {
+            c.w(&format!("NUMERIC '{value}'"));
+        }
+    }
+
     fn type_name(&self, cel_type: &str) -> String {
         match cel_type {
             "bool" => "BOOL",
@@ -384,6 +412,17 @@ impl SqlDialect for BigQuery {
         c.w(" IN UNNEST(JSON_VALUE_ARRAY(");
         array(c)?;
         c.w("))");
+        Ok(())
+    }
+
+    fn duration_total_takes_bare_operand(&self) -> bool {
+        false
+    }
+
+    fn write_duration_total(&self, c: &mut Converter, d: F, micros: u64) -> R {
+        c.w("DIV(UNIX_MICROS(TIMESTAMP_MICROS(0) + ");
+        d(c)?;
+        c.w(&format!("), {micros})"));
         Ok(())
     }
 

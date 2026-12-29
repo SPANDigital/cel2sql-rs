@@ -402,6 +402,25 @@ pub fn build_options(suite: &Suite, env_name: &str, dialect: Dialect) -> Options
         for (table, cols) in schemas {
             options = options.schema(table, Schema::new(cols.iter().map(schema_field).collect()));
         }
+        // A list of rows, `list<object<T>>`: a repeated field whose element
+        // has the fields of table T, in a schema of its own.
+        let rows: Vec<FieldSchema> = env
+            .variables
+            .iter()
+            .filter_map(|(name, t)| {
+                let t = t.trim();
+                let table = t.strip_prefix("list<object<")?.strip_suffix(">>")?.trim();
+                let (_, cols) = schemas.iter().find(|(n, _)| n == table)?;
+                Some(
+                    FieldSchema::new(name, t)
+                        .repeated()
+                        .with_schema(cols.iter().map(schema_field).collect()),
+                )
+            })
+            .collect();
+        if !rows.is_empty() {
+            options = options.schema(env_name, Schema::new(rows));
+        }
         return options;
     }
     let (table, columns): (&str, &Vec<(String, String)>) = match &env.dataset {
