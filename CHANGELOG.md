@@ -14,10 +14,11 @@ follows [Semantic Versioning](https://semver.org/).
   build, before the depth limit was reached. Source text whose brackets
   nest more than 150 deep is now refused with `limit-exceeded` before it
   is parsed, the parser's own recursion limit is reported as
-  `limit-exceeded` rather than `parse`, and this repository's debug builds
-  optimize the cel crate (`[profile.dev.package.cel]`). A crate depending
-  on cel2sql that runs its debug build on small stacks may want the same
-  profile setting.
+  `limit-exceeded` rather than `parse`, and input with more than 3 levels
+  of brackets or more than 16 conditionals is parsed on a thread of its own
+  with a 64 MB stack (reserved, not committed), so the result is the same
+  in any build profile and on any caller's stack. A panic in the parser is
+  a `parse` error.
 - **SQL text change:** `+` of a number given by a call on a string is
   addition, not string concatenation: `duration("90m").getMinutes() + 1`
   is `TRUNC(EXTRACT(EPOCH FROM INTERVAL '90 MINUTE') / 60) + 1` on

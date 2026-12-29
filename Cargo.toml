@@ -33,9 +33,3 @@ name = "conformance"
 path = "tests/conformance/main.rs"
 harness = false
 
-# Unoptimized, the cel crate's generated parser takes about 180 KB of stack
-# per bracket level and overflows a 2 MB thread at a dozen levels; optimized,
-# it parses the deepest input cel2sql lets through (src/lib.rs,
-# MAX_SOURCE_NESTING). This applies to builds of this repository only.
-[profile.dev.package.cel]
-opt-level = 1

@@ -263,41 +263,79 @@ impl Options {
     }
 }
 
-/// The deepest the brackets (`(`, `[`, `{`) of the source text may nest.
-///
-/// The cel crate's parser recurses through a dozen grammar rules for each
-/// bracket, and its own recursion limit does not keep it within a 2 MB
-/// thread stack past about 230 levels; deeper input is refused before it is
-/// parsed. An expression nested this deeply passes the default depth limit
-/// anyway.
+/// The deepest the brackets (`(`, `[`, `{`) of the source text may nest;
+/// deeper input is refused before it is parsed. An expression nested this
+/// deeply passes the default depth limit anyway.
 const MAX_SOURCE_NESTING: usize = 150;
 
 /// The recursion limit given to the cel crate's parser.
 const PARSER_RECURSION_LIMIT: u16 = 250;
 
+/// The stack of the thread that parses deeply nested input.
+///
+/// The cel crate's parser recurses through a dozen grammar rules for each
+/// bracket. Unoptimized, it takes about 180 KB of stack per bracket level
+/// and up to about 30 MB for input within [`MAX_SOURCE_NESTING`] and its
+/// own recursion limit; optimized, a tenth of that. Twice the most measured.
+const PARSER_STACK_SIZE: usize = 64 << 20;
+
+/// Input at most this deeply bracketed, with at most
+/// [`INLINE_MAX_CONDITIONALS`] conditionals, is parsed on the caller's
+/// thread: under 1 MB of stack unoptimized, half a 2 MB thread's stack.
+const INLINE_MAX_NESTING: usize = 3;
+
+/// See [`INLINE_MAX_NESTING`]; a conditional takes about 10 KB unoptimized.
+const INLINE_MAX_CONDITIONALS: usize = 16;
+
 /// Parses `expr` as CEL, mapping a syntax error to [`Error::Parse`] and
 /// input nested past what the parser takes to [`Error::LimitExceeded`].
+///
+/// Deeply nested input is parsed on a thread of its own with a stack of
+/// [`PARSER_STACK_SIZE`], so that whatever the build profile and the
+/// caller's stack, the parser never overflows it.
 fn parse(expr: &str) -> Result<cel::IdedExpr, Error> {
-    let nesting = util::source_nesting(expr);
+    let (nesting, conditionals) = util::source_nesting(expr);
     if nesting > MAX_SOURCE_NESTING {
         return Err(Error::LimitExceeded(format!(
             "nesting depth {nesting} exceeds limit {MAX_SOURCE_NESTING}"
         )));
     }
-    cel::parser::Parser::new()
-        .max_recursion_depth(PARSER_RECURSION_LIMIT)
-        .parse(expr)
-        .map_err(|e| {
-            let message = e.to_string();
-            // The parser reports its recursion limit as a syntax error.
-            if message.contains("Recursion limit of") {
-                Error::LimitExceeded(format!(
-                    "nesting exceeds the parser's recursion limit {PARSER_RECURSION_LIMIT}"
-                ))
-            } else {
-                Error::Parse(message)
-            }
-        })
+    if nesting <= INLINE_MAX_NESTING && conditionals <= INLINE_MAX_CONDITIONALS {
+        return parse_here(expr);
+    }
+    let source = expr.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("cel2sql-parser".into())
+        .stack_size(PARSER_STACK_SIZE)
+        .spawn(move || parse_here(&source));
+    match spawned {
+        Ok(handle) => handle
+            .join()
+            .unwrap_or_else(|_| Err(Error::Parse("the CEL parser panicked".into()))),
+        // No threads on this platform: parse here.
+        Err(_) => parse_here(expr),
+    }
+}
+
+/// [`parse`], on the current thread.
+fn parse_here(expr: &str) -> Result<cel::IdedExpr, Error> {
+    let parsed = std::panic::catch_unwind(|| {
+        cel::parser::Parser::new()
+            .max_recursion_depth(PARSER_RECURSION_LIMIT)
+            .parse(expr)
+    })
+    .map_err(|_| Error::Parse("the CEL parser panicked".into()))?;
+    parsed.map_err(|e| {
+        let message = e.to_string();
+        // The parser reports its recursion limit as a syntax error.
+        if message.contains("Recursion limit of") {
+            Error::LimitExceeded(format!(
+                "nesting exceeds the parser's recursion limit {PARSER_RECURSION_LIMIT}"
+            ))
+        } else {
+            Error::Parse(message)
+        }
+    })
 }
 
 /// Converts a CEL expression to an SQL condition with every literal inline.

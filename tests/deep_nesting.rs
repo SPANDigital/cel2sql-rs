@@ -31,20 +31,25 @@ fn on_small_stack(f: impl FnOnce() + Send + 'static) {
 /// Converts each expression `shape` gives, at every depth, inline and
 /// parameterized on every dialect: each converts, fails with
 /// `limit-exceeded`, or fails as unsupported where a dialect has no form for
-/// it. Returns the depths that converted on PostgreSQL.
+/// it. With the depth limit raised as far as it goes, the same holds, and
+/// the converter's own recursion stays within the stack. Returns the depths
+/// that converted on PostgreSQL with the default options.
 fn converts_or_hits_the_limit(name: &'static str, shape: fn(usize) -> String) -> Vec<usize> {
     let mut converted = Vec::new();
     for depth in DEPTHS {
         let cel = shape(depth);
         for dialect in DIALECTS {
             let options = Options::new().dialect(dialect);
+            let raised = options.clone().max_depth(usize::MAX);
             let results = [
-                convert(&cel, &options),
-                convert_parameterized(&cel, &options).map(|c| c.sql),
+                (true, convert(&cel, &options)),
+                (true, convert_parameterized(&cel, &options).map(|c| c.sql)),
+                (false, convert(&cel, &raised)),
+                (false, convert_parameterized(&cel, &raised).map(|c| c.sql)),
             ];
-            for result in results {
+            for (default, result) in results {
                 match result {
-                    Ok(_) if dialect == Dialect::PostgreSql => converted.push(depth),
+                    Ok(_) if default && dialect == Dialect::PostgreSql => converted.push(depth),
                     Ok(_)
                     | Err(Error::LimitExceeded(_))
                     | Err(Error::UnsupportedDialectFeature(_))
