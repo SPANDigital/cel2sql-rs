@@ -2153,3 +2153,45 @@ fn concatenations_with_empty_lists_and_lists_of_lists_keep_null() {
         "unsupported-dialect-feature"
     );
 }
+
+#[test]
+fn typed_json_list_index_and_dropped_empty_operand() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("doc", Some("list<string>"))
+            .json_variable("nd", Some("list<int>"))
+            .schema(
+                "people",
+                Schema::new(vec![FieldSchema::new("string_list", "text").repeated()]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // An element of a list of ints is a number.
+    assert_eq!(
+        at(Dialect::PostgreSql, "nd.nums[0] == 1"),
+        "(nd->'nums'->>0)::numeric = 1"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "nd.nums[0] / 2 == 1"),
+        "CAST(nd->'nums'->>0 AS BIGINT) / 2 = 1"
+    );
+    assert_eq!(
+        at(Dialect::MySql, "nd.nums[0] == 1"),
+        "(nd->>'$.nums[0]') + 0 = 1"
+    );
+    // A string element on the right of || is parenthesized on PostgreSQL.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#""prefix" + doc.labels[0] == "px""#),
+        "'prefix' || (doc->'labels'->>0) = 'px'"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"doc.labels[0] != "x""#),
+        "doc->'labels'->>0 != 'x'"
+    );
+    // The NULL-list guard stays once [] is dropped.
+    assert_eq!(
+        at(Dialect::Sqlite, r#"!("a" in string_list + [])"#),
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'a' IN (SELECT value FROM json_each(string_list)) END)"
+    );
+}

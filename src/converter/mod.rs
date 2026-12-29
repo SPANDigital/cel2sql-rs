@@ -1257,7 +1257,7 @@ impl Converter {
                     "list index {i} is too large"
                 )));
             }
-            if self.json_list_index(obj, i)? {
+            if self.json_list_index(e)? {
                 return Ok(());
             }
             return d.write_list_index_const(
