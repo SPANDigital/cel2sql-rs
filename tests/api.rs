@@ -285,7 +285,7 @@ fn spark_split_delimiters_are_literal() {
     );
     assert_eq!(
         convert(r#"name.split("a|b", 2)[0] == "x""#, &spark).unwrap(),
-        r"split(name, 'a\\|b', 2)[0] = 'x'"
+        r"get(split(name, 'a\\|b', 2), 0) = 'x'"
     );
     let bound = convert_parameterized(r#"name.split("$(x)").size() == 2"#, &spark).unwrap();
     assert_eq!(bound.sql, "array_size(split(name, ?)) = ?");
@@ -1703,7 +1703,9 @@ fn spark_failure_test_of_the_other_operand() {
         ),
         (
             r#"!string_list.exists(y, string_list.filter(x, x == y + "!").size() > 0)"#,
-            "NOT exists(string_list, y -> array_size(filter(string_list, x -> CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END)) > 0)",
+            // filter() whose predicate has a failure test is guarded by
+            // forall(..., (p) IS NOT NULL) (suite v0.22.0).
+            "NOT exists(string_list, y -> array_size(CASE WHEN forall(string_list, x -> (CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END) IS NOT NULL) THEN filter(string_list, x -> CASE WHEN concat(y, '!') IS NOT NULL THEN x <=> concat(y, '!') END) END) > 0)",
         ),
         // At the top == keeps =.
         (
@@ -1851,7 +1853,8 @@ fn review_fixes_for_suite_v0_21_0() {
             Dialect::Spark,
             r#"!["a"].exists(x, people.members.exists(m, x == m.name))"#
         ),
-        "NOT exists(array('a'), x -> exists(people.members, m -> x <=> m.name))"
+        // A field of a row element is tested on the row (suite v0.22.0).
+        "NOT exists(array('a'), x -> exists(people.members, m -> CASE WHEN m IS NOT NULL THEN x <=> m.name END))"
     );
     assert_eq!(
         at(
@@ -1860,13 +1863,12 @@ fn review_fixes_for_suite_v0_21_0() {
         ),
         "NOT exists(array('a'), x -> CASE WHEN (NOT active) IS NOT NULL THEN x <=> (CASE NOT active WHEN TRUE THEN name WHEN FALSE THEN 'x' END) END)"
     );
-    // SQLite's MOD() is a REAL: cast in integer /. The suite's MOD text is
-    // unchanged elsewhere.
+    // SQLite's % takes two INTEGERs (suite v0.22.0; MOD() is a REAL).
     assert_eq!(
         at(Dialect::Sqlite, "(age % 4 + 1) / 2 == 1"),
-        "(CAST(MOD(age, 4) AS INTEGER) + 1) / 2 = 1"
+        "(age % 4 + 1) / 2 = 1"
     );
-    assert_eq!(at(Dialect::Sqlite, "age % 4 == 1"), "MOD(age, 4) = 1");
+    assert_eq!(at(Dialect::Sqlite, "age % 4 == 1"), "age % 4 = 1");
     // A conditional of JSON ints keeps the cast in its branches.
     assert_eq!(
         at(Dialect::PostgreSql, "(active ? m.one : m.two) / 2 == 0"),
@@ -1878,5 +1880,165 @@ fn review_fixes_for_suite_v0_21_0() {
             "timestamp(active ? m.one : m.two) < created_at"
         ),
         "TIMESTAMP_SECONDS(CASE active WHEN TRUE THEN CAST(JSON_VALUE(m, '$.one') AS INT64) WHEN FALSE THEN CAST(JSON_VALUE(m, '$.two') AS INT64) END) < created_at"
+    );
+}
+
+/// Suite v0.22.0 behaviour beyond its cases.
+#[test]
+fn suite_v0_22_0_fixes() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("u", Some("uint"))
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("adult", "bool"),
+                    FieldSchema::new("active", "bool"),
+                    FieldSchema::new("string_list", "text").repeated(),
+                    FieldSchema::new("tags", "text").repeated(),
+                    FieldSchema::new("grid", "text")
+                        .repeated()
+                        .element_type("list<text>"),
+                ]),
+            )
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    let err = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap_err().kind();
+
+    // A chain of concatenations is guarded once, around the whole chain;
+    // two literals take no guard.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#""a" in string_list + tags + ["b"]"#),
+        "'a' = ANY(CASE WHEN string_list IS NOT NULL AND tags IS NOT NULL THEN string_list || tags || ARRAY['b'] END)"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "1 in [1] + [2, 3]"),
+        "1 = ANY(ARRAY[1] || ARRAY[2, 3])"
+    );
+    // An empty literal operand is left out, nested too; [] + [] is [].
+    assert_eq!(
+        at(Dialect::Sqlite, "size([] + (string_list + [])) == 0"),
+        "json_array_length(string_list) = 0"
+    );
+    assert_eq!(at(Dialect::PostgreSql, "size([] + []) == 0"), "0 = 0");
+    // A repeated JSON column in a concatenation is tested.
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"size(product.notes + ["x"]) == 1"#),
+        "CARDINALITY(CASE WHEN product.notes IS NOT NULL THEN product.notes || ARRAY['x'] END) = 1"
+    );
+    // A conditional whose branches have no test (BigQuery) is tested on its
+    // condition, in parentheses where it is an operator.
+    assert_eq!(
+        at(
+            Dialect::BigQuery,
+            r#"size((name == "a" ? string_list : tags).filter(x, x != "b")) == 0"#
+        ),
+        "CASE WHEN (name IS NOT DISTINCT FROM 'a') IS NOT NULL THEN ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(CASE name IS NOT DISTINCT FROM 'a' WHEN TRUE THEN string_list WHEN FALSE THEN tags END) AS x WHERE x IS DISTINCT FROM 'b')) END = 0"
+    );
+    // Lists of lists: the number of inner lists; refused on BigQuery.
+    assert_eq!(
+        at(Dialect::PostgreSql, "size(grid) == 2"),
+        "COALESCE(ARRAY_LENGTH(grid, 1), CARDINALITY(grid)) = 2"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, "size(grid) == 2"),
+        "array_length(grid) = 2"
+    );
+    assert_eq!(
+        err(Dialect::BigQuery, "size(grid) == 2"),
+        "unsupported-dialect-feature"
+    );
+    // JSON uints: exact casts everywhere they are used; refused on SQLite
+    // and OpenSearch, and in a division on Spark.
+    assert_eq!(
+        at(Dialect::MySql, "u.k > 1u"),
+        "CAST(u->>'$.k' AS UNSIGNED) > 1"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, "u.k / u.j == 1u"),
+        "DIV(CAST(u->>'k' AS NUMERIC), NULLIF(CAST(u->>'j' AS NUMERIC), 0)) = 1"
+    );
+    assert_eq!(
+        err(Dialect::Sqlite, "u.k > 1u"),
+        "unsupported-dialect-feature"
+    );
+    assert_eq!(
+        err(Dialect::OpenSearch, "u.k > 1u"),
+        "unsupported-dialect-feature"
+    );
+    assert_eq!(
+        err(Dialect::Spark, "u.k / 2u == 1u"),
+        "unsupported-dialect-feature"
+    );
+    assert_eq!(
+        at(Dialect::BigQuery, "u.k == 18446744073709551615u"),
+        "CAST(JSON_VALUE(u, '$.k') AS NUMERIC) = NUMERIC '18446744073709551615'"
+    );
+    // Duration accessors are totals; in arithmetic, parenthesized where
+    // more than one term.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            "(updated_at - created_at).getMinutes() * 2 == 90"
+        ),
+        "(unix_micros(timestamp_micros(0) + (updated_at - created_at)) div 60000000) * 2 = 90"
+    );
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"duration("2h").getHours() == 2"#),
+        "TRUNC(EXTRACT(EPOCH FROM INTERVAL '2 HOUR') / 3600) = 2"
+    );
+    assert_eq!(
+        err(Dialect::MySql, r#"duration("2h").getHours() == 2"#),
+        "unsupported-dialect-feature"
+    );
+    // A JSON list index below a key.
+    assert_eq!(
+        at(Dialect::MySql, r#"doc.labels[2] == "x""#),
+        "doc->>'$.labels[2]' = 'x'"
+    );
+    // NOT as an operand of <.
+    assert_eq!(
+        at(Dialect::PostgreSql, "active < !adult"),
+        "active < (NOT adult)"
+    );
+    // SQLite % in a comparison of a sum.
+    assert_eq!(
+        at(Dialect::Sqlite, "(size(name) + 1) % 2 == 0"),
+        "(LENGTH(name) + 1) % 2 = 0"
+    );
+}
+
+#[test]
+fn list_null_tests_stay_inside_the_depth_limit() {
+    // T(l) of a chain of concatenations counts each one toward the depth
+    // limit, as writing the chain does.
+    let mut cel = String::from("string_list");
+    for _ in 0..8 {
+        cel = format!("(active ? {cel} : tags) + [\"x\"]");
+    }
+    let cel = format!("size({cel}) == 1");
+    let opts = Options::new().schema(
+        "people",
+        Schema::new(vec![
+            FieldSchema::new("active", "bool"),
+            FieldSchema::new("string_list", "text").repeated(),
+            FieldSchema::new("tags", "text").repeated(),
+        ]),
+    );
+    assert!(convert(&cel, &opts).is_ok());
+    assert_eq!(
+        convert(&cel, &opts.clone().max_depth(12))
+            .unwrap_err()
+            .kind(),
+        "limit-exceeded"
     );
 }
