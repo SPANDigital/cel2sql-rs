@@ -194,10 +194,16 @@ impl Converter {
         let d = self.d;
         let covered = self.covered_concats.contains(&e.id);
         if !covered && d.guards_list_concatenation() && self.has_list_null_test(e) {
-            self.mark_covered_concat(e);
-            return self.write_list_null_guarded(e, &mut |c: &mut Converter| {
+            // The marks hold while the guard is written: the same node may
+            // be written again elsewhere (a split's receiver), guarded anew.
+            let marked = self.mark_covered_concat(e);
+            let result = self.write_list_null_guarded(e, &mut |c: &mut Converter| {
                 c.write_list_concatenation(e, lhs, rhs)
             });
+            for id in marked {
+                self.covered_concats.remove(&id);
+            }
+            return result;
         }
         d.write_list_concat(
             self,
@@ -208,10 +214,14 @@ impl Converter {
 
     /// Records `e` and the concatenations among its operands (through empty
     /// literal operands), which a guard around `e` covers.
-    fn mark_covered_concat(&mut self, e: &IdedExpr) {
+    /// Returns the ids it marked that were not marked already.
+    fn mark_covered_concat(&mut self, e: &IdedExpr) -> Vec<u64> {
+        let mut marked = Vec::new();
         let mut stack = vec![e];
         while let Some(x) = stack.pop() {
-            self.covered_concats.insert(x.id);
+            if self.covered_concats.insert(x.id) {
+                marked.push(x.id);
+            }
             if let Some((l, r)) = ast::binary(x, op::ADD) {
                 for operand in [l, r] {
                     let operand = self.skip_empty_concat(operand);
@@ -222,6 +232,7 @@ impl Converter {
                 }
             }
         }
+        marked
     }
 
     /// Whether `e` is `map()` or `filter()` written as a subquery.
@@ -238,12 +249,16 @@ impl Converter {
     /// `JSON_MERGE_PRESERVE`) take no parentheses.
     pub(super) fn write_list_concat_operand(&mut self, f: &str, e: &IdedExpr, right: bool) -> R {
         let d = self.d;
+        // Empty literal operands are left out before the operand is
+        // classified: `(l.filter(...) + []) + r` has a filter() operand.
+        let e = self.skip_empty_concat(e);
         let built = d.guards_built_list_concat_operand() || d.empty_comprehension_list_is_null();
         if built {
             if self.is_built_list(e) {
                 return self.write_built_concat_operand(e);
             }
             if let Some((op::CONDITIONAL, None, [cond, a, b])) = ast::call(e) {
+                let (a, b) = (self.skip_empty_concat(a), self.skip_empty_concat(b));
                 if self.is_built_list(a) || self.is_built_list(b) {
                     let parens = !d.list_concat_operands_are_arguments();
                     if parens {

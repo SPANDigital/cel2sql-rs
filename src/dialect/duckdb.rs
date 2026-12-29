@@ -178,6 +178,10 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn duration_total_is_integer(&self) -> bool {
+        false
+    }
+
     fn guards_built_list_concat_operand(&self) -> bool {
         true
     }

@@ -2042,3 +2042,67 @@ fn list_null_tests_stay_inside_the_depth_limit() {
         "limit-exceeded"
     );
 }
+
+/// Review fixes to the suite v0.22.0 round.
+#[test]
+fn review_fixes_for_suite_v0_22_0() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("page", Some("string"))
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("string_list", "text").repeated(),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // A failure test in the filtered list does not guard the outer filter.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            "size(string_list.filter(x, x != page.title).filter(y, true)) == 0"
+        ),
+        "array_size(filter(CASE WHEN forall(string_list, x -> (CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) IS NOT NULL) THEN filter(string_list, x -> CASE WHEN get_json_object(page, '$.title') IS NOT NULL THEN NOT (x <=> get_json_object(page, '$.title')) END) END, y -> TRUE)) = 0"
+    );
+    // A concatenation written more than once is guarded each time.
+    let split = at(
+        Dialect::PostgreSql,
+        r#"(["x"] + string_list).join(",").split(" ", 2)[0] == "x""#,
+    );
+    assert_eq!(split.matches("ARRAY['x'] || string_list").count(), 4);
+    assert_eq!(
+        split
+            .matches("CASE WHEN string_list IS NOT NULL THEN ARRAY['x'] || string_list END")
+            .count(),
+        4
+    );
+    // An empty operand does not hide a filter() operand.
+    let nested = r#"size((string_list.filter(x, x != "unique") + []) + ["z"]) == 1"#;
+    assert_eq!(
+        at(Dialect::MySql, nested),
+        "JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'unique')), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, nested),
+        "array_length(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'unique') END || ['z']) = 1"
+    );
+    // A duration total that is not an integer is cast in integer / and %.
+    assert_eq!(
+        at(Dialect::DuckDb, r#"duration("5s").getSeconds() / 2 == 2"#),
+        "CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL 5 SECOND)) AS BIGINT) // 2 = 2"
+    );
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            r#"duration("5s").getSeconds() % 2 == 1"#
+        ),
+        "MOD(CAST(TRUNC(EXTRACT(EPOCH FROM INTERVAL '5 SECOND')) AS BIGINT), 2) = 1"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#"duration("90m").getMinutes() == 90"#),
+        "TRUNC(EXTRACT(EPOCH FROM INTERVAL 90 MINUTE) / 60) = 90"
+    );
+}

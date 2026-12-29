@@ -250,7 +250,12 @@ impl Converter {
     ) -> R {
         // The operand of the accessor is not an operand of the division.
         let saved = (self.json_int_cast, self.int_division_operand);
-        let cast = self.int_division_operand && !self.d.accessor_is_integer();
+        let integer = if self.is_duration_value(obj) {
+            self.d.duration_total_is_integer()
+        } else {
+            self.d.accessor_is_integer()
+        };
+        let cast = self.int_division_operand && !integer;
         self.json_int_cast = false;
         self.int_division_operand = false;
         let result = if cast {

@@ -682,6 +682,13 @@ pub(crate) trait SqlDialect: Sync {
         Ok(())
     }
 
+    /// Whether [`SqlDialect::write_duration_total`] is an integer. False for
+    /// PostgreSQL (a numeric) and DuckDB (a DOUBLE, which `//` divides
+    /// exactly): as an operand of integer `/` or `%` it is cast.
+    fn duration_total_is_integer(&self) -> bool {
+        true
+    }
+
     /// Whether [`SqlDialect::write_duration_total`] writes its duration as a
     /// function argument (`EXTRACT(EPOCH FROM a - b)`), which takes no
     /// parentheses; false where it is an operand of `+`.

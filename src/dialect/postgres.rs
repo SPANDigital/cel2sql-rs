@@ -19,6 +19,10 @@ fn is_integer_literal(s: &str) -> bool {
 }
 
 impl SqlDialect for Postgres {
+    fn duration_total_is_integer(&self) -> bool {
+        false
+    }
+
     fn guards_list_concatenation(&self) -> bool {
         true
     }

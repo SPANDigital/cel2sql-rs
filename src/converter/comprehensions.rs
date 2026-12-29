@@ -452,19 +452,21 @@ impl Converter {
                 // "Comprehensions on Spark"). Whether it has a test is known
                 // once it is written: it is written again, guarded, and its
                 // parameters bound twice.
-                let (start, params, param_count, tests) = (
-                    self.len(),
-                    self.params.len(),
-                    self.param_count,
-                    self.failure_tests,
-                );
+                // Only the tests written in the predicate count, not those
+                // of the list it filters.
+                let (start, params, param_count) =
+                    (self.len(), self.params.len(), self.param_count);
+                let pred_tests = std::cell::Cell::new(0usize);
                 let write_filter = |c: &mut Converter| {
                     c.write_lambda_call("filter", source, var, &body, &mut |c| {
-                        c.visit_condition(pred, true)
+                        let before = c.failure_tests;
+                        let result = c.visit_condition(pred, true);
+                        pred_tests.set(pred_tests.get() + c.failure_tests - before);
+                        result
                     })
                 };
                 write_filter(self)?;
-                if !objects && self.failure_tests == tests {
+                if !objects && pred_tests.get() == 0 {
                     return Ok(());
                 }
                 self.take_from(start);
