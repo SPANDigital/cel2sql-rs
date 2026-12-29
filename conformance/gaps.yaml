@@ -1,2 +1,131 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+#
+# The runner fails when a case fails and is not listed here, and when a case
+# is listed here and passes. Each entry: id, dialects (optional; without it the
+# gap covers every dialect), reason.
+- id: arrays/concatenation_nested_conditional_membership_negated
+  dialects: [bigquery]
+  reason: 'Suite v0.23.0. BigQuery text (not run): the guard tests the condition, not the NULL test of each branch nested as the conditionals are.'
+- id: arrays/list_index_computed_concat_column
+  dialects: [mysql]
+  reason: 'Suite v0.23.0. Real: CONCAT(JSON_EXTRACT(...), name) keeps the JSON quotes; SPEC.md pins JSON_UNQUOTE.'
+- id: arrays/list_index_concat_column
+  dialects: [mysql]
+  reason: 'Suite v0.23.0. Real: CONCAT(JSON_EXTRACT(...), name) keeps the JSON quotes ("a"Alice); SPEC.md pins ->> / JSON_UNQUOTE.'
+- id: arrays/list_of_lists_index_concat_column
+  dialects: [postgresql, mysql, bigquery]
+  reason: 'Suite v0.23.0. Real: ((ARRAY[ARRAY[...]])[1])[1] is NULL on PostgreSQL, MySQL keeps the JSON quotes, and BigQuery (no array of arrays) must refuse.'
+- id: arrays/list_var_index
+  dialects: [mysql]
+  reason: 'Suite v0.23.0. Text only: JSON_EXTRACT(string_list, ...) = ... selects the right rows; SPEC.md "Indexes into lists of strings on MySQL" pins ->>.'
+- id: arrays/size_concatenation_nested_conditional_empty_branch
+  dialects: [postgresql]
+  reason: 'Suite v0.23.0. Real: ARRAY[] has no type on PostgreSQL; SPEC.md writes an empty branch as ''{}''.'
+- id: comprehensions/filter_index_concat_column
+  dialects: [mysql]
+  reason: 'Suite v0.23.0. Real: CONCAT(JSON_EXTRACT(...), name) keeps the JSON quotes; SPEC.md pins JSON_UNQUOTE.'
+- id: comprehensions/filter_nested_not_equals_missing_key
+  dialects: [spark]
+  reason: 'Suite v0.23.0. Text only (SQL size): Spark filter() guard is the v0.22 forall form, which doubles per level; v0.23.0 pins aggregate().'
+- id: comprehensions/filter_not_equals_missing_key
+  dialects: [spark]
+  reason: 'Suite v0.23.0. Text only: Spark filter() guard is the v0.22 forall form; v0.23.0 pins the single-pass aggregate().'
+- id: comprehensions/map_index_concat_column
+  dialects: [mysql]
+  reason: 'Suite v0.23.0. Real: CONCAT(JSON_EXTRACT(...), name) keeps the JSON quotes; SPEC.md pins JSON_UNQUOTE.'
+- id: durations/duration_getMilliseconds_exact
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Real: TRUNC(EXTRACT(EPOCH FROM INTERVAL 1001 MILLISECOND) * 1000) is 1000 on DuckDB; epoch_us(d) // 1000 is exact.'
+- id: durations/duration_getMilliseconds_total
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only here (whole values): DuckDB duration totals via EXTRACT(EPOCH) are DOUBLE; v0.23.0 pins epoch_us(d) // N.'
+- id: durations/duration_getMinutes_plus_column
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. DuckDB totals pinned as epoch_us(d) // N, parenthesised as an operand.'
+- id: durations/duration_getMinutes_total
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only here (whole values): DuckDB totals pinned as epoch_us(d) // N.'
+- id: durations/duration_getSeconds_divided
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. DuckDB totals pinned as epoch_us(d) // N, parenthesised as an operand.'
+- id: durations/duration_getSeconds_exact
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. DuckDB totals pinned as epoch_us(d) // N (exact).'
+- id: durations/duration_getSeconds_total
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only here (whole values): DuckDB totals pinned as epoch_us(d) // N.'
+- id: durations/timestamp_difference_getHours
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only here: DuckDB totals pinned as epoch_us(d) // N.'
+- id: json/json_array_objects_filter_size
+  dialects: [spark]
+  reason: 'Suite v0.23.0. Text only: Spark filter() guard is the v0.22 forall form; v0.23.0 pins aggregate().'
+- id: json/json_double_list_concatenation_membership
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a concatenation with a JSON list of double is refused; v0.23.0 pins typed native arrays.'
+- id: json/json_dyn_variable_filter_index_concat_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: filter() over a dyn JSON variable uses native-array forms and its index + column is not a concatenation.'
+- id: json/json_dyn_variable_list_index_equals_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a dyn JSON variable is indexed as a native array (ranks[1] = 5 fails on PostgreSQL); an untyped index takes a numeric cast when compared with a number.'
+- id: json/json_dyn_variable_list_index_equals_string
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a dyn JSON variable is indexed as a native array; compared with a string the element is text.'
+- id: json/json_dyn_variable_list_index_greater
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a dyn JSON variable is indexed as a native array; an untyped index takes a numeric cast when compared with a number.'
+- id: json/json_dyn_variable_map_index_concat_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: map() over a dyn JSON variable uses native-array forms and its index + column is not a concatenation.'
+- id: json/json_dyn_variable_membership
+  dialects: [postgresql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: membership in a dyn JSON variable uses native-array forms (''z'' = ANY(labels) fails on PostgreSQL).'
+- id: json/json_dyn_variable_membership_negated
+  dialects: [postgresql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: membership in a dyn JSON variable uses native-array forms and has no NULL guard below NOT.'
+- id: json/json_int_list_concatenation_membership_negated
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a concatenation with a JSON list of int is refused; v0.23.0 pins typed native arrays.'
+- id: json/json_int_list_concatenation_size
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a concatenation with a JSON list of int is refused; v0.23.0 pins typed native arrays (user decision).'
+- id: json/json_list_concatenation_membership
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only: DuckDB writes the CAST without the parentheses SPEC.md gives a concatenation operand.'
+- id: json/json_list_concatenation_membership_negated
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only: DuckDB writes the CAST without the parentheses SPEC.md gives a concatenation operand.'
+- id: json/json_typed_int_list_index
+  dialects: [duckdb]
+  reason: 'Suite v0.23.0. Text only: DuckDB doubles the parentheses around the JSON number.'
+- id: json/json_typed_int_list_membership
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a JSON list of int is read as text (int = text fails on PostgreSQL); v0.23.0 pins typed native arrays.'
+- id: json/json_typed_int_list_membership_negated
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a JSON list of int is read as text; v0.23.0 pins typed native arrays.'
+- id: json/json_uint_difference_divided
+  dialects: [postgresql, spark]
+  reason: 'Suite v0.23.0. Real: a JSON uint difference loses its exact type before / (numeric division on PostgreSQL; Spark must refuse).'
+- id: json/json_untyped_list_concatenation
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: a concatenation with a dyn JSON list converts as a native array; v0.23.0 refuses it (no element type).'
+- id: json/json_untyped_list_index_equals_string
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Real: an untyped JSON list index is read as a native array (fails on PostgreSQL and DuckDB); compared with a string the element is text.'
+- id: json/json_value_concat_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.23.0. Real: a JSON string value + a column is written as numeric +, not concatenation.'
+- id: json/loop_variable_shadows_json_variable_in_range
+  dialects: [postgresql]
+  reason: 'Suite v0.23.0. Real: AS page names only the row on PostgreSQL, so page = ''x'' finds the outer jsonb column; SPEC.md pins AS page(page).'
+- id: json/loop_variable_shadows_json_variable_nested
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: 'Suite v0.23.0. Real: the inner list doc.labels is read from the loop variable instead of the JSON variable in the scope around it.'
+- id: limits/nested_list_conditionals_converts
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.23.0. Text only: membership in a conditional of lists writes the CASE without the parentheses SPEC.md gives.'
+- id: limits/output_length_exceeded
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.23.0. Real: a 70,000-character final literal is not caught; the length must be checked on the SQL written.'
