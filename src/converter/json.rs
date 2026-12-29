@@ -331,13 +331,32 @@ impl Converter {
     /// For `obj[i]` from [`Converter::is_untyped_json_list_index`]: `CASE
     /// WHEN <element is JSON null> THEN <if_null> ELSE <comparison> END`. The
     /// element is a `dyn` value, and an index is a path step like a key
-    /// (SPEC.md, "Missing keys and JSON null").
+    /// (SPEC.md, "Missing keys and JSON null"). Where the other operand may
+    /// fail (`other`), the condition also requires it to be present.
     pub(super) fn write_json_index_null_guarded(
         &mut self,
         e: &IdedExpr,
         if_null: bool,
+        other: Option<(&IdedExpr, bool)>,
+        f: &str,
         comparison: F,
     ) -> R {
+        self.w("CASE WHEN ");
+        self.write_json_index_null_test_of(e)?;
+        self.write_present_test(e, other, f)?;
+        self.w(if if_null {
+            " THEN TRUE ELSE "
+        } else {
+            " THEN FALSE ELSE "
+        });
+        comparison(self)?;
+        self.w(" END");
+        Ok(())
+    }
+
+    /// The JSON-null test of `obj[i]` from
+    /// [`Converter::is_untyped_json_list_index`].
+    pub(super) fn write_json_index_null_test_of(&mut self, e: &IdedExpr) -> R {
         let (root_node, parts, root_is_column, index) = self
             .json_list_index_source(e)
             .expect("an index into a list held in JSON");
@@ -355,22 +374,13 @@ impl Converter {
         };
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
         let d = self.d;
-        self.w("CASE WHEN ");
         d.write_json_index_null_test(
             self,
             &mut |c: &mut Converter| c.write_json_base(&base),
             &keys,
             index,
             is_jsonb,
-        )?;
-        self.w(if if_null {
-            " THEN TRUE ELSE "
-        } else {
-            " THEN FALSE ELSE "
-        });
-        comparison(self)?;
-        self.w(" END");
-        Ok(())
+        )
     }
 
     /// The CEL element type of a list held in JSON, where it is declared:
