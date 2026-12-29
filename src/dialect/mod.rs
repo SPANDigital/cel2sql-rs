@@ -127,13 +127,6 @@ pub(crate) trait SqlDialect: Sync {
         self.write_list_column_length(c, list)
     }
 
-    /// Whether `MOD()` is an integer. False for SQLite, whose `MOD()` is a
-    /// REAL: as an operand of integer `/` it is cast, or `(7 % 4) / 2` would
-    /// be 1.5.
-    fn modulo_is_integer(&self) -> bool {
-        true
-    }
-
     /// Whether a JSON access on the right of `||` is parenthesized
     /// (PostgreSQL reads `'x' || j->>'k'` as `('x' || j)->>'k'`).
     fn json_concat_right_operand_needs_parentheses(&self) -> bool {
@@ -472,6 +465,15 @@ pub(crate) trait SqlDialect: Sync {
     /// `keys` (at least one) in turn inside `base`; the last kept as JSON.
     fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
         self.json_path_steps(c, base, keys, false)
+    }
+
+    /// Element `index` of the JSON list at `keys` (at least one) inside
+    /// `base`, as text: the index is part of the path (`'$.labels[0]'`).
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        let mut keys = keys.to_vec();
+        let last = keys.last_mut().expect("at least one key");
+        last.push_str(&format!("[{index}]"));
+        self.write_json_path(c, base, &keys)
     }
 
     /// One [`SqlDialect::write_json_field_access`] per key.

@@ -10,6 +10,7 @@ use cel::IdedExpr;
 use cel::common::ast::Expr;
 
 use super::{Converter, first_field};
+use crate::Error;
 use crate::ast::{self, op};
 use crate::dialect::R;
 use crate::util;
@@ -239,6 +240,45 @@ impl Converter {
     pub(super) fn write_as_json_number(&mut self, e: &IdedExpr) -> R {
         let d = self.d;
         d.write_json_number(self, &mut |c: &mut Converter| c.visit(e))
+    }
+
+    /// Writes `obj[index]` where `obj` is a list read from a JSON key: the
+    /// index is part of the path (SPEC.md, "JSON list index"). False, with
+    /// nothing written, where `obj` is not such a list.
+    pub(super) fn json_list_index(&mut self, obj: &IdedExpr, index: i64) -> Result<bool, Error> {
+        if !is_json_step(obj) {
+            return Ok(false);
+        }
+        let (root_node, parts) = collect_json_chain(obj);
+        let root = ast::ident(root_node);
+        let root_is_column = self.is_json_variable_root(root);
+        if root_is_column {
+            if self.is_json_number(root.unwrap_or_default(), &parts) {
+                return Ok(false);
+            }
+        } else {
+            let Some(table) = root else {
+                return Ok(false);
+            };
+            if parts.len() < 2
+                || self.is_comprehension_var(table)
+                || !self.is_field_json(table, &parts[0])
+            {
+                return Ok(false);
+            }
+        }
+        for part in &parts {
+            util::validate_field_name(part)?;
+        }
+        let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
+        let d = self.d;
+        d.write_json_path_index(
+            self,
+            &mut |c: &mut Converter| c.write_json_base(&base),
+            &keys,
+            index,
+        )?;
+        Ok(true)
     }
 
     /// Writes the path `e` as a JSON access; a value of a JSON variable whose

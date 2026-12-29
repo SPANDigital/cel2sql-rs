@@ -814,7 +814,12 @@ impl Converter {
             return self.write_julian_day_operand(e);
         }
         if let Some(op) = op {
-            if ast::operand_needs_parens(op, e, right) {
+            // NOT as an operand of a comparison is parenthesized: `a = NOT b`
+            // is a syntax error on MySQL and Spark (SPEC.md, "Operator
+            // precedence"), and OpenSearch's `b = false` needs them too.
+            if ast::operand_needs_parens(op, e, right)
+                || (is_comparison(op) && ast::unary(e, op::LOGICAL_NOT).is_some())
+            {
                 self.w("(");
                 self.mark_whole(e);
                 self.visit_comparison_operand(e, other)?;
@@ -1055,23 +1060,6 @@ impl Converter {
             )));
         }
         let d = self.d;
-        if f == op::MODULO
-            && self.int_division_operand
-            && !d.modulo_is_integer()
-            && d.modulo_operator().is_none()
-        {
-            // MOD() as an operand of integer / is cast where it is not an
-            // integer (SQLite's is a REAL): one term.
-            self.int_division_operand = false;
-            self.w("CAST(");
-            let result = self.write_int_division(f, lhs, rhs);
-            self.int_division_operand = true;
-            let t = d.type_name("int");
-            self.w(" AS ");
-            self.w(&t);
-            self.w(")");
-            return result;
-        }
         let operator = if f == op::MODULO {
             d.modulo_operator()
         } else {
@@ -1247,6 +1235,9 @@ impl Converter {
                 return Err(Error::InvalidArguments(format!(
                     "list index {i} is too large"
                 )));
+            }
+            if self.json_list_index(obj, i)? {
+                return Ok(());
             }
             return d.write_list_index_const(
                 self,

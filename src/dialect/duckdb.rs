@@ -299,6 +299,14 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        // A chain of more than one step, parenthesized: (doc->'labels'->>0).
+        c.w("(");
+        self.json_path_steps(c, base, keys, false)?;
+        c.w(&format!("->>{index})"));
+        Ok(())
+    }
+
     fn json_comparison_operand_needs_parentheses(&self) -> bool {
         // Before 2.0, -> and ->> bind more loosely than an operator to their
         // left (SPEC.md, "JSON access on DuckDB").

@@ -3,15 +3,6 @@
 # The runner fails when a case fails and is not listed here, and when a case
 # is listed here and passes. Each entry: id, dialects (optional; without it the
 # gap covers every dialect), reason.
-- id: arrays/list_index_literal
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
-- id: arrays/list_var_index
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
-- id: arrays/list_index_computed
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
 - id: arrays/size_concatenation
   dialects: [postgresql]
   reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
@@ -60,12 +51,6 @@
 - id: comprehensions/filter_not_equals_missing_key
   dialects: [spark]
   reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
-- id: comprehensions/exists_negated_element_vs_not
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
-- id: comprehensions/exists_not_equals_json_list_index
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: 'Suite v0.22.0. A JSON list index is not part of the path (PostgreSQL doc->>''labels''[0] is a syntax error); SPEC.md puts it in the path.'
 - id: durations/duration_getMinutes_total
   dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
   reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
@@ -96,63 +81,6 @@
 - id: json/json_uint_modulo
   dialects: [postgresql, sqlite, bigquery, spark, opensearch]
   reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
-- id: json/json_list_index
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
-  reason: 'Suite v0.22.0. A JSON list index is not part of the path (PostgreSQL doc->>''labels''[0] is a syntax error); SPEC.md puts it in the path.'
-- id: operators/modulo
-  dialects: [sqlite]
-  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
 - id: operators/list_concat_columns_in
   dialects: [postgresql]
   reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
-- id: operators/int_modulo_negative
-  dialects: [sqlite]
-  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
-- id: operators/int_modulo_by_expression
-  dialects: [sqlite]
-  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
-- id: operators/int_modulo_large
-  dialects: [sqlite]
-  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
-- id: operators/int_modulo_large_in_division
-  dialects: [sqlite]
-  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
-- id: operators/not_operand_of_equals
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. NOT as a comparison operand is not parenthesised (active = NOT adult is a syntax error on MySQL and Spark; OpenSearch active = adult = false).'
-- id: operators/not_operand_of_not_equals
-  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
-  reason: 'Suite v0.22.0. NOT as a comparison operand is not parenthesised (active = NOT adult is a syntax error on MySQL and Spark; OpenSearch active = adult = false).'
-- id: strings/split_limit_rest
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
-- id: timestamps/timestamp_getHours_withTimezone
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getHours_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getFullYear_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getMonth_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getDate_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getDayOfMonth_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getDayOfWeek_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getDayOfYear_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getMinutes_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
-- id: timestamps/timestamp_getSeconds_withTimezone_comparison
-  dialects: [spark]
-  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'

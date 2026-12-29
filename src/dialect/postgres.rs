@@ -199,6 +199,13 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        // doc->'labels'->>0: (doc->>'labels')[1] is a syntax error.
+        self.json_path_steps(c, base, keys, false)?;
+        c.w(&format!("->>{index}"));
+        Ok(())
+    }
+
     fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
         base(c)?;
         if is_jsonb {
