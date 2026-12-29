@@ -223,6 +223,31 @@ impl Converter {
         Ok(false)
     }
 
+    /// The guard of `size()` of `map()` or `filter()` over `source`, which
+    /// covers any list that may be NULL (SPEC.md, "NULL list columns"): as
+    /// [`Converter::write_null_list_guard`], and also a repeated JSON column
+    /// and a split, on every dialect (BigQuery included: a JSON value or a
+    /// split may be NULL there, and UNNEST of NULL gives no rows).
+    pub(super) fn write_size_list_guard(&mut self, source: &IdedExpr) -> Result<bool, Error> {
+        if self.write_null_list_guard(source)? {
+            return Ok(true);
+        }
+        if let Some(src) = self.json_array_source(source, true) {
+            // A JSON column itself (a key read from one is a JSON key list).
+            self.w("CASE WHEN ");
+            self.write_json_array(&src, true)?;
+            self.w(" IS NOT NULL THEN ");
+            return Ok(true);
+        }
+        if matches!(ast::method(source), Some(("split", _, _))) {
+            self.w("CASE WHEN ");
+            self.visit(source)?;
+            self.w(" IS NOT NULL THEN ");
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     fn has_null_list_guard(&self, source: &IdedExpr) -> bool {
         self.json_key_list(source).is_some()
             || (self.is_native_list_column(source) && self.d.list_columns_can_be_null())

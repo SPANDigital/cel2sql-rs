@@ -1,12 +1,4 @@
 # Cases of the conformance suite that this library is known to fail.
-- id: arrays/size_concatenation
-  dialects: [duckdb, mysql, postgresql]
-  reason: >-
-    Real defect. size(a + b) is wrapped in COALESCE(..., 0), which turns two NULL lists into 0 (row 28); SPEC.md, "NULL list columns", takes no COALESCE for a concatenation.
-- id: arrays/size_empty_list
-  dialects: [bigquery, duckdb, mysql, opensearch, postgresql, spark, sqlite]
-  reason: >-
-    size([]) is written as the length of an empty array; SPEC.md expects 0. Real defect on PostgreSQL (ARRAY[] has no type) and OpenSearch (refused); text only elsewhere.
 - id: comprehensions/exists_negated_element_vs_missing_key
   dialects: [spark]
   reason: >-
@@ -55,15 +47,3 @@
   dialects: [spark]
   reason: >-
     Real defect. Spark: != of an element and an expression below the top is not null-safe and has no failure test.
-- id: json/json_repeated_list_filter_size_zero_null
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect. size() of filter() over a repeated JSON column takes no NULL guard (rows 4 to 7 selected).
-- id: json/json_repeated_list_map_size_zero_null
-  dialects: [bigquery, duckdb, mysql, postgresql, sqlite]
-  reason: >-
-    Real defect. size() of map() over a repeated JSON column takes no NULL guard (rows 4 to 7 selected).
-- id: strings/split_filter_size_zero_null
-  dialects: [bigquery, duckdb, postgresql]
-  reason: >-
-    Real defect. size() of filter() over a split takes no NULL guard (row 29, NULL name).
