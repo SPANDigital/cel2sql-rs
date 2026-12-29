@@ -16,11 +16,15 @@
 //! - SQLite and DuckDB run in memory, through the bundled libraries.
 //! - PostgreSQL and MySQL run in containers started with testcontainers
 //!   (`CEL2SQL_RS_POSTGRES_IMAGE`, default `postgres:16`;
-//!   `CEL2SQL_RS_MYSQL_IMAGE`, default `mysql:8.4`), or on a running server
+//!   `CEL2SQL_RS_MYSQL_IMAGE`, default `mysql:8.4`; without those,
+//!   `CEL2SQL_CONFORMANCE_POSTGRESQL_VERSION` and
+//!   `CEL2SQL_CONFORMANCE_MYSQL_VERSION` give the tag, as SPEC.md asks), or
+//!   on a running server
 //!   (`CEL2SQL_RS_POSTGRES_URL`, `CEL2SQL_RS_MYSQL_URL`), in a database
 //!   `conformance` that is dropped and recreated.
 //! - OpenSearch is opt-in: `CEL2SQL_RS_TEST_OPENSEARCH=1` starts a 3.5.0 node
-//!   (one node, no security plugin, a 512 MB heap), or
+//!   (or `CEL2SQL_CONFORMANCE_OPENSEARCH_VERSION`; one node, no security
+//!   plugin, a 512 MB heap), or
 //!   `CEL2SQL_RS_OPENSEARCH_URL` names a running one. A query that runs only
 //!   on the SQL plugin's legacy engine fails. The run raises the node's
 //!   persistent `script.context.filter.max_compilations_rate` and restores
@@ -56,9 +60,18 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-/// `name:tag` from an environment variable, or the default.
-fn image(var: &str, default: &str) -> (String, String) {
-    let reference = env(var).unwrap_or_else(|| default.to_string());
+/// `name:tag` from an environment variable, or the default, whose tag
+/// `CEL2SQL_CONFORMANCE_<ENGINE>_VERSION` replaces when it is set (SPEC.md,
+/// "Tested engines").
+fn image(var: &str, engine: &str, default: &str) -> (String, String) {
+    let default = match (
+        env(&format!("CEL2SQL_CONFORMANCE_{}_VERSION", engine.to_ascii_uppercase())),
+        default.rsplit_once(':'),
+    ) {
+        (Some(version), Some((name, _))) => format!("{name}:{}", version.trim()),
+        _ => default.to_string(),
+    };
+    let reference = env(var).unwrap_or(default);
     match reference.rsplit_once(':') {
         Some((name, tag)) if !tag.contains('/') => (name.to_string(), tag.to_string()),
         _ => (reference, "latest".to_string()),
@@ -66,8 +79,13 @@ fn image(var: &str, default: &str) -> (String, String) {
 }
 
 /// A container image at the tag the environment asks for.
-fn start<I: Image>(image: I, var: &str, default: &str) -> Result<(Container<I>, String), BoxError> {
-    let (name, tag) = self::image(var, default);
+fn start<I: Image>(
+    image: I,
+    var: &str,
+    engine: &str,
+    default: &str,
+) -> Result<(Container<I>, String), BoxError> {
+    let (name, tag) = self::image(var, engine, default);
     let reference = format!("{name}:{tag}");
     let container = image
         .with_name(name)
@@ -109,6 +127,7 @@ fn open(engine: &str) -> Result<Opened, BoxError> {
             let (c, reference) = start(
                 testcontainers_modules::postgres::Postgres::default(),
                 "CEL2SQL_RS_POSTGRES_IMAGE",
+                "postgresql",
                 "postgres:16",
             )?;
             let url = format!(
@@ -133,6 +152,7 @@ fn open(engine: &str) -> Result<Opened, BoxError> {
             let (c, reference) = start(
                 testcontainers_modules::mysql::Mysql::default(),
                 "CEL2SQL_RS_MYSQL_IMAGE",
+                "mysql",
                 "mysql:8.4",
             )?;
             let url = format!(
@@ -156,6 +176,10 @@ fn open(engine: &str) -> Result<Opened, BoxError> {
                 });
             }
             let (name, tag) = OPENSEARCH_IMAGE;
+            let tag = env("CEL2SQL_CONFORMANCE_OPENSEARCH_VERSION")
+                .map(|v| v.trim().to_string())
+                .unwrap_or_else(|| tag.to_string());
+            let tag = tag.as_str();
             let c = GenericImage::new(name, tag)
                 .with_exposed_port(9200.tcp())
                 .with_wait_for(WaitFor::message_on_stdout("started"))

@@ -1,2 +1,158 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+#
+# The runner fails when a case fails and is not listed here, and when a case
+# is listed here and passes. Each entry: id, dialects (optional; without it the
+# gap covers every dialect), reason.
+- id: arrays/list_index_literal
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
+- id: arrays/list_var_index
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
+- id: arrays/list_index_computed
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
+- id: arrays/size_concatenation
+  dialects: [postgresql]
+  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
+- id: arrays/size_concatenation_null_list
+  dialects: [postgresql]
+  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
+- id: arrays/concatenation_null_list_membership
+  dialects: [postgresql]
+  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
+- id: arrays/size_concatenation_empty_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.22.0. An empty literal operand of + is kept (ARRAY[] fails on PostgreSQL with "cannot determine type of empty array"; a concatenation or refusal elsewhere); SPEC.md drops it.'
+- id: arrays/concatenation_empty_list_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.22.0. An empty literal operand of + is kept (ARRAY[] fails on PostgreSQL with "cannot determine type of empty array"; a concatenation or refusal elsewhere); SPEC.md drops it.'
+- id: arrays/size_concatenation_conditional
+  dialects: [postgresql, mysql]
+  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
+- id: arrays/size_concatenation_conditional_filter_branch
+  dialects: [postgresql, mysql, duckdb]
+  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
+- id: arrays/size_list_of_lists_column
+  dialects: [postgresql, bigquery]
+  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
+- id: arrays/size_list_of_lists_column_empty
+  dialects: [postgresql, bigquery]
+  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
+- id: comprehensions/map_concatenation_membership_null_list
+  dialects: [postgresql, duckdb]
+  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
+- id: comprehensions/filter_concatenation_size_null_list
+  dialects: [postgresql, duckdb]
+  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
+- id: comprehensions/filter_size_over_conditional
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
+- id: comprehensions/filter_size_over_concatenation
+  dialects: [postgresql, mysql, duckdb]
+  reason: 'Suite v0.22.0. Real: no NULL-list guard (T(l)) on the map()/filter() operand or the size() of filter() over a computed list; MySQL also lacks the COALESCE (SPEC.md "NULL lists in a concatenation").'
+- id: comprehensions/map_to_lists_size
+  dialects: [bigquery]
+  reason: 'Suite v0.22.0. Lists of lists: PostgreSQL size() is CARDINALITY (4 for a 2-D [[a,b],[c,d]]), not COALESCE(ARRAY_LENGTH(x, 1), CARDINALITY(x)); BigQuery converts instead of refusing.'
+- id: comprehensions/exists_negated_row_list_null_row
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
+- id: comprehensions/filter_not_equals_missing_key
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
+- id: comprehensions/exists_negated_element_vs_not
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark comprehension text: missing forall(..., (p) IS NOT NULL) filter guard, row failure test r IS NOT NULL, or NOT operand parentheses (SPEC.md "Comprehensions on Spark").'
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.22.0. A JSON list index is not part of the path (PostgreSQL doc->>''labels''[0] is a syntax error); SPEC.md puts it in the path.'
+- id: durations/duration_getMinutes_total
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
+- id: durations/duration_getSeconds_total
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
+- id: durations/duration_getMilliseconds_total
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
+- id: durations/timestamp_difference_getHours
+  dialects: [postgresql, duckdb, bigquery, spark]
+  reason: 'Suite v0.22.0. Duration accessors are written as component EXTRACTs (EXTRACT(MINUTE FROM INTERVAL ''90 MINUTE'') is 30), not totals; MySQL, SQLite and OpenSearch convert instead of refusing (SPEC.md "Duration accessors").'
+- id: json/json_repeated_list_all_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: 'Suite v0.22.0. Real: repeated JSON field product.notes is not guarded for all()/exists()/membership away from the top, so rows 4-7 (NULL notes) are selected (SPEC.md "NULL list columns").'
+- id: json/json_repeated_list_exists_negated_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, opensearch]
+  reason: 'Suite v0.22.0. Real: repeated JSON field product.notes is not guarded for all()/exists()/membership away from the top, so rows 4-7 (NULL notes) are selected (SPEC.md "NULL list columns").'
+- id: json/json_repeated_list_membership_negated_null
+  dialects: [postgresql, sqlite, duckdb, bigquery]
+  reason: 'Suite v0.22.0. Real: repeated JSON field product.notes is not guarded for all()/exists()/membership away from the top, so rows 4-7 (NULL notes) are selected (SPEC.md "NULL list columns").'
+- id: json/json_uint_divided
+  dialects: [postgresql, sqlite, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
+- id: json/json_uint_equals_large
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
+- id: json/json_uint_modulo
+  dialects: [postgresql, sqlite, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. JSON uint values are cast to BIGINT/DOUBLE (or not refused on SQLite/OpenSearch); SPEC.md "JSON uints" asks for exact casts (NUMERIC, UNSIGNED, UBIGINT, DECIMAL(20,0)) and refusals.'
+- id: json/json_list_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: 'Suite v0.22.0. A JSON list index is not part of the path (PostgreSQL doc->>''labels''[0] is a syntax error); SPEC.md puts it in the path.'
+- id: operators/modulo
+  dialects: [sqlite]
+  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
+- id: operators/list_concat_columns_in
+  dialects: [postgresql]
+  reason: 'Suite v0.22.0. Real: PostgreSQL || treats a NULL array as empty, so the unguarded concatenation is not NULL where CEL fails (SPEC.md "NULL lists in a concatenation").'
+- id: operators/int_modulo_negative
+  dialects: [sqlite]
+  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
+- id: operators/int_modulo_by_expression
+  dialects: [sqlite]
+  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
+- id: operators/int_modulo_large
+  dialects: [sqlite]
+  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
+- id: operators/int_modulo_large_in_division
+  dialects: [sqlite]
+  reason: 'Suite v0.22.0. SQLite modulo is MOD(), a REAL (wrong above 2^53); SPEC.md asks for % everywhere.'
+- id: operators/not_operand_of_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. NOT as a comparison operand is not parenthesised (active = NOT adult is a syntax error on MySQL and Spark; OpenSearch active = adult = false).'
+- id: operators/not_operand_of_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: 'Suite v0.22.0. NOT as a comparison operand is not parenthesised (active = NOT adult is a syntax error on MySQL and Spark; OpenSearch active = adult = false).'
+- id: strings/split_limit_rest
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark list index is L[i], which fails under ANSI mode (INVALID_ARRAY_INDEX); SPEC.md asks for get(L, i).'
+- id: timestamps/timestamp_getHours_withTimezone
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getHours_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getFullYear_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getMonth_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getDate_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getDayOfMonth_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getDayOfWeek_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getDayOfYear_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getMinutes_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
+- id: timestamps/timestamp_getSeconds_withTimezone_comparison
+  dialects: [spark]
+  reason: 'Suite v0.22.0. Spark zone accessor uses AT TIME ZONE, which Spark does not have; SPEC.md asks for from_utc_timestamp(ts, zone).'
