@@ -194,6 +194,10 @@ impl SqlDialect for DuckDb {
         true
     }
 
+    fn concat_membership_needs_guard(&self) -> bool {
+        true
+    }
+
     fn json_uint_type(&self) -> Option<&'static str> {
         Some("UBIGINT")
     }

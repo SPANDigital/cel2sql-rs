@@ -216,6 +216,10 @@ impl SqlDialect for BigQuery {
         false
     }
 
+    fn concat_membership_needs_guard(&self) -> bool {
+        true
+    }
+
     fn json_uint_type(&self) -> Option<&'static str> {
         Some("NUMERIC")
     }

@@ -937,6 +937,22 @@ impl Converter {
             self.w(" END");
             return Ok(());
         }
+        // Membership in a concatenation below the top, where the dialect's
+        // form is false for a NULL list (DuckDB's = ANY, BigQuery's IN
+        // UNNEST): guarded by its NULL test.
+        if !top
+            && d.concat_membership_needs_guard()
+            && ast::binary(rhs, op::ADD).is_some()
+            && self.is_array_expression(rhs)
+            && self.has_list_null_test(rhs)
+        {
+            self.w("CASE WHEN ");
+            self.write_list_null_test(rhs)?;
+            self.w(" THEN ");
+            d.write_array_membership(self, &mut write_elem, &mut |c: &mut Converter| c.visit(rhs))?;
+            self.w(" END");
+            return Ok(());
+        }
         // Membership in a native list column below the top, where the
         // dialect's form is false for a NULL list (SPEC.md, "NULL list
         // columns").

@@ -2258,3 +2258,54 @@ fn json_lists_in_concatenations_and_map_transform_scope() {
         "unsupported-dialect-feature"
     );
 }
+
+#[test]
+fn membership_in_a_concatenation_below_the_top_is_guarded() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("doc", Some("list<string>"))
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("notes", "jsonb").repeated().json(true),
+                    FieldSchema::new("sizes", "text").repeated(),
+                ]),
+            )
+            .schema(
+                "people",
+                Schema::new(vec![FieldSchema::new("string_list", "text").repeated()]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    // DuckDB's x = ANY(NULL) is false.
+    assert_eq!(
+        at(Dialect::DuckDb, r#"!("y" in string_list + ["z"])"#),
+        "NOT (CASE WHEN string_list IS NOT NULL THEN 'y' = ANY(string_list || ['z']) END)"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#""y" in string_list + ["z"]"#),
+        "'y' = ANY(string_list || ['z'])"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#"!("y" in product.sizes + ["z"])"#),
+        "NOT (CASE WHEN product.sizes IS NOT NULL THEN 'y' = ANY(product.sizes || ['z']) END)"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#"!("y" in doc.labels + ["z"])"#),
+        "NOT (CASE WHEN (doc->'labels') IS NOT NULL THEN 'y' = ANY(CAST(doc->'labels' AS VARCHAR[]) || ['z']) END)"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, r#"!("y" in ["a"] + ["z"])"#),
+        "NOT ('y' = ANY(['a'] || ['z']))"
+    );
+    // BigQuery: a JSON list may be NULL, a list column may not.
+    assert_eq!(
+        at(Dialect::BigQuery, r#"!("y" in product.notes + ["z"])"#),
+        "NOT (CASE WHEN product.notes IS NOT NULL THEN 'y' IN UNNEST(JSON_VALUE_ARRAY(product.notes) || ['z']) END)"
+    );
+    assert_eq!(
+        at(Dialect::BigQuery, r#"!("y" in string_list + ["z"])"#),
+        "NOT ('y' IN UNNEST(string_list || ['z']))"
+    );
+}

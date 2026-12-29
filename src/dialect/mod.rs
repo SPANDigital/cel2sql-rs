@@ -607,6 +607,13 @@ pub(crate) trait SqlDialect: Sync {
         false
     }
 
+    /// Whether membership in a concatenation below the top is guarded by
+    /// the concatenation's NULL test: its form is false for a NULL list
+    /// (DuckDB's `= ANY`, BigQuery's `IN UNNEST`).
+    fn concat_membership_needs_guard(&self) -> bool {
+        false
+    }
+
     /// `size()` of a native list column, NULL for a NULL list.
     fn write_list_column_length(&self, c: &mut Converter, list: F) -> R {
         self.write_split_length(c, list)
