@@ -1093,6 +1093,13 @@ pub(crate) trait SqlDialect: Sync {
         Err(unsupported("a JSON array as a list", self.as_dyn()))
     }
 
+    /// Whether `==` and `!=` of two columns have a form (SPEC.md, "NULL
+    /// columns"). OpenSearch cannot tell a missing field on either side from
+    /// a value.
+    fn supports_two_column_equality(&self) -> bool {
+        true
+    }
+
     /// Whether a subquery can be a value (`exists_one`, `map`, `filter`).
     fn supports_subquery_expressions(&self) -> bool {
         true

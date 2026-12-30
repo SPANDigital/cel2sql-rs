@@ -3155,3 +3155,133 @@ fn suite_v0_25_0_forms() {
         "unsupported-dialect-feature"
     );
 }
+
+#[test]
+fn suite_v0_26_0_forms() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("labels", None)
+            .schema(
+                "product",
+                Schema::new(vec![
+                    FieldSchema::new("meta", "jsonb").json(true),
+                    FieldSchema::new("tags", "jsonb").json(true).repeated(),
+                ]),
+            )
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("age", "bigint"),
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("mark", "text"),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+
+    // An iteration variable that differs only in case from a name read in
+    // its comprehension takes the first free generated name, which skips
+    // generated names already taken, in any case (Y_2 after y_1).
+    assert_eq!(
+        at(
+            Dialect::PostgreSql,
+            r#"["a"].exists(y, ["b"].exists(Y, Y == y)) && ["c"].exists(Y, labels.exists(y, y == Y))"#
+        ),
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS y WHERE EXISTS (SELECT 1 FROM UNNEST(ARRAY['b']) AS Y_1 WHERE Y_1 = y)) AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['c']) AS Y WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS y_2 WHERE y_2 = Y))"
+    );
+    // Declared variable names are taken, in any case.
+    let declared = opts(Dialect::PostgreSql).variables(["age", "AGE_1"]);
+    assert_eq!(
+        convert(r#"labels.exists(AGE, AGE == "x" || age > 40)"#, &declared).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS AGE_2 WHERE AGE_2 = 'x' OR age > 40)"
+    );
+    // Where the other name is not read inside, or is the same name, which
+    // CEL hides, nothing is renamed.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"["a"].exists(X, labels.exists(x, x == "z")) && ["a"].exists(x, ["b"].exists(x, x == "b"))"#
+        ),
+        "exists(array('a'), X -> exists(from_json(labels, 'ARRAY<STRING>'), x -> x = 'z')) AND exists(array('a'), x -> exists(array('b'), x -> x = 'b'))"
+    );
+
+    // OpenSearch refuses == and != of two columns wherever they are; an
+    // operand that is any other expression is not a column.
+    for cel in ["name == mark", "name != mark", "!(name == mark)"] {
+        assert_eq!(
+            convert(cel, &opts(Dialect::OpenSearch)).unwrap_err().kind(),
+            "unsupported-dialect-feature",
+            "{cel}"
+        );
+    }
+    assert_eq!(at(Dialect::OpenSearch, r#"name != "x""#), "NOT name = 'x'");
+
+    // exists_one() over a list of scalars whose predicate compares the
+    // element with a dyn value takes the form of a list of objects (no case
+    // covers it).
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            "product.tags.exists_one(t, t == product.meta.brand)"
+        ),
+        "CASE WHEN forall(from_json(product.tags, 'ARRAY<STRING>'), t -> (CASE WHEN t IS NULL OR schema_of_variant(variant_get(parse_json(product.meta), '$.brand')) = 'VOID' THEN t IS NULL AND schema_of_variant(variant_get(parse_json(product.meta), '$.brand')) = 'VOID' ELSE t = get_json_object(product.meta, '$.brand') END) IS NOT NULL) THEN array_size(filter(from_json(product.tags, 'ARRAY<STRING>'), t -> CASE WHEN t IS NULL OR schema_of_variant(variant_get(parse_json(product.meta), '$.brand')) = 'VOID' THEN t IS NULL AND schema_of_variant(variant_get(parse_json(product.meta), '$.brand')) = 'VOID' ELSE t = get_json_object(product.meta, '$.brand') END)) = 1 END"
+    );
+    assert!(
+        at(
+            Dialect::Sqlite,
+            "product.tags.exists_one(t, t == product.meta.brand)"
+        )
+        .starts_with("(SELECT CASE WHEN COUNT(*) = COUNT(")
+    );
+
+    // One JSON path on SQLite and Spark, an index into a nested list too.
+    assert_eq!(
+        at(Dialect::Sqlite, r#"product.meta.a.b[0] == "x""#),
+        "json_extract(product.meta, '$.a.b[0]') = 'x'"
+    );
+    assert_eq!(
+        at(Dialect::Spark, r#"product.meta.a.b[0] == "x""#),
+        "get_json_object(product.meta, '$.a.b[0]') = 'x'"
+    );
+
+    // BigQuery indexes every list with SAFE_OFFSET.
+    assert_eq!(
+        at(Dialect::BigQuery, r#"["a", "b"][1] == name"#),
+        "['a', 'b'][SAFE_OFFSET(1)] = name"
+    );
+}
+
+#[test]
+fn case_renaming_is_linear() {
+    // A long expression full of names that differ only in case, with
+    // comprehensions nested as deep as allowed: each node is read by at most
+    // as many comprehensions as enclose it.
+    const TERMS: usize = 2000;
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(|| {
+            let options = Options::new()
+                .dialect(Dialect::PostgreSql)
+                .json_variable("labels", None)
+                .max_depth(usize::MAX)
+                .max_output_length(usize::MAX);
+            let pred = (0..TERMS)
+                .map(|i| format!(r#"(z == "v{i}" || Z == "w{i}")"#))
+                .collect::<Vec<_>>()
+                .join(" && ");
+            let cel =
+                format!(r#"["a"].exists(Z, ["b"].exists(Y, labels.exists(z, {pred} && y == Y)))"#);
+            let start = std::time::Instant::now();
+            let sql = convert(&cel, &options).unwrap();
+            assert!(sql.contains("AS z_1 WHERE"), "{}", &sql[..300]);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "{:?}",
+                start.elapsed()
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

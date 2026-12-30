@@ -495,6 +495,20 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        // One path: json_extract of a key holding a string gives its text,
+        // which an outer json_extract would read as JSON (SPEC.md, "JSON
+        // lists").
+        c.w("json_extract(");
+        base(c)?;
+        c.w(&format!(", '$.{}')", json_path(keys)));
+        Ok(())
+    }
+
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        self.write_json_path(c, base, keys)
+    }
+
     fn write_json_field_access(
         &self,
         c: &mut Converter,
@@ -561,15 +575,12 @@ impl SqlDialect for Sqlite {
         keys: &[String],
         _is_jsonb: bool,
     ) -> R {
-        // json_type of the last key: 'null' for a JSON null, NULL if missing.
-        let (last, init) = keys.split_last().expect("at least one key");
+        // json_type of the path: 'null' for a JSON null, NULL if missing. One
+        // path, since json_extract of a key holding a string gives its text,
+        // which an outer call would read as JSON.
         c.w("json_type(");
-        if init.is_empty() {
-            base(c)?;
-        } else {
-            self.write_json_path_as_json(c, base, init)?;
-        }
-        c.w(&format!(", '$.{}') = 'null'", last.replace('\'', "''")));
+        base(c)?;
+        c.w(&format!(", '$.{}') = 'null'", json_path(keys)));
         Ok(())
     }
 
@@ -840,4 +851,12 @@ impl SqlDialect for Sqlite {
     fn supports_jsonb(&self) -> bool {
         false
     }
+}
+
+/// The keys of a JSON path, joined by `.`, each quoted for a string literal.
+fn json_path(keys: &[String]) -> String {
+    keys.iter()
+        .map(|k| k.replace('\'', "''"))
+        .collect::<Vec<_>>()
+        .join(".")
 }

@@ -688,6 +688,12 @@ impl SqlDialect for OpenSearch {
         false
     }
 
+    fn supports_two_column_equality(&self) -> bool {
+        // NOT name = mark selects a document with neither field, where CEL's
+        // null != null is false (3.5.0).
+        false
+    }
+
     fn write_array_subquery_open(&self, c: &mut Converter) {
         c.w("(SELECT ");
     }

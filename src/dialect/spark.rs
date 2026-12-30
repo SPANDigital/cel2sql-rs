@@ -491,6 +491,25 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        // One path: get_json_object of a key holding a string gives its text,
+        // which an outer get_json_object would read as JSON (SPEC.md, "JSON
+        // lists").
+        let path = keys
+            .iter()
+            .map(|k| k.replace('\'', "''"))
+            .collect::<Vec<_>>()
+            .join(".");
+        c.w("get_json_object(");
+        base(c)?;
+        c.w(&format!(", '$.{path}')"));
+        Ok(())
+    }
+
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+        self.write_json_path(c, base, keys)
+    }
+
     fn write_json_field_access(
         &self,
         c: &mut Converter,
