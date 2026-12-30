@@ -328,7 +328,7 @@ impl SqlDialect for BigQuery {
 
     fn write_list_index(&self, c: &mut Converter, array: F, index: F) -> R {
         array(c)?;
-        c.w("[OFFSET(");
+        c.w("[SAFE_OFFSET(");
         index(c)?;
         c.w(")]");
         Ok(())
@@ -336,7 +336,7 @@ impl SqlDialect for BigQuery {
 
     fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R {
         array(c)?;
-        c.w(&format!("[OFFSET({index})]"));
+        c.w(&format!("[SAFE_OFFSET({index})]"));
         Ok(())
     }
 

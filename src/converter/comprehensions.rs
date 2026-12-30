@@ -325,6 +325,62 @@ impl Converter {
             && self.has_list_null_test(source)
     }
 
+    /// Whether the predicate of `exists()`, `all()` or `exists_one()` is
+    /// NULL where CEL fails on an element, so that the comprehension takes
+    /// the forms of a list of objects (SPEC.md, "Elements that lack a
+    /// field"): it reads a field of an element of a list held in JSON, or,
+    /// over a list of scalars, compares the element with a `dyn` value.
+    fn predicate_null_where_cel_fails(
+        &self,
+        source: &IdedExpr,
+        var: &str,
+        pred: &IdedExpr,
+    ) -> bool {
+        if reads_field_of(var, &[pred]) {
+            return self.json_array_source(source, false).is_some();
+        }
+        // Elements that are objects or rows are not values that can be null.
+        let scalar_elements = self.json_object_array_is_jsonb(source).is_none()
+            && self
+                .object_path_field(source)
+                .is_none_or(|f| !f.repeated || f.schema.is_empty());
+        scalar_elements && self.compares_with_dyn_value(var, pred)
+    }
+
+    /// Whether `e` compares `var` with a `dyn` value by `==` or `!=`, outside
+    /// any comprehension inside `e` (each of those decides for itself), so
+    /// that every node is read once for its nearest comprehension.
+    fn compares_with_dyn_value(&self, var: &str, e: &IdedExpr) -> bool {
+        use cel::common::ast::Expr;
+        match &e.expr {
+            Expr::Comprehension(_) => false,
+            Expr::Call(c) => {
+                if (c.func_name == ast::op::EQUALS || c.func_name == ast::op::NOT_EQUALS)
+                    && c.target.is_none()
+                    && c.args.len() == 2
+                {
+                    let (a, b) = (&c.args[0], &c.args[1]);
+                    if (ast::ident(a) == Some(var) && self.is_dyn_value(b))
+                        || (ast::ident(b) == Some(var) && self.is_dyn_value(a))
+                    {
+                        return true;
+                    }
+                }
+                c.target
+                    .iter()
+                    .map(|t| &**t)
+                    .chain(c.args.iter())
+                    .any(|x| self.compares_with_dyn_value(var, x))
+            }
+            Expr::Select(s) => self.compares_with_dyn_value(var, &s.operand),
+            Expr::List(l) => l
+                .elements
+                .iter()
+                .any(|x| self.compares_with_dyn_value(var, x)),
+            _ => false,
+        }
+    }
+
     /// `exists()` or `all()` (SPEC.md, "Missing keys and JSON null").
     ///
     /// At the top, `exists()` is `EXISTS (... WHERE p)` and `all()` is `NOT
@@ -345,8 +401,7 @@ impl Converter {
         let d = self.d;
         let (source, var) = (comp.range, comp.var);
         let pred = comp.pred.expect("exists/all have a predicate");
-        let objects =
-            reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+        let objects = self.predicate_null_where_cel_fails(source, var, pred);
         let any_of = objects && (is_all || !top);
         let guarded = (is_all || !top) && self.has_null_list_guard(source);
         let parens = under_not && (any_of || guarded);
@@ -419,8 +474,7 @@ impl Converter {
     ) -> R {
         let (source, var) = (comp.range, comp.var);
         let pred = comp.pred.expect("exists_one has a predicate");
-        let objects =
-            reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+        let objects = self.predicate_null_where_cel_fails(source, var, pred);
         let guarded = !top && self.has_null_list_guard(source);
         // `(SELECT COUNT(*) ...) = 1` is parenthesized under NOT when guarded,
         // and as an operand of a comparison when not (the guard's CASE ... END
@@ -601,8 +655,7 @@ impl Converter {
             }
             CompKind::ExistsOne => {
                 let pred = comp.pred.expect("exists_one has a predicate");
-                let objects =
-                    reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+                let objects = self.predicate_null_where_cel_fails(source, var, pred);
                 // `array_size(...) = 1` is parenthesized under NOT and as an
                 // operand of a comparison.
                 let parens = under_not || operand;

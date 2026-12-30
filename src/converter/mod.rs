@@ -22,6 +22,7 @@
 
 mod comprehensions;
 mod json;
+mod names;
 mod negation;
 mod null_lists;
 mod strings;
@@ -133,8 +134,10 @@ pub(crate) struct Converter {
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
-    /// The number of failure tests written (`write_failure_test`), to tell
-    /// whether a Spark `filter()` predicate has one.
+    /// The number of failure tests written (`write_failure_test`), and of
+    /// JSON-null forms that are NULL where a value is missing (the two-values
+    /// form, `AND e IS NOT NULL`), to tell whether a Spark `filter()`
+    /// predicate can fail.
     failure_tests: usize,
     /// `has_list_null_test` by (node id, iteration variables in scope).
     list_null_memo: RefCell<HashMap<(u64, usize), bool>>,
@@ -213,6 +216,10 @@ impl Converter {
         if self.opts.variables.is_empty() {
             self.expression_names = self.free_names(root);
         }
+        // An iteration variable that differs only in case from a name read
+        // inside its comprehension takes a generated name.
+        let renamed = self.rename_case_collisions(root);
+        let root = renamed.as_ref().unwrap_or(root);
         self.mark_whole(root);
         self.mark_top(root);
         self.visit_predicate(root)?;
@@ -684,6 +691,17 @@ impl Converter {
 
         if f == op::EQUALS || f == op::NOT_EQUALS {
             let is_not = f == op::NOT_EQUALS;
+            // Two columns, where the dialect has no form for them (SPEC.md,
+            // "NULL columns").
+            if !self.d.supports_two_column_equality()
+                && self.is_null_column(lhs)
+                && self.is_null_column(rhs)
+            {
+                return Err(Error::UnsupportedDialectFeature(format!(
+                    "{} has no form for == or != of two columns that may be missing",
+                    self.d.display_name()
+                )));
+            }
             // NULL comparisons.
             for (operand, other) in [(lhs, rhs), (rhs, lhs)] {
                 if ast::is_null_literal(other) {
@@ -1019,6 +1037,9 @@ impl Converter {
         let Some((e, right)) = other else {
             return Ok(());
         };
+        // NULL where `e` is missing: a predicate that can fail (SPEC.md,
+        // "Comprehensions on Spark").
+        self.failure_tests += 1;
         self.w(" AND ");
         self.write_comparison_operand(e, value, false, Some(f), right)?;
         self.w(" IS NOT NULL");
@@ -1028,7 +1049,7 @@ impl Converter {
     /// Whether `e` is a `dyn` value, which may be JSON null or missing: a
     /// field of a JSON value, or an element of a JSON list whose type says
     /// nothing of its elements, read by an index.
-    fn is_dyn_value(&self, e: &IdedExpr) -> bool {
+    pub(super) fn is_dyn_value(&self, e: &IdedExpr) -> bool {
         self.is_json_text_access(e) || self.is_untyped_json_list_index(e)
     }
 
@@ -1080,6 +1101,9 @@ impl Converter {
         let sql_op = sql_comparison(f)
             .ok_or_else(|| Error::UnsupportedExpression(format!("unsupported operator {f}")))?;
         let is_ne = f == op::NOT_EQUALS;
+        // NULL where a `dyn` value is missing: a predicate that can fail
+        // (SPEC.md, "Comprehensions on Spark").
+        self.failure_tests += 1;
         self.deeper(|c| {
             c.w("CASE WHEN ");
             c.write_value_null_test(lhs, f, false, rhs)?;
