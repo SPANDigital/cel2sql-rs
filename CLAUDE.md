@@ -24,7 +24,9 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   NULL test of a list, concatenations, lists of lists), `mod.rs` (dispatch,
   logical operators, comparisons, `in`, arithmetic, fields, indexes,
   literals), `types.rs` (type inference without a checker: boolean, bytes,
-  NULL columns, list columns), `json.rs`, `strings.rs` (methods, functions,
+  NULL columns, list columns), `json.rs`, `names.rs` (iteration variables
+  renamed where they differ only in case from a name they read),
+  `strings.rs` (methods, functions,
   `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs` (subqueries,
   or higher-order functions where `SqlDialect::comprehensions_as_lambdas`:
   Spark's `exists(L, x -> p)`, `forall`, `array_size(filter(...)) = 1`,
@@ -79,18 +81,34 @@ and Python's schema-based decisions (`_converter.py`):
   and JSON variables, or without declared names the expression's own free
   names, `expression_names`, never every schema field) or an enclosing
   iteration variable (`shadows_iteration_variable`), compared without
-  regard to ASCII case. `==`/`!=` of an
+  regard to ASCII case. An iteration variable that differs only in case
+  from a name read inside its comprehension (an outer iteration variable or
+  an environment variable) is renamed before conversion to the first free
+  `name_N` (`converter/names.rs`, `rename_case_collisions`: a first pass
+  looks for two spellings of one name and nearly always finds none; the
+  renaming stops below the comprehension nesting limit, so each node is read
+  by at most that many comprehensions). `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
   Beside an operand that may fail (`may_fail`: not a literal, a column or a
   `dyn` value) the JSON-null branch adds `AND e IS NOT NULL`
-  (`write_present_test`). Two values that can be null, a `dyn` value
+  (`write_present_test`). Over a list of scalars whose predicate compares
+  the element with a `dyn` value, `exists()`/`all()`/`exists_one()` take
+  the forms of a list of objects (`predicate_null_where_cel_fails`,
+  `compares_with_dyn_value`, which stops at an inner comprehension). Two
+  values that can be null, a `dyn` value
   (`is_dyn_value`) beside another or a column, take `CASE WHEN Na OR Nb
   THEN [NOT (]Na AND Nb[)] ELSE a op b END` wherever they are
   (`two_values_can_be_null`, `write_two_values_comparison`); there Spark's
   null test is `schema_of_variant(...) = 'VOID'`
   (`Converter::two_values_null_test`).
   An untyped repeated JSON column in a concatenation is refused like `dyn`.
+  SQLite and Spark read a path of several keys as one path argument
+  (`json_extract(x, '$.a.b')`, `json_type(x, '$.a.b')`,
+  `get_json_object(x, '$.a.b')`), never nested: a nested call reads the
+  text of a JSON string as JSON. BigQuery indexes lists with `SAFE_OFFSET`.
+  OpenSearch refuses `==`/`!=` of two columns
+  (`SqlDialect::supports_two_column_equality`).
 - `+` (`may_give_string`): concatenation where an operand may give a
   string, a column declared with a text type (`schema::is_text_type`, the
   suite's text family) and a JSON value declared
@@ -175,7 +193,9 @@ and Python's schema-based decisions (`_converter.py`):
   (`has_failure_test`, `write_failure_test`; SPEC.md, "The other
   operand"); a field of a row element is tested on the row, `r IS NOT
   NULL` (`row_element_of_field`). A `filter()` whose predicate wrote a
-  failure test (`failure_tests`) or reads a JSON object field is one pass
+  failure test or a JSON-null form that is NULL where a value is missing
+  (the two-values form, `AND e IS NOT NULL`; all counted in
+  `failure_tests`) or reads a JSON object field is one pass
   of `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p
   WHEN TRUE ... END)`: `filter(L, x -> p)` is written once and its `L` and
   `p` moved into the `aggregate()` (`spark_element_type` gives `T`), so the

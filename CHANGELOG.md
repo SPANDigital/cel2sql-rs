@@ -6,6 +6,33 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.26.0 (601 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 71 failing units
+  in 30 cases, all fixed below.
+- **SQL text change:** an iteration variable that differs only in ASCII
+  case from a name read inside its comprehension (an outer iteration
+  variable or an environment variable) is written as the first free
+  generated name, `y_1`, `y_2`, ..., on every dialect:
+  `["x"].exists(Y, doc.labels.exists(y, y == Y))` is `... AS y_1 WHERE
+  y_1 = Y` on PostgreSQL, where `AS y(y)` hid the outer `Y`.
+- **SQL text change:** BigQuery indexes every list with `SAFE_OFFSET`,
+  NULL past the end where `OFFSET` aborted the query.
+- **SQL text change:** SQLite and Spark read a JSON path of several keys
+  as one path, `json_extract(x, '$.a.b')`, `json_type(x, '$.a.b')` and
+  `get_json_object(x, '$.a.b')`; the nested calls read a JSON string's text
+  as JSON.
+- **SQL text change:** over a list of scalars whose predicate compares the
+  element with a `dyn` value, `exists()` away from the top is `TRUE IN
+  (SELECT p ...)`, `all()` is `FALSE NOT IN (SELECT p ...)`, and
+  `exists_one()` takes the form of a list of objects (on Spark too).
+- **SQL text change:** on Spark, a `filter()` whose predicate holds the
+  two-values JSON-null form, or the JSON-null form beside an operand that
+  may fail, is the single-pass `aggregate()`.
+- OpenSearch refuses `==` and `!=` of two columns with
+  `unsupported-dialect-feature`.
+
 ## [0.10.0] - 2026-12-30
 
 ### Changed
