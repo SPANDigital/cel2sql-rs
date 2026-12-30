@@ -755,8 +755,9 @@ impl Converter {
                 }
             }
             // A column whose NULL is CEL's null compared with a literal or
-            // another column: != everywhere, == below the top, null-safe
-            // (SPEC.md, "NULL columns").
+            // another column: != everywhere, == below the top, and == of two
+            // columns or elements at the top too, null-safe (SPEC.md, "NULL
+            // columns").
             if self.null_safe_operands(lhs, rhs) {
                 let d = self.d;
                 let mut write_lhs =
@@ -769,7 +770,7 @@ impl Converter {
                 let below = if d.null_safe_eq_in_case_condition_only() {
                     self.case_conditions.contains(&e.id)
                 } else {
-                    !top
+                    !top || (self.is_null_column(lhs) && self.is_null_column(rhs))
                 };
                 if below {
                     return d.write_null_safe_eq(self, &mut write_lhs, &mut write_rhs);

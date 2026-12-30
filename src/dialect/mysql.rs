@@ -927,6 +927,11 @@ impl SqlDialect for MySql {
         64
     }
 
+    /// MySQL's limit for an alias, as documented (Identifier Length Limits).
+    fn generated_name_limit(&self) -> usize {
+        256
+    }
+
     fn validate_field_name(&self, name: &str) -> R {
         util::validate_sql_field_name(name, RESERVED, "MySQL", 64)
     }

@@ -8,7 +8,11 @@
 //! would hide the outer `Y`. Such a variable is renamed, before conversion,
 //! to the first free generated name, `y_1`, `y_2`, ...: one that equals,
 //! ignoring ASCII case, no variable of the environment, no iteration variable
-//! of the expression and no name generated before it.
+//! of the expression and no name generated before it. A variable written with
+//! a column name (`Options::column_alias`) is that name, compared ignoring
+//! case and exactly too. A generated name longer than the dialect's limit
+//! (`SqlDialect::generated_name_limit`) has its base truncated to leave room
+//! for the suffix.
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,7 +47,14 @@ impl Converter {
             }
             _ => {}
         });
-        if spellings.values().all(|s| s.len() < 2) {
+        // A variable written with a column name (Options::column_alias) is
+        // that name in SQL, compared ignoring case and exactly too.
+        let alias_taken = self
+            .opts
+            .column_aliases
+            .iter()
+            .any(|(_, column)| iter_vars.contains(&column.to_ascii_lowercase()));
+        if !alias_taken && spellings.values().all(|s| s.len() < 2) {
             return None;
         }
         let mut renamed = root.clone();
@@ -76,15 +87,23 @@ impl Converter {
             let var = c.iter_var.clone();
             let mut bound = vec![var.as_str(), c.accu_var.as_str()];
             bound.extend(c.iter_var2.as_deref());
-            let reads_other_spelling =
-                [&c.loop_cond, &c.loop_step, &c.result]
-                    .into_iter()
-                    .any(|body| {
-                        reads_free(body, &bound, &|n| n != var && n.eq_ignore_ascii_case(&var))
-                    });
+            // A name read free is another spelling of `var`, or written
+            // with a column name that is `var` ignoring case.
+            let collides = |n: &str| {
+                (n != var && n.eq_ignore_ascii_case(&var))
+                    || self
+                        .opts
+                        .column_aliases
+                        .iter()
+                        .any(|(a, column)| a == n && column.eq_ignore_ascii_case(&var))
+            };
+            let reads_other_spelling = [&c.loop_cond, &c.loop_step, &c.result]
+                .into_iter()
+                .any(|body| reads_free(body, &bound, &collides));
             if reads_other_spelling {
+                let limit = self.d.generated_name_limit();
                 let name = (1..)
-                    .map(|n| format!("{var}_{n}"))
+                    .map(|n| generated_name(&var, n, limit))
                     .find(|g| {
                         let lower = g.to_ascii_lowercase();
                         !self.names_environment_variable(g)
@@ -106,6 +125,22 @@ impl Converter {
             self.rename_in(child, depth + 1, inner, iter_vars, generated, changed);
         }
     }
+}
+
+/// `{var}_{n}`, its base truncated so that the whole is at most `limit`
+/// bytes (0 for no limit). A CEL identifier is ASCII; the cut is made at a
+/// character all the same.
+fn generated_name(var: &str, n: usize, limit: usize) -> String {
+    let suffix = format!("_{n}");
+    let mut base = var;
+    if limit > 0 && var.len() + suffix.len() > limit {
+        let mut end = limit.saturating_sub(suffix.len()).max(1).min(var.len());
+        while !var.is_char_boundary(end) {
+            end -= 1;
+        }
+        base = &var[..end];
+    }
+    format!("{base}{suffix}")
 }
 
 /// Calls `f` on every node of `root`, with an explicit stack.

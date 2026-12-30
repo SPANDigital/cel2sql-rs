@@ -3188,7 +3188,7 @@ fn suite_v0_26_0_forms() {
             Dialect::PostgreSql,
             r#"["a"].exists(y, ["b"].exists(Y, Y == y)) && ["c"].exists(Y, labels.exists(y, y == Y))"#
         ),
-        "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS y WHERE EXISTS (SELECT 1 FROM UNNEST(ARRAY['b']) AS Y_1 WHERE Y_1 = y)) AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['c']) AS Y WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS y_2 WHERE y_2 = Y))"
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS y WHERE EXISTS (SELECT 1 FROM UNNEST(ARRAY['b']) AS Y_1 WHERE Y_1 IS NOT DISTINCT FROM y)) AND EXISTS (SELECT 1 FROM UNNEST(ARRAY['c']) AS Y WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS y_2 WHERE y_2 IS NOT DISTINCT FROM Y))"
     );
     // Declared variable names are taken, in any case.
     let declared = opts(Dialect::PostgreSql).variables(["age", "AGE_1"]);
@@ -3249,6 +3249,128 @@ fn suite_v0_26_0_forms() {
     assert_eq!(
         at(Dialect::BigQuery, r#"["a", "b"][1] == name"#),
         "['a', 'b'][SAFE_OFFSET(1)] = name"
+    );
+}
+
+#[test]
+fn suite_v0_27_0_forms() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("labels", None)
+            .schema(
+                "people",
+                Schema::new(vec![
+                    FieldSchema::new("age", "bigint"),
+                    FieldSchema::new("adult", "boolean"),
+                    FieldSchema::new("name", "text"),
+                    FieldSchema::new("mark", "text"),
+                    FieldSchema::new("string_list", "text")
+                        .repeated()
+                        .element_type("text"),
+                ]),
+            )
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+
+    // A generated name longer than the dialect's limit has its base
+    // truncated to leave room for its suffix, and a truncated name must still
+    // be free: PostgreSQL 63 bytes, MySQL 256, BigQuery 300, none on SQLite,
+    // DuckDB and Spark.
+    let long = |n: usize| "l".repeat(n);
+    let cel = |inner: &str| {
+        let taken = &inner[..inner.len().min(61)];
+        format!(
+            r#"["x"].exists({outer}, ["q"].exists({taken}_1, labels.exists({inner}, {inner} == {outer})))"#,
+            outer = inner.to_ascii_uppercase(),
+        )
+    };
+    let pg = at(Dialect::PostgreSql, &cel(&long(62)));
+    assert!(pg.contains(&format!(" AS {}_2 WHERE", long(61))), "{pg}");
+    for (dialect, limit) in [
+        (Dialect::MySql, Some(256)),
+        (Dialect::BigQuery, Some(300)),
+        (Dialect::Sqlite, None),
+        (Dialect::DuckDb, None),
+        (Dialect::Spark, None),
+    ] {
+        let name = long(400);
+        let sql = at(dialect, &cel(&name));
+        let expected = match limit {
+            Some(limit) => format!("{}_1", long(limit - 2)),
+            None => format!("{name}_1"),
+        };
+        assert!(sql.contains(&format!("{expected} ")), "{dialect:?}: {sql}");
+        assert!(!sql.contains(&format!("{expected}l")), "{dialect:?}: {sql}");
+    }
+
+    // A variable written with a column name (column_alias) is that name in
+    // SQL: an iteration variable equal to it, exactly or ignoring case, is
+    // renamed, and generated names skip it.
+    for column in ["usr_name", "USR_NAME"] {
+        let options = opts(Dialect::PostgreSql).column_alias("name", column);
+        assert_eq!(
+            convert("string_list.exists(usr_name, usr_name == name)", &options).unwrap(),
+            format!(
+                "EXISTS (SELECT 1 FROM UNNEST(string_list) AS usr_name_1 WHERE usr_name_1 IS NOT DISTINCT FROM {column})"
+            )
+        );
+    }
+    let options = opts(Dialect::PostgreSql).column_alias("mark", "Y_1");
+    assert_eq!(
+        convert(
+            r#"["c"].exists(Y, labels.exists(y, y == Y && mark == "m"))"#,
+            &options
+        )
+        .unwrap(),
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY['c']) AS Y WHERE EXISTS (SELECT 1 FROM jsonb_array_elements_text(labels) AS y_2 WHERE y_2 IS NOT DISTINCT FROM Y AND Y_1 = 'm'))"
+    );
+    // With declared variables, every aliased column name is taken.
+    let options = opts(Dialect::PostgreSql)
+        .variables(["labels", "people"])
+        .column_alias("unused", "y_1");
+    assert!(
+        convert(r#"["c"].exists(Y, labels.exists(y, y == Y))"#, &options)
+            .unwrap()
+            .contains("AS y_2 WHERE y_2 IS NOT DISTINCT FROM Y"),
+    );
+
+    // == of two columns or elements is null-safe at the top; beside a
+    // literal it keeps =.
+    assert_eq!(
+        at(Dialect::DuckDb, "name == mark && age == 1"),
+        "name IS NOT DISTINCT FROM mark AND age = 1"
+    );
+    assert_eq!(
+        at(Dialect::Spark, "string_list.exists(x, x == name)"),
+        "exists(string_list, x -> x <=> name)"
+    );
+
+    // Spark: filter(), the filter of a three-argument map() and the count
+    // of exists_one() keep plain filter() only where the predicate cannot be
+    // NULL where CEL fails.
+    assert_eq!(
+        at(
+            Dialect::Spark,
+            r#"size(string_list.filter(x, x == name || !(x != "a") && true)) == 1"#
+        ),
+        "array_size(filter(string_list, x -> x <=> name OR NOT (NOT (x <=> 'a')) AND TRUE)) = 1"
+    );
+    assert_eq!(
+        at(Dialect::Spark, r#"string_list.map(x, adult, x + "!")"#),
+        "transform(aggregate(string_list, CAST(array() AS ARRAY<STRING>), (__result__, x) -> CASE adult WHEN TRUE THEN concat(__result__, array(x)) WHEN FALSE THEN __result__ END), x -> concat(x, '!'))"
+    );
+    assert_eq!(
+        at(Dialect::Spark, r#"string_list.map(x, x == "a", x + "!")"#),
+        "transform(filter(string_list, x -> x = 'a'), x -> concat(x, '!'))"
+    );
+    assert_eq!(
+        at(Dialect::Spark, "string_list.exists_one(x, adult)"),
+        "CASE WHEN forall(string_list, x -> (adult) IS NOT NULL) THEN array_size(filter(string_list, x -> adult)) = 1 END"
+    );
+    assert_eq!(
+        at(Dialect::Spark, "string_list.exists_one(x, x == name)"),
+        "array_size(filter(string_list, x -> x <=> name)) = 1"
     );
 }
 
