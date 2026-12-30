@@ -822,6 +822,11 @@ impl SqlDialect for Spark {
         MAX_IDENTIFIER_LENGTH
     }
 
+    /// None: Spark 3.5.3 and 4.3.0 took lambda names of 1,000 characters.
+    fn generated_name_limit(&self) -> usize {
+        0
+    }
+
     fn validate_field_name(&self, name: &str) -> R {
         util::validate_sql_field_name(name, RESERVED, "Spark SQL", MAX_IDENTIFIER_LENGTH)
     }

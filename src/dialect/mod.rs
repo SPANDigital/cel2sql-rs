@@ -1124,8 +1124,15 @@ pub(crate) trait SqlDialect: Sync {
 
     // --- Validation ---
 
-    #[allow(dead_code)] // Part of the dialect description; not read by the converter.
+    /// The longest identifier, in bytes; 0 for no limit.
     fn max_identifier_length(&self) -> usize;
+
+    /// The longest generated name of an iteration variable, an alias, in
+    /// bytes; 0 for no limit (SPEC.md, "JSON lists"): the base of a longer
+    /// one is truncated to leave room for its suffix.
+    fn generated_name_limit(&self) -> usize {
+        self.max_identifier_length()
+    }
 
     /// Validates a field name (a JSON key or a nested field).
     fn validate_field_name(&self, name: &str) -> R {

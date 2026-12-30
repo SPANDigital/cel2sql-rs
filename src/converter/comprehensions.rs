@@ -6,7 +6,7 @@ use cel::common::ast::LiteralValue;
 use std::rc::Rc;
 
 use super::{Converter, MAX_COMPREHENSION_DEPTH};
-use crate::ast::{self, Comp, CompKind};
+use crate::ast::{self, Comp, CompKind, op};
 use crate::dialect::R;
 use crate::error::Error;
 
@@ -230,6 +230,7 @@ impl Converter {
             return self.expression_names.contains(&name.to_ascii_lowercase());
         }
         self.opts.variables.iter().any(|v| same(v))
+            || self.opts.column_aliases.iter().any(|(_, c)| same(c))
     }
 
     /// Whether the iteration variable `name`, bound by the innermost
@@ -345,6 +346,51 @@ impl Converter {
                 .object_path_field(source)
                 .is_none_or(|f| !f.repeated || f.schema.is_empty());
         scalar_elements && self.compares_with_dyn_value(var, pred)
+    }
+
+    /// Whether the predicate `pred` of a Spark `filter()` or `exists_one()`
+    /// can be NULL where CEL fails (SPEC.md, "Comprehensions on Spark", "A
+    /// predicate that can be NULL where CEL fails"). It cannot only where it
+    /// is built of boolean literals, `==` and `!=` whose operands are each a
+    /// literal, a column or an element (`var`, its own iteration variable,
+    /// or that of any comprehension around it), and `!`, `&&` and `||` of
+    /// these.
+    /// Decided by the form, with an explicit stack; it stops at the first
+    /// node of another kind, so no node below a comparison is read.
+    fn predicate_can_be_null(&self, var: &str, pred: &IdedExpr) -> bool {
+        let operand_ok = |e: &IdedExpr| {
+            if ast::literal(e).is_some() {
+                return true;
+            }
+            if ast::has_test(e).is_some() {
+                return false;
+            }
+            if let Some(name) = ast::ident(e) {
+                if name == var || self.is_comprehension_var(name) {
+                    return true;
+                }
+            }
+            self.is_null_column(e)
+        };
+        let mut stack = vec![pred];
+        while let Some(e) = stack.pop() {
+            if matches!(ast::literal(e), Some(LiteralValue::Boolean(_))) {
+                continue;
+            }
+            match ast::call(e) {
+                Some((f, None, args))
+                    if (f == op::LOGICAL_AND || f == op::LOGICAL_OR || f == op::LOGICAL_NOT) =>
+                {
+                    stack.extend(args.iter());
+                }
+                Some((f, None, [a, b]))
+                    if (f == op::EQUALS || f == op::NOT_EQUALS)
+                        && operand_ok(a)
+                        && operand_ok(b) => {}
+                _ => return true,
+            }
+        }
+        false
     }
 
     /// Whether `e` compares `var` with a `dyn` value by `==` or `!=`, outside
@@ -553,11 +599,13 @@ impl Converter {
     /// p)`, `p` never at the top. Both are NULL for a NULL list and take no
     /// list guard. `exists_one()` is `array_size(filter(L, x -> p)) = 1`,
     /// with no list guard either: `array_size()` of a NULL array is NULL
-    /// (`size()` would be -1 without ANSI mode). Over a list of objects whose
-    /// predicate reads a field of the element it is `CASE WHEN forall(L, x ->
-    /// (p) IS NOT NULL) THEN ... END` wherever it is. `map()` is `transform(L, x -> e)`
-    /// (`transform(filter(L, x -> p), x -> e)` with a filter) and `filter()`
-    /// is `filter(L, x -> p)`.
+    /// (`size()` would be -1 without ANSI mode). Where its predicate can be
+    /// NULL where CEL fails, by the rule of `filter()`, it is `CASE WHEN
+    /// forall(L, x -> (p) IS NOT NULL) THEN ... END` wherever it is. `map()`
+    /// is `transform(L, x -> e)` (`transform(filter(L, x -> p), x -> e)` with
+    /// a filter) and `filter()`
+    /// is `filter(L, x -> p)`, each filter `aggregate()` where `p` can be
+    /// NULL where CEL fails (`write_spark_filter`).
     fn write_lambda_comprehension(
         &mut self,
         comp: &Comp<'_>,
@@ -584,69 +632,13 @@ impl Converter {
             }
             CompKind::Filter => {
                 let pred = comp.pred.expect("filter has a predicate");
-                let objects =
-                    reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
-                // filter() drops an element on which the predicate is NULL,
-                // where CEL fails: a predicate that has a failure test, or
-                // reads a field of a JSON object, is one pass of aggregate(),
-                // NULL where the predicate is NULL on any element (SPEC.md,
-                // "Comprehensions on Spark"). Whether it has a test is known
-                // once it is written, so `filter(L, x -> p)` is written and,
-                // where needed, its `L` and `p` are moved into the
-                // aggregate(): each is written once, and their parameters,
-                // `L`'s before `p`'s, keep their order.
-                let start = self.len();
-                self.w("filter(");
-                self.write_lambda_list(source)?;
-                let list_end = self.len();
-                let mut pred_start = list_end;
-                // Only the tests written in the predicate count, not those
-                // of the list it filters.
-                let mut pred_tests = 0usize;
-                self.write_lambda(source, var, &body, &mut |c| {
-                    pred_start = c.len();
-                    let before = c.failure_tests;
-                    let result = c.visit_condition(pred, true);
-                    pred_tests += c.failure_tests - before;
-                    result
-                })?;
-                self.w(")");
-                if !objects && pred_tests == 0 {
-                    return Ok(());
-                }
-                let element_type = self.spark_element_type(source);
-                let unknown_type = self.spark_element_type_is_unknown(source);
-                let accu = self.accumulator_name(source, var, pred);
-                let written = self.take_from(start);
-                let list = &written["filter(".len()..list_end - start];
-                let p = &written[pred_start - start..written.len() - 1];
-                self.w("aggregate(");
-                self.w(list);
-                if unknown_type {
-                    // An empty array of the type of L, whatever it is, and
-                    // NULL for a NULL L.
-                    self.w(", slice(");
-                    self.w(list);
-                    self.w(", 1, 0)");
-                } else {
-                    self.w(", CAST(array() AS ARRAY<");
-                    self.w(element_type);
-                    self.w(">)");
-                }
-                self.w(&format!(", ({accu}, {var}) -> CASE "));
-                self.w(p);
-                self.w(&format!(
-                    " WHEN TRUE THEN concat({accu}, array({var})) WHEN FALSE THEN {accu} END)"
-                ));
-                Ok(())
+                self.write_spark_filter(source, var, &body, pred)
             }
             CompKind::Map | CompKind::MapFilter => {
                 let t = comp.transform.expect("map has a transform");
                 self.w("transform(");
                 match comp.pred {
-                    Some(p) => self.write_lambda_call("filter", source, var, &body, &mut |c| {
-                        c.visit_condition(p, true)
-                    })?,
+                    Some(p) => self.write_spark_filter(source, var, &body, p)?,
                     None => self.write_lambda_list(source)?,
                 }
                 self.write_lambda(source, var, &body, &mut |c| c.visit(t))?;
@@ -655,7 +647,10 @@ impl Converter {
             }
             CompKind::ExistsOne => {
                 let pred = comp.pred.expect("exists_one has a predicate");
-                let objects = self.predicate_null_where_cel_fails(source, var, pred);
+                // The count is taken with filter(), so the guard follows the
+                // rule of filter() (SPEC.md, "Comprehensions on Spark").
+                let objects = self.predicate_null_where_cel_fails(source, var, pred)
+                    || self.predicate_can_be_null(var, pred);
                 // `array_size(...) = 1` is parenthesized under NOT and as an
                 // operand of a comparison.
                 let parens = under_not || operand;
@@ -686,6 +681,75 @@ impl Converter {
                 Ok(())
             }
         }
+    }
+
+    /// `filter(L, x -> p)` on Spark, for `filter()` and the filter of a
+    /// three-argument `map()`; where `p` can be NULL where CEL fails, one
+    /// pass of `aggregate()` (SPEC.md, "Comprehensions on Spark").
+    fn write_spark_filter(
+        &mut self,
+        source: &IdedExpr,
+        var: &str,
+        body: &[&IdedExpr],
+        pred: &IdedExpr,
+    ) -> R {
+        let objects =
+            reads_field_of(var, &[pred]) && self.json_array_source(source, false).is_some();
+        // filter() drops an element on which the predicate is NULL, where
+        // CEL may fail: a predicate that can be NULL where CEL fails (one
+        // with a failure test, one that reads a field of a JSON object, or
+        // any not built of literals, columns and elements compared by == and
+        // !=, and !, && and || of those) is one pass of aggregate(), NULL
+        // where the predicate is NULL on any element (SPEC.md,
+        // "Comprehensions on Spark", "A predicate that can be NULL where CEL
+        // fails"). Whether it has a test is known once it is written, so
+        // `filter(L, x -> p)` is written and, where needed, its `L` and `p`
+        // are moved into the aggregate(): each is written once, and their
+        // parameters, `L`'s before `p`'s, keep their order.
+        let start = self.len();
+        self.w("filter(");
+        self.write_lambda_list(source)?;
+        let list_end = self.len();
+        let mut pred_start = list_end;
+        // Only the tests written in the predicate count, not those
+        // of the list it filters.
+        let mut pred_tests = 0usize;
+        self.write_lambda(source, var, body, &mut |c| {
+            pred_start = c.len();
+            let before = c.failure_tests;
+            let result = c.visit_condition(pred, true);
+            pred_tests += c.failure_tests - before;
+            result
+        })?;
+        self.w(")");
+        if !objects && pred_tests == 0 && !self.predicate_can_be_null(var, pred) {
+            return Ok(());
+        }
+        let element_type = self.spark_element_type(source);
+        let unknown_type = self.spark_element_type_is_unknown(source);
+        let accu = self.accumulator_name(source, var, pred);
+        let written = self.take_from(start);
+        let list = &written["filter(".len()..list_end - start];
+        let p = &written[pred_start - start..written.len() - 1];
+        self.w("aggregate(");
+        self.w(list);
+        if unknown_type {
+            // An empty array of the type of L, whatever it is, and
+            // NULL for a NULL L.
+            self.w(", slice(");
+            self.w(list);
+            self.w(", 1, 0)");
+        } else {
+            self.w(", CAST(array() AS ARRAY<");
+            self.w(element_type);
+            self.w(">)");
+        }
+        self.w(&format!(", ({accu}, {var}) -> CASE "));
+        self.w(p);
+        self.w(&format!(
+            " WHEN TRUE THEN concat({accu}, array({var})) WHEN FALSE THEN {accu} END)"
+        ));
+        Ok(())
     }
 
     /// `func(L, var -> body)`.

@@ -87,7 +87,13 @@ and Python's schema-based decisions (`_converter.py`):
   `name_N` (`converter/names.rs`, `rename_case_collisions`: a first pass
   looks for two spellings of one name and nearly always finds none; the
   renaming stops below the comprehension nesting limit, so each node is read
-  by at most that many comprehensions). `==`/`!=` of an
+  by at most that many comprehensions). A variable written with a column
+  name (`Options::column_alias`) is that name: an iteration variable equal to
+  it, exactly or ignoring case, is renamed, and a generated name equal to an
+  aliased column ignoring case is taken. A generated name longer than
+  `SqlDialect::generated_name_limit` (PostgreSQL 63, MySQL 256, BigQuery 300,
+  none elsewhere) has its base truncated to leave room for the suffix
+  (`generated_name`). `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
   Beside an operand that may fail (`may_fail`: not a literal, a column or a
@@ -108,7 +114,11 @@ and Python's schema-based decisions (`_converter.py`):
   `get_json_object(x, '$.a.b')`), never nested: a nested call reads the
   text of a JSON string as JSON. BigQuery indexes lists with `SAFE_OFFSET`.
   OpenSearch refuses `==`/`!=` of two columns
-  (`SqlDialect::supports_two_column_equality`).
+  (`SqlDialect::supports_two_column_equality`). A column or element whose
+  NULL is CEL's null (`is_null_column`) compared with a literal or another
+  such value (`null_safe_operands`) is null-safe by `!=` everywhere and by
+  `==` below the top; `==` of two such values is null-safe at the top too
+  (SPEC.md, "NULL columns"), a column beside a literal keeps `=` there.
 - `+` (`may_give_string`): concatenation where an operand may give a
   string, a column declared with a text type (`schema::is_text_type`, the
   suite's text family) and a JSON value declared
@@ -192,9 +202,12 @@ and Python's schema-based decisions (`_converter.py`):
   F(e) THEN ... END` where the other operand has a failure test
   (`has_failure_test`, `write_failure_test`; SPEC.md, "The other
   operand"); a field of a row element is tested on the row, `r IS NOT
-  NULL` (`row_element_of_field`). A `filter()` whose predicate wrote a
-  failure test or a JSON-null form that is NULL where a value is missing
-  (the two-values form, `AND e IS NOT NULL`; all counted in
+  NULL` (`row_element_of_field`). A `filter()` (and the filter of a
+  three-argument `map()`, `write_spark_filter`) whose predicate can be NULL
+  where CEL fails (`predicate_can_be_null`, by form: anything but boolean
+  literals, `==`/`!=` of literals, columns and elements, and `!`/`&&`/`||`
+  of those), wrote a failure test or a JSON-null form that is NULL where a
+  value is missing (the two-values form, `AND e IS NOT NULL`; all counted in
   `failure_tests`) or reads a JSON object field is one pass
   of `aggregate(L, CAST(array() AS ARRAY<T>), (__result__, x) -> CASE p
   WHEN TRUE ... END)`: `filter(L, x -> p)` is written once and its `L` and
@@ -206,7 +219,9 @@ and Python's schema-based decisions (`_converter.py`):
   memoized scan (`has_accumulator_like_name`, an aliased column counted
   only where its identifier is used) finds no `__result*__` name in nearly
   every case, and only then are the names of `L` and `p` read, from a list
-  memoized per node (`accumulator_like_names`).
+  memoized per node (`accumulator_like_names`). `exists_one()` counts with
+  `filter()`, so the same rule decides its `CASE WHEN forall(L, x -> (p) IS
+  NOT NULL) THEN ... END` guard.
   List indexes are `get(L, i)`; zone accessors `from_utc_timestamp`.
 
 ## Running

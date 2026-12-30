@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.27.0 (613 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 60 failing units
+  in 15 cases, all fixed below.
+- **SQL text change:** `==` of two columns, row fields or elements is
+  null-safe at the top of the condition too (`IS NOT DISTINCT FROM`, `<=>`,
+  `IS`): `name == mark` is `name IS NOT DISTINCT FROM mark`, and an element
+  compared with a column at the top of `exists()`, in the `exists_one()`
+  count, in `filter()` and in Spark's lambdas is null-safe. A column beside
+  a literal or parameter keeps `=`.
+- **SQL text change:** on Spark, `filter()` (and the filter of a
+  three-argument `map()`) is the single-pass `aggregate()`, and
+  `exists_one()` takes its `forall()` guard, whenever the predicate can be
+  NULL where CEL fails: anything but boolean literals, `==`/`!=` of
+  literals, columns and elements, and `!`, `&&` and `||` of those.
+- **SQL text change:** a generated iteration-variable name longer than the
+  dialect's identifier limit (PostgreSQL 63 bytes, MySQL 256, BigQuery 300)
+  has its base truncated to leave room for the suffix.
+- An iteration variable equal, exactly or ignoring case, to the column name
+  of a variable read inside it (`Options::column_alias`) is renamed, and
+  generated names skip aliased column names.
+
 ## [0.11.0] - 2026-12-30
 
 ### Changed
