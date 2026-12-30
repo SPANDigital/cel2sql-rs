@@ -114,6 +114,9 @@ pub struct Environment {
     pub variables: Vec<(String, String)>,
     /// Table name to its columns, in file order.
     pub schemas: Option<Vec<(String, Vec<Yaml>)>>,
+    /// Variable name to the SQL name of its column (`column_aliases`), in
+    /// file order.
+    pub column_aliases: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -310,6 +313,10 @@ pub fn load_suite(dir: &Path) -> Suite {
                         .map(|(t, cols)| (t, cols.as_sequence().cloned().unwrap_or_default()))
                         .collect()
                 }),
+                column_aliases: pairs(get(&raw, "column_aliases"))
+                    .into_iter()
+                    .map(|(k, v)| (k, string(&v)))
+                    .collect(),
             };
             (name, env)
         })
@@ -389,7 +396,8 @@ fn schema_field(raw: &Yaml) -> FieldSchema {
 ///   from `variables` without a dataset): a `list<T>` is a repeated field and
 ///   a `map<K,V>` a JSON field;
 /// - `json_variable`: every `map<K,V>` variable, with `V`, the CEL type of
-///   its values, and every `dyn` variable, with no value type.
+///   its values, and every `dyn` variable, with no value type;
+/// - `column_alias`: every entry of the environment's `column_aliases`.
 pub fn build_options(suite: &Suite, env_name: &str, dialect: Dialect) -> Options {
     let env = &suite.environments[env_name];
     // Every declared variable, used or not (SPEC.md, "JSON lists": the
@@ -403,6 +411,11 @@ pub fn build_options(suite: &Suite, env_name: &str, dialect: Dialect) -> Options
         } else if t.trim() == "dyn" {
             options = options.json_variable(name, None);
         }
+    }
+    // A variable written with its column's SQL name; the CEL names stay for
+    // everything else (SPEC.md, "Environments", "Column aliases").
+    for (name, column) in &env.column_aliases {
+        options = options.column_alias(name, column);
     }
     if let Some(schemas) = &env.schemas {
         for (table, cols) in schemas {

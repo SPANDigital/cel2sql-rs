@@ -1,2 +1,7 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: comprehensions/loop_variable_past_mysql_column_limit
+  dialects: [postgresql]
+  reason: "a CEL loop variable past PostgreSQL's 63-byte alias limit is refused with invalid-field-name (v0.28.0)"
+- id: json/loop_variable_case_past_spark_128
+  dialects: [postgresql]
+  reason: "a CEL loop variable past PostgreSQL's 63-byte alias limit is refused with invalid-field-name (v0.28.0)"
