@@ -30,6 +30,16 @@ impl Converter {
                 "comprehension nesting depth exceeds limit {MAX_COMPREHENSION_DEPTH}"
             )));
         }
+        // The variable is written as an alias, and a CEL name past the
+        // dialect's limit for one would be truncated, two names alike up to
+        // it becoming one (SPEC.md, "Limits", "Identifier length").
+        let limit = self.d.max_alias_length();
+        if limit > 0 && comp.var.len() > limit {
+            return Err(Error::InvalidFieldName(format!(
+                "iteration variable '{}' exceeds {limit} characters",
+                comp.var
+            )));
+        }
         // A negation pushed down puts the comprehension below NOT.
         let top = !negated && self.is_top(e);
         let under_not = self.not_operands.contains(&e.id);

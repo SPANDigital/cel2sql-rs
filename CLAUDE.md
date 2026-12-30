@@ -90,9 +90,12 @@ and Python's schema-based decisions (`_converter.py`):
   by at most that many comprehensions). A variable written with a column
   name (`Options::column_alias`) is that name: an iteration variable equal to
   it, exactly or ignoring case, is renamed, and a generated name equal to an
-  aliased column ignoring case is taken. A generated name longer than
-  `SqlDialect::generated_name_limit` (PostgreSQL 63, MySQL 256, BigQuery 300,
-  none elsewhere) has its base truncated to leave room for the suffix
+  aliased column ignoring case is taken. An iteration variable is an alias,
+  so it meets `SqlDialect::max_alias_length` (PostgreSQL 63, MySQL 256,
+  BigQuery 300, none elsewhere), not the column limit (MySQL 64): a CEL name
+  past it is not renamed and fails with `invalid-field-name` when its
+  comprehension is converted (`visit_comprehension_as`), and a longer
+  generated name has its base truncated to leave room for the suffix
   (`generated_name`). `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
@@ -269,6 +272,9 @@ container with this repo mounted at `/src`.
 - Gap rules: an unlisted failure fails; a listed unit that passes fails as a
   stale gap (unless its rows check applies and did not run); `gaps.yaml`
   entries must name real cases and dialects on which the case runs.
+- The runner passes an environment's `column_aliases` to
+  `Options::column_alias`, one call per entry; the variables keep their CEL
+  names for `variables` and `json_variable`.
 - Capabilities claimed: 8 of 9 (`type-check` is not; a probe checks that an
   ill-typed `name == 1` converts). Each claim has a probe in `main.rs`.
 - Rows checks run each rows unit's inline and parameterized SQL on the

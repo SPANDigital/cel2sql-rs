@@ -1127,10 +1127,12 @@ pub(crate) trait SqlDialect: Sync {
     /// The longest identifier, in bytes; 0 for no limit.
     fn max_identifier_length(&self) -> usize;
 
-    /// The longest generated name of an iteration variable, an alias, in
-    /// bytes; 0 for no limit (SPEC.md, "JSON lists"): the base of a longer
-    /// one is truncated to leave room for its suffix.
-    fn generated_name_limit(&self) -> usize {
+    /// The longest alias, in bytes; 0 for no limit (SPEC.md, "Limits",
+    /// "Identifier length"). An iteration variable is written as an alias,
+    /// never as a column, so it meets this limit and not the column limit: a
+    /// CEL name past it is refused, and the base of a longer generated name
+    /// is truncated to leave room for its suffix.
+    fn max_alias_length(&self) -> usize {
         self.max_identifier_length()
     }
 

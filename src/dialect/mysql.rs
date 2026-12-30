@@ -928,7 +928,7 @@ impl SqlDialect for MySql {
     }
 
     /// MySQL's limit for an alias, as documented (Identifier Length Limits).
-    fn generated_name_limit(&self) -> usize {
+    fn max_alias_length(&self) -> usize {
         256
     }
 
