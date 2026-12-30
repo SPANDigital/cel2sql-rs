@@ -6,6 +6,18 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.28.0 (620 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The text runner passes an
+  environment's `column_aliases` to `Options::column_alias`. With that, the
+  sync recorded 2 failing units, both fixed below.
+- An iteration variable meets the dialect's limit for an alias (PostgreSQL
+  63 bytes, MySQL 256, BigQuery 300, none on SQLite, DuckDB and Spark), not
+  the column limit. A CEL name past it now fails with `invalid-field-name`
+  (before, PostgreSQL got a name it would truncate), and is not renamed
+  first.
+
 ## [0.12.0] - 2026-12-30
 
 ### Changed
