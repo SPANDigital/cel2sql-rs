@@ -3294,7 +3294,8 @@ fn suite_v0_27_0_forms() {
         (Dialect::DuckDb, None),
         (Dialect::Spark, None),
     ] {
-        let name = long(400);
+        // A CEL name past the limit is refused; take the longest allowed.
+        let name = long(limit.map_or(400, |l| l - 1));
         let sql = at(dialect, &cel(&name));
         let expected = match limit {
             Some(limit) => format!("{}_1", long(limit - 2)),
@@ -3303,6 +3304,43 @@ fn suite_v0_27_0_forms() {
         assert!(sql.contains(&format!("{expected} ")), "{dialect:?}: {sql}");
         assert!(!sql.contains(&format!("{expected}l")), "{dialect:?}: {sql}");
     }
+
+    // An iteration variable is an alias, so it meets the dialect's limit for
+    // an alias, not MySQL's 64 for a column; a CEL name past it is refused,
+    // renamed or not (SPEC.md, "Limits", "Identifier length").
+    let exists = |var: &str| format!(r#"string_list.exists({var}, {var} == "b")"#);
+    let case = |var: &str| {
+        format!(
+            r#"["x"].exists({outer}, labels.exists({var}, {var} == {outer}))"#,
+            outer = var.to_ascii_uppercase(),
+        )
+    };
+    for (dialect, limit) in [
+        (Dialect::PostgreSql, Some(63)),
+        (Dialect::MySql, Some(256)),
+        (Dialect::BigQuery, Some(300)),
+        (Dialect::Sqlite, None),
+        (Dialect::DuckDb, None),
+        (Dialect::Spark, None),
+    ] {
+        let fits = long(limit.unwrap_or(1000));
+        assert!(
+            convert(&exists(&fits), &opts(dialect)).is_ok(),
+            "{dialect:?}"
+        );
+        if let Some(limit) = limit {
+            for cel in [exists(&long(limit + 1)), case(&long(limit + 1))] {
+                assert!(
+                    matches!(
+                        convert(&cel, &opts(dialect)),
+                        Err(Error::InvalidFieldName(_))
+                    ),
+                    "{dialect:?}: {cel}"
+                );
+            }
+        }
+    }
+    assert!(convert(&exists(&long(100)), &opts(Dialect::MySql)).is_ok());
 
     // A variable written with a column name (column_alias) is that name in
     // SQL: an iteration variable equal to it, exactly or ignoring case, is

@@ -11,8 +11,9 @@
 //! of the expression and no name generated before it. A variable written with
 //! a column name (`Options::column_alias`) is that name, compared ignoring
 //! case and exactly too. A generated name longer than the dialect's limit
-//! (`SqlDialect::generated_name_limit`) has its base truncated to leave room
-//! for the suffix.
+//! for an alias (`SqlDialect::max_alias_length`) has its base truncated to
+//! leave room for the suffix. A CEL name already past that limit is kept, and
+//! conversion refuses it (SPEC.md, "Limits", "Identifier length").
 
 use std::collections::{HashMap, HashSet};
 
@@ -100,8 +101,11 @@ impl Converter {
             let reads_other_spelling = [&c.loop_cond, &c.loop_step, &c.result]
                 .into_iter()
                 .any(|body| reads_free(body, &bound, &collides));
-            if reads_other_spelling {
-                let limit = self.d.generated_name_limit();
+            // A CEL name past the limit is refused when the comprehension
+            // is converted; renaming it would hide that.
+            let limit = self.d.max_alias_length();
+            let too_long = limit > 0 && var.len() > limit;
+            if reads_other_spelling && !too_long {
                 let name = (1..)
                     .map(|n| generated_name(&var, n, limit))
                     .find(|g| {

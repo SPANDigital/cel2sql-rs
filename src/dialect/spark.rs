@@ -823,7 +823,7 @@ impl SqlDialect for Spark {
     }
 
     /// None: Spark 3.5.3 and 4.3.0 took lambda names of 1,000 characters.
-    fn generated_name_limit(&self) -> usize {
+    fn max_alias_length(&self) -> usize {
         0
     }
 
