@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "cel2sql"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cel",
  "serde_json",
