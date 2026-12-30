@@ -1,2 +1,46 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: basic/equality_two_null_columns
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: comprehensions/exists_literal_list
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: comprehensions/exists_one_literal_list
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: comprehensions/filter_missing_key_not_element
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: comprehensions/filter_bool_column_predicate
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: comprehensions/exists_one_literal_list_negated
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: json/loop_variable_shadows_json_variable_nested
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/nested_loop_variable_case_referenced
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/nested_loop_variable_case_generated_name_taken
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/json_null_filter_constant_missing_key
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: json/json_null_filter_element_ordering
+  dialects: [spark]
+  reason: "Spark: filter() and the exists_one() guard take the strict aggregate()/forall() form unless the predicate cannot be NULL where CEL fails (v0.27.0)"
+- id: json/json_null_element_equals_column_exists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/json_null_two_elements_equal_exists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/json_null_filter_element_equals_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "== of two columns, row fields or elements is null-safe wherever it is, the top included (v0.27.0)"
+- id: json/loop_variable_case_long_name
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a renamed loop variable base is truncated to the identifier limit, and == of two elements is null-safe (v0.27.0)"
