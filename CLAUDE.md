@@ -90,13 +90,18 @@ and Python's schema-based decisions (`_converter.py`):
   by at most that many comprehensions). A variable written with a column
   name (`Options::column_alias`) is that name: an iteration variable equal to
   it, exactly or ignoring case, is renamed, and a generated name equal to an
-  aliased column ignoring case is taken. An iteration variable is an alias,
-  so it meets `SqlDialect::max_alias_length` (PostgreSQL 63, MySQL 256,
-  BigQuery 300, none elsewhere), not the column limit (MySQL 64): a CEL name
-  past it is not renamed and fails with `invalid-field-name` when its
-  comprehension is converted (`visit_comprehension_as`), and a longer
-  generated name has its base truncated to leave room for the suffix
-  (`generated_name`). `==`/`!=` of an
+  aliased column ignoring case is taken. An iteration variable is checked where
+  its comprehension binds it (`visit_comprehension_as`,
+  `SqlDialect::validate_iteration_variable`), before any dialect-specific
+  form and whether or not the body reads it or the SQL writes it (OpenSearch's
+  `(1 = 1 OR 1 = 1)` included). It is an alias, so it meets
+  `SqlDialect::max_alias_length` (PostgreSQL 63, MySQL 256, BigQuery 300,
+  none elsewhere), not the column limit (MySQL 64), and the field-name rules:
+  a plain name, not one of the dialect's reserved words
+  (`SqlDialect::reserved_words`, the list `validate_field_name` uses). A CEL
+  name that breaks them is refused with `invalid-field-name`, never renamed
+  first, and a longer generated name has its base truncated to leave room
+  for the suffix (`generated_name`). `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
   Beside an operand that may fail (`may_fail`: not a literal, a column or a
