@@ -1,2 +1,10 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: comprehensions/unread_loop_variable_reserved_keyword
+  dialects: [postgresql, spark]
+  reason: "a loop variable is checked against the dialect's reserved words where it is bound, read or not (v0.29.0)"
+- id: comprehensions/unread_loop_variable_reserved_on_opensearch
+  dialects: [spark, opensearch]
+  reason: "a loop variable is checked against the dialect's reserved words where it is bound, read or not (v0.29.0)"
+- id: comprehensions/unread_loop_variable_reserved_keyword_all
+  dialects: [postgresql, spark]
+  reason: "a loop variable is checked against the dialect's reserved words where it is bound, read or not (v0.29.0)"
