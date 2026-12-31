@@ -514,6 +514,7 @@ impl Converter {
     fn visit_predicate(&mut self, e: &IdedExpr) -> R {
         if let Some(value) = self.constant_condition(e) {
             if !(self.is_json_value_in_empty_list(e) && !self.is_top(e)) {
+                self.check_folded_names(e)?;
                 let d = self.d;
                 d.write_constant_condition(self, value);
                 return Ok(());
@@ -557,6 +558,7 @@ impl Converter {
         // "NULL lists in a concatenation": `'{}'` on PostgreSQL).
         if ast::is_empty_list(branch) && !ast::is_empty_list(other) {
             if let Some(text) = self.d.empty_list_branch() {
+                self.check_folded_names(branch)?;
                 return self.deeper(|c| {
                     c.w(text);
                     Ok(())
@@ -1220,7 +1222,8 @@ impl Converter {
     /// `x in [1, 2]`, `x in list_column`, `x in t.json_array`.
     fn visit_in(&mut self, lhs: &IdedExpr, rhs: &IdedExpr, _whole: bool, top: bool) -> R {
         let d = self.d;
-        let rhs = self.skip_empty_concat(rhs);
+        let rhs = self.skip_empty_concat_checked(rhs)?;
+        self.check_folded_names(rhs)?;
         // x in [] is false whatever x is (SPEC.md, "Empty lists"); a JSON
         // value that may be missing is not, below the top.
         if ast::is_empty_list(rhs) {
@@ -1333,7 +1336,7 @@ impl Converter {
             // empty literal operand is left out (SPEC.md, "NULL lists in a
             // concatenation").
             if self.is_array_expression(lhs) || self.is_array_expression(rhs) {
-                let kept = self.skip_empty_concat(e);
+                let kept = self.skip_empty_concat_checked(e)?;
                 if kept.id != e.id {
                     return self.visit(kept);
                 }
@@ -1618,7 +1621,7 @@ impl Converter {
     fn member_index(&mut self, e: &IdedExpr, obj: &IdedExpr, index: &IdedExpr) -> R {
         let d = self.d;
         if let Some(key) = ast::string_literal(index) {
-            util::validate_field_name(key)?;
+            self.d.validate_key_name(key)?;
             if self.is_json_variable_root(self.root_ident(obj)) {
                 return self.build_json_path(e);
             }

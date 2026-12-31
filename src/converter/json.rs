@@ -13,7 +13,6 @@ use super::{Converter, first_field};
 use crate::Error;
 use crate::ast::{self, op};
 use crate::dialect::{F, R};
-use crate::util;
 
 /// The JSON value a path reads its keys from: a root expression, and the
 /// JSON column of the table it names, if it is a table.
@@ -309,7 +308,7 @@ impl Converter {
             return Ok(false);
         };
         for part in &parts {
-            util::validate_field_name(part)?;
+            self.d.validate_key_name(part)?;
         }
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
         let element = self.json_list_index_element_type(e);
@@ -361,7 +360,7 @@ impl Converter {
             .json_list_index_source(e)
             .expect("an index into a list held in JSON");
         for part in &parts {
-            util::validate_field_name(part)?;
+            self.d.validate_key_name(part)?;
         }
         // The storage of the root: a JSON variable is jsonb, a JSON column
         // as its schema says, whether or not a list type is declared.
@@ -585,7 +584,7 @@ impl Converter {
         as_json: bool,
     ) -> R {
         for part in parts {
-            util::validate_field_name(part)?;
+            self.d.validate_key_name(part)?;
         }
         if parts.is_empty() {
             return self.visit(root);

@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::reserved;
 use crate::util;
 
 /// PostgreSQL 16 and later.
@@ -565,6 +566,10 @@ impl SqlDialect for Postgres {
 
     fn max_identifier_length(&self) -> usize {
         util::MAX_POSTGRESQL_IDENTIFIER_LENGTH
+    }
+
+    fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
+        (reserved::POSTGRESQL, "SQL")
     }
 
     fn supports_native_arrays(&self) -> bool {

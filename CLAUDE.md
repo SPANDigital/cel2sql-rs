@@ -37,12 +37,18 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   `spark.rs`, `opensearch.rs`).
 - `src/util.rs` — identifier validation, double formatting, durations,
   RE2 conversion and the regex guard.
+- `src/reserved.rs` — each dialect's reserved words: SPEC.md's appendix
+  "Reserved words", word for word, sorted for a binary search. They are the
+  only lists: field names, column names (`validate_column_name`), JSON keys
+  (`validate_key_name`) and iteration variables are checked against the
+  dialect's own. A unit test compares them with `conformance/SPEC.md`; after
+  a sync that changes the appendix, regenerate them from it.
 - `src/re2.rs` — whether a pattern compiles as RE2: a port of Go's
   `regexp/syntax` checks (as Python's `_re2.py` and Java's `Re2Syntax`),
   run last by every regex dialect (SPEC.md, "Regular expression safety",
   rule 9).
-- `conformance/` — pinned copy of the suite (`VERSION`) plus this repo's
-  `gaps.yaml`.
+- `conformance/` — pinned copy of the suite (`VERSION`, and its `SPEC.md`)
+  plus this repo's `gaps.yaml`.
 - `tests/conformance/` — the text runner (`harness = false`): `suite.rs`
   (loading, `build_options`, one unit, gaps rule), `rules.rs` (the runner's
   own rules on a tiny suite), `main.rs` (tally, capability probes).
@@ -101,7 +107,12 @@ and Python's schema-based decisions (`_converter.py`):
   (`SqlDialect::reserved_words`, the list `validate_field_name` uses). A CEL
   name that breaks them is refused with `invalid-field-name`, never renamed
   first, and a longer generated name has its base truncated to leave room
-  for the suffix (`generated_name`). `==`/`!=` of an
+  for the suffix (`generated_name`). A comprehension over an empty literal
+  list is folded to its constant (`FALSE`, `TRUE`, `0` for `size()` of
+  `map()`/`filter()`) only after the iteration variables of the chain down
+  to the `[]` pass these checks (`check_folded_names`,
+  `skip_empty_concat_checked` where an empty operand of a concatenation is
+  left out; SPEC.md, "Empty lists", "Names come first"). `==`/`!=` of an
   untyped JSON list index tests the element for JSON null
   (`write_json_index_null_guarded`, `SqlDialect::write_json_index_null_test`).
   Beside an operand that may fail (`may_fail`: not a literal, a column or a
@@ -267,9 +278,9 @@ container with this repo mounted at `/src`.
 ## Conformance workflow
 
 - Sync: `scripts/sync-conformance.sh [ref]` (identical below its header to
-  the Go and Python copies) replaces `conformance/cases`,
-  `environments.yaml` and `fixtures`, and writes `VERSION`; `gaps.yaml` is
-  never touched.
+  the other libraries' copies; `SPEC.md` is copied for `src/reserved.rs`'s
+  test) replaces `conformance/cases`, `environments.yaml`, `fixtures` and
+  `SPEC.md`, and writes `VERSION`; `gaps.yaml` is never touched.
 - The runner claims only the dialects in `Dialect::ALL`; others are skipped
   as "dialect not implemented", so `gaps.yaml` lists defects of implemented
   dialects only. Adding a dialect: add the variant and its `SqlDialect`

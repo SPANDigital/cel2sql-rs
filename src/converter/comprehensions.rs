@@ -45,6 +45,7 @@ impl Converter {
         // Over [] the macro is a constant (SPEC.md, "Empty lists").
         if let Some(value) = comp.kind.empty_value() {
             if ast::is_empty_list(comp.range) {
+                self.check_folded_names(comp.range)?;
                 self.w(if value { "TRUE" } else { "FALSE" });
                 return Ok(());
             }

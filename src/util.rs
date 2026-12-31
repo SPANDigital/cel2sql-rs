@@ -2,89 +2,10 @@
 //! converter and the dialects.
 
 use crate::error::Error;
+use crate::reserved;
 
 /// The longest identifier PostgreSQL accepts.
 pub(crate) const MAX_POSTGRESQL_IDENTIFIER_LENGTH: usize = 63;
-
-/// Words that cannot be used as a column name without quoting.
-pub(crate) const RESERVED_SQL_KEYWORDS: &[&str] = &[
-    "all",
-    "alter",
-    "and",
-    "any",
-    "array",
-    "as",
-    "asc",
-    "between",
-    "by",
-    "case",
-    "cast",
-    "check",
-    "column",
-    "constraint",
-    "create",
-    "cross",
-    "current",
-    "current_date",
-    "current_time",
-    "current_timestamp",
-    "current_user",
-    "default",
-    "delete",
-    "desc",
-    "distinct",
-    "drop",
-    "else",
-    "end",
-    "except",
-    "exists",
-    "false",
-    "for",
-    "foreign",
-    "from",
-    "full",
-    "grant",
-    "group",
-    "having",
-    "in",
-    "index",
-    "inner",
-    "insert",
-    "intersect",
-    "into",
-    "is",
-    "join",
-    "left",
-    "like",
-    "limit",
-    "not",
-    "null",
-    "offset",
-    "on",
-    "or",
-    "order",
-    "outer",
-    "primary",
-    "references",
-    "right",
-    "select",
-    "session_user",
-    "set",
-    "some",
-    "table",
-    "then",
-    "to",
-    "true",
-    "union",
-    "unique",
-    "update",
-    "user",
-    "using",
-    "values",
-    "when",
-    "where",
-    "with",
-];
 
 /// Whether `name` is a plain SQL identifier: a letter or `_`, then letters,
 /// digits and `_`.
@@ -97,19 +18,9 @@ pub(crate) fn is_plain_identifier(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Validates a field or column name against the shared rules: not empty, at
-/// most 63 characters, a plain identifier, and not a reserved word.
-pub(crate) fn validate_field_name(name: &str) -> Result<(), Error> {
-    validate_sql_field_name(
-        name,
-        RESERVED_SQL_KEYWORDS,
-        "SQL",
-        MAX_POSTGRESQL_IDENTIFIER_LENGTH,
-    )
-}
-
-/// Validates a field name against one dialect's rules: its reserved words,
-/// and its maximum identifier length (0 for none).
+/// Validates a field name against one dialect's rules: its reserved words
+/// (SPEC.md, "Reserved words"), and its maximum identifier length (0 for
+/// none).
 pub(crate) fn validate_sql_field_name(
     name: &str,
     reserved: &[&str],
@@ -129,8 +40,7 @@ pub(crate) fn validate_sql_field_name(
             "field name '{name}' contains invalid characters"
         )));
     }
-    let lower = name.to_ascii_lowercase();
-    if reserved.contains(&lower.as_str()) {
+    if reserved::contains(reserved, name) {
         return Err(Error::InvalidFieldName(format!(
             "field name '{name}' is a reserved {keyword_label} keyword"
         )));
@@ -159,7 +69,7 @@ pub(crate) fn validate_iteration_variable(
             "iteration variable '{name}' contains invalid characters"
         )));
     }
-    if reserved.contains(&name.to_ascii_lowercase().as_str()) {
+    if reserved::contains(reserved, name) {
         return Err(Error::InvalidFieldName(format!(
             "iteration variable '{name}' is a reserved {keyword_label} keyword"
         )));

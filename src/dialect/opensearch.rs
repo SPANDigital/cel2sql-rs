@@ -13,89 +13,14 @@
 use super::{DateKind, F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::reserved;
 use crate::util;
 
 /// OpenSearch SQL (the SQL plugin of OpenSearch 3.x).
 pub(crate) struct OpenSearch;
 
-/// The keywords of the OpenSearch SQL grammar that cannot be a bare
-/// identifier (function names such as `nested` can).
-const RESERVED: &[&str] = &[
-    "all",
-    "and",
-    "as",
-    "asc",
-    "between",
-    "boolean",
-    "by",
-    "case",
-    "cast",
-    "cross",
-    "date",
-    "datetime",
-    "day",
-    "delete",
-    "desc",
-    "describe",
-    "distinct",
-    "double",
-    "else",
-    "end",
-    "escape",
-    "exists",
-    "false",
-    "first",
-    "float",
-    "from",
-    "group",
-    "having",
-    "hour",
-    "in",
-    "inner",
-    "int",
-    "integer",
-    "interval",
-    "is",
-    "join",
-    "last",
-    "left",
-    "like",
-    "limit",
-    "long",
-    "match",
-    "microsecond",
-    "minus",
-    "minute",
-    "missing",
-    "month",
-    "natural",
-    "not",
-    "null",
-    "nulls",
-    "on",
-    "or",
-    "order",
-    "outer",
-    "over",
-    "partition",
-    "quarter",
-    "regexp",
-    "right",
-    "second",
-    "select",
-    "show",
-    "string",
-    "then",
-    "time",
-    "timestamp",
-    "true",
-    "union",
-    "using",
-    "week",
-    "when",
-    "where",
-    "year",
-];
+/// SPEC.md's reserved words for the dialect (appendix "Reserved words").
+const RESERVED: &[&str] = reserved::OPENSEARCH;
 
 fn unsupported(feature: &str) -> Error {
     Error::UnsupportedDialectFeature(format!("{feature} is not supported in OpenSearch SQL"))
