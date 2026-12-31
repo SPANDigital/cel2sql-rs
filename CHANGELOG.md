@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.30.0 (644 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 23 failing units
+  in 14 cases, all fixed below.
+- An iteration variable is checked before a comprehension over an empty
+  literal list is folded to a constant: `[].exists(user, true)`,
+  `[].all(user, false)` and `size([].map(user, user + "!")) == 0` now fail
+  with `invalid-field-name` on PostgreSQL and Spark (before, `FALSE`, `TRUE`
+  and `0 = 0`), and so does a 64-character name on PostgreSQL. The same
+  holds for `x in [].map(...)`, an empty `map()`/`filter()` operand of a
+  concatenation and an empty conditional branch.
+- Each dialect's reserved words are the conformance SPEC's appendix
+  "Reserved words", applied to field names, column names, JSON keys and
+  iteration variables. Newly refused, among others: `system_user`,
+  `lateral`, `verbose` on PostgreSQL; `qualify` on MySQL, DuckDB and
+  BigQuery; `score` and 105 more on OpenSearch; `percentile_cont`, `offset`
+  on Spark. Now accepted, among others: `update`, `index`, `values` on
+  PostgreSQL; `update` on DuckDB and Spark; `hour`, `month`, `year` on Spark
+  and OpenSearch; `key`, `action`, `replace`, `plan` and 81 more on SQLite.
+  Column names on MySQL, SQLite, DuckDB, BigQuery and Spark were checked
+  against a generic list, not the dialect's own; that list is gone.
+
 ## [0.14.0] - 2026-12-31
 
 ### Changed
