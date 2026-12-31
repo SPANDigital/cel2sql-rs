@@ -6,6 +6,20 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.29.0 (631 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 6 failing units
+  in 3 cases, all fixed below.
+- An iteration variable is checked where its comprehension binds it against
+  the dialect's reserved words as well as its alias limit, whether or not
+  the body reads it and whether or not the SQL writes it. `[1, 2].exists(user,
+  true)` now fails with `invalid-field-name` on PostgreSQL and Spark (before,
+  `... AS user WHERE TRUE` and `user -> TRUE`), and `[1, 2].exists(month,
+  true)` on Spark and OpenSearch (before, OpenSearch gave `(1 = 1 OR 1 = 1)`).
+  A reserved word the body reads is refused too, never written as
+  `AS select`.
+
 ## [0.13.0] - 2026-12-30
 
 ### Changed

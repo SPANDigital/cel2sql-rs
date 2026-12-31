@@ -840,6 +840,10 @@ impl SqlDialect for Sqlite {
         0
     }
 
+    fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
+        (RESERVED, "SQLite")
+    }
+
     fn validate_field_name(&self, name: &str) -> R {
         util::validate_sql_field_name(name, RESERVED, "SQLite", 0)
     }

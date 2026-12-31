@@ -7,7 +7,7 @@ use crate::error::Error;
 pub(crate) const MAX_POSTGRESQL_IDENTIFIER_LENGTH: usize = 63;
 
 /// Words that cannot be used as a column name without quoting.
-const RESERVED_SQL_KEYWORDS: &[&str] = &[
+pub(crate) const RESERVED_SQL_KEYWORDS: &[&str] = &[
     "all",
     "alter",
     "and",
@@ -133,6 +133,35 @@ pub(crate) fn validate_sql_field_name(
     if reserved.contains(&lower.as_str()) {
         return Err(Error::InvalidFieldName(format!(
             "field name '{name}' is a reserved {keyword_label} keyword"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates an iteration variable where its comprehension binds it, whether
+/// or not the body reads it and whether or not the dialect's SQL writes it:
+/// at most `max_length` bytes, the dialect's limit for an alias (0 for none),
+/// a plain identifier, and not one of the dialect's reserved words (SPEC.md,
+/// "Limits", "Identifier length").
+pub(crate) fn validate_iteration_variable(
+    name: &str,
+    max_length: usize,
+    reserved: &[&str],
+    keyword_label: &str,
+) -> Result<(), Error> {
+    if max_length > 0 && name.len() > max_length {
+        return Err(Error::InvalidFieldName(format!(
+            "iteration variable '{name}' exceeds {max_length} characters"
+        )));
+    }
+    if !is_plain_identifier(name) {
+        return Err(Error::InvalidFieldName(format!(
+            "iteration variable '{name}' contains invalid characters"
+        )));
+    }
+    if reserved.contains(&name.to_ascii_lowercase().as_str()) {
+        return Err(Error::InvalidFieldName(format!(
+            "iteration variable '{name}' is a reserved {keyword_label} keyword"
         )));
     }
     Ok(())

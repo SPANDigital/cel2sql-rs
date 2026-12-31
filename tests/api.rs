@@ -3342,6 +3342,38 @@ fn suite_v0_27_0_forms() {
     }
     assert!(convert(&exists(&long(100)), &opts(Dialect::MySql)).is_ok());
 
+    // It meets the field-name rules too, read or not, written or not: a
+    // reserved word is refused, never written as `AS select`, and renaming
+    // does not hide it (v0.29.0).
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ] {
+        for cel in [
+            exists("select"),
+            exists("SELECT"),
+            "[1, 2].exists(select, true)".to_string(),
+            case("select"),
+        ] {
+            assert!(
+                matches!(
+                    convert(&cel, &opts(dialect)),
+                    Err(Error::InvalidFieldName(_))
+                ),
+                "{dialect:?}: {cel}"
+            );
+        }
+    }
+    // Only the dialect's own words: `user` is reserved on PostgreSQL and
+    // Spark, not on MySQL.
+    assert!(convert(&case("user"), &opts(Dialect::PostgreSql)).is_err());
+    assert!(convert(&exists("user"), &opts(Dialect::MySql)).is_ok());
+
     // A variable written with a column name (column_alias) is that name in
     // SQL: an iteration variable equal to it, exactly or ignoring case, is
     // renamed, and generated names skip it.

@@ -712,6 +712,10 @@ impl SqlDialect for OpenSearch {
         0
     }
 
+    fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
+        (RESERVED, "OpenSearch SQL")
+    }
+
     fn validate_field_name(&self, name: &str) -> R {
         // Identifiers are never quoted, so only bare identifiers are accepted.
         util::validate_sql_field_name(name, RESERVED, "OpenSearch SQL", 0)

@@ -1136,6 +1136,21 @@ pub(crate) trait SqlDialect: Sync {
         self.max_identifier_length()
     }
 
+    /// The words a plain name must not be, and their label in messages.
+    /// `validate_field_name` refuses the same words.
+    fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
+        (util::RESERVED_SQL_KEYWORDS, "SQL")
+    }
+
+    /// Validates an iteration variable where its comprehension binds it:
+    /// the alias limit and the field-name rules (characters, reserved
+    /// words), before any dialect-specific form, so even a name the body
+    /// never reads or the SQL never writes is checked.
+    fn validate_iteration_variable(&self, name: &str) -> R {
+        let (reserved, label) = self.reserved_words();
+        util::validate_iteration_variable(name, self.max_alias_length(), reserved, label)
+    }
+
     /// Validates a field name (a JSON key or a nested field).
     fn validate_field_name(&self, name: &str) -> R {
         util::validate_field_name(name)
