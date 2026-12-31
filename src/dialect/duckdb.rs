@@ -3,89 +3,14 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::reserved;
 use crate::util;
 
 /// DuckDB 1.4 to 2.0, with native lists.
 pub(crate) struct DuckDb;
 
-/// DuckDB's reserved words.
-const RESERVED: &[&str] = &[
-    "all",
-    "alter",
-    "and",
-    "any",
-    "array",
-    "as",
-    "asc",
-    "between",
-    "by",
-    "case",
-    "cast",
-    "check",
-    "column",
-    "constraint",
-    "create",
-    "cross",
-    "current",
-    "current_date",
-    "current_time",
-    "current_timestamp",
-    "default",
-    "delete",
-    "desc",
-    "distinct",
-    "drop",
-    "else",
-    "end",
-    "except",
-    "exists",
-    "false",
-    "for",
-    "foreign",
-    "from",
-    "full",
-    "grant",
-    "group",
-    "having",
-    "in",
-    "index",
-    "inner",
-    "insert",
-    "intersect",
-    "into",
-    "is",
-    "isnull",
-    "join",
-    "lateral",
-    "left",
-    "like",
-    "limit",
-    "not",
-    "notnull",
-    "null",
-    "offset",
-    "on",
-    "or",
-    "order",
-    "outer",
-    "primary",
-    "references",
-    "right",
-    "select",
-    "set",
-    "table",
-    "then",
-    "to",
-    "true",
-    "union",
-    "unique",
-    "update",
-    "using",
-    "values",
-    "when",
-    "where",
-    "with",
-];
+/// SPEC.md's reserved words for the dialect (appendix "Reserved words").
+const RESERVED: &[&str] = reserved::DUCKDB;
 
 fn quote_key(key: &str) -> String {
     format!("'{}'", key.replace('\'', "''"))

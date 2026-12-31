@@ -29,6 +29,7 @@ impl Converter {
             // A dyn value may be JSON null, which no field test tells from a
             // missing key (SPEC.md, "Missing keys and JSON null").
             let (value, list) = ast::binary(e, op::IN).expect("x in []");
+            self.check_folded_names(list)?;
             if self.is_json_text_access(value) {
                 return Err(no_negated_form(
                     "this negation (a JSON null cannot be told from a missing key)",
@@ -40,6 +41,7 @@ impl Converter {
             return Ok(());
         }
         if let Some(value) = self.constant_condition(e) {
+            self.check_folded_names(e)?;
             d.write_constant_condition(self, !value);
             return Ok(());
         }

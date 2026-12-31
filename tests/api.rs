@@ -3477,3 +3477,110 @@ fn case_renaming_is_linear() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn suite_v0_30_0_names_and_reserved_words() {
+    let opts = |dialect| {
+        Options::new().dialect(dialect).schema(
+            "people",
+            Schema::new(vec![
+                FieldSchema::new("age", "bigint"),
+                FieldSchema::new("name", "text"),
+                FieldSchema::new("string_list", "text")
+                    .repeated()
+                    .element_type("text"),
+            ]),
+        )
+    };
+    let refused = |dialect, cel: &str| {
+        matches!(
+            convert(cel, &opts(dialect)),
+            Err(Error::InvalidFieldName(_))
+        )
+    };
+
+    // Names come first: every form that folds an empty literal list checks
+    // the iteration variables of the chain down to the `[]` (SPEC.md, "Empty
+    // lists"). `user` is reserved on PostgreSQL and Spark, not on MySQL.
+    for cel in [
+        "[].exists(user, true)",
+        "![].all(user, false)",
+        "[].map(user, user).exists(x, x == name)",
+        "[].filter(x, true).exists(user, user == name)",
+        r#"name in [].map(user, user + "!")"#,
+        "size([].map(x, x).filter(user, true)) == 0",
+        "size(string_list + [].map(user, user)) == 1",
+        "string_list + [].filter(user, true) == string_list",
+    ] {
+        for dialect in [Dialect::PostgreSql, Dialect::Spark] {
+            assert!(refused(dialect, cel), "{dialect:?}: {cel}");
+        }
+        assert!(convert(cel, &opts(Dialect::MySql)).is_ok(), "{cel}");
+        let ok = cel.replace("user", "usr");
+        assert!(convert(&ok, &opts(Dialect::PostgreSql)).is_ok(), "{ok}");
+    }
+
+    // SPEC's lists, and only them: a word on the dialect's list is refused
+    // as a loop variable and as a column; a word off it is accepted.
+    let exists = |var: &str| format!(r#"string_list.exists({var}, {var} == "b")"#);
+    for (dialect, refused_words, accepted_words) in [
+        (
+            Dialect::PostgreSql,
+            &["system_user", "lateral", "Verbose"][..],
+            &["update", "index", "values"][..],
+        ),
+        (
+            Dialect::MySql,
+            &["qualify", "master_bind", "update"],
+            &["user", "plan"],
+        ),
+        (
+            Dialect::Sqlite,
+            &["update", "values", "nothing"],
+            &["key", "action", "replace", "plan"],
+        ),
+        (
+            Dialect::DuckDb,
+            &["qualify", "glob", "pivot"],
+            &["update", "map", "current_date"],
+        ),
+        (
+            Dialect::BigQuery,
+            &["qualify", "graph_table"],
+            &["alter", "insert"],
+        ),
+        (
+            Dialect::Spark,
+            &["user", "lateral", "percentile_cont"],
+            &["hour", "month", "update", "array"],
+        ),
+        (
+            Dialect::OpenSearch,
+            &["score", "match_phrase"],
+            &["hour", "month", "left", "first"],
+        ),
+    ] {
+        for word in refused_words {
+            assert!(refused(dialect, &exists(word)), "{dialect:?}: {word}");
+            let column = Options::new().dialect(dialect).column_alias("name", *word);
+            assert!(
+                matches!(
+                    convert(r#"name == "a""#, &column),
+                    Err(Error::InvalidFieldName(_))
+                ),
+                "{dialect:?}: column {word}"
+            );
+        }
+        for word in accepted_words {
+            assert!(
+                convert(&exists(word), &opts(dialect)).is_ok(),
+                "{dialect:?}: {word}"
+            );
+            let column = Options::new().dialect(dialect).column_alias("name", *word);
+            assert!(
+                convert(r#"name == "a""#, &column).is_ok(),
+                "{dialect:?}: column {word}"
+            );
+        }
+    }
+}

@@ -1136,11 +1136,11 @@ pub(crate) trait SqlDialect: Sync {
         self.max_identifier_length()
     }
 
-    /// The words a plain name must not be, and their label in messages.
-    /// `validate_field_name` refuses the same words.
-    fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
-        (util::RESERVED_SQL_KEYWORDS, "SQL")
-    }
+    /// The words a plain name must not be, SPEC.md's list for the dialect
+    /// (appendix "Reserved words", `crate::reserved`), and their label in
+    /// messages. Field names, column names and iteration variables are all
+    /// checked against this list, and no other.
+    fn reserved_words(&self) -> (&'static [&'static str], &'static str);
 
     /// Validates an iteration variable where its comprehension binds it:
     /// the alias limit and the field-name rules (characters, reserved
@@ -1151,14 +1151,34 @@ pub(crate) trait SqlDialect: Sync {
         util::validate_iteration_variable(name, self.max_alias_length(), reserved, label)
     }
 
-    /// Validates a field name (a JSON key or a nested field).
+    /// Validates a field name (a nested field).
     fn validate_field_name(&self, name: &str) -> R {
-        util::validate_field_name(name)
+        self.validate_column_name(name)
     }
 
-    /// Validates a name written as a column.
+    /// Validates a name written as a column: a plain name of at most 63
+    /// characters, not on the dialect's list of reserved words.
     fn validate_column_name(&self, name: &str) -> R {
-        util::validate_field_name(name)
+        let (reserved, _) = self.reserved_words();
+        util::validate_sql_field_name(
+            name,
+            reserved,
+            "SQL",
+            util::MAX_POSTGRESQL_IDENTIFIER_LENGTH,
+        )
+    }
+
+    /// Validates a key of a JSON value or a map. A key is not a field name
+    /// (SPEC.md, "Reserved words"), but it is written bare in some forms, so
+    /// it meets the same checks as a column name.
+    fn validate_key_name(&self, name: &str) -> R {
+        let (reserved, _) = self.reserved_words();
+        util::validate_sql_field_name(
+            name,
+            reserved,
+            "SQL",
+            util::MAX_POSTGRESQL_IDENTIFIER_LENGTH,
+        )
     }
 
     // --- Capabilities ---

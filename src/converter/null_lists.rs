@@ -49,6 +49,47 @@ impl Converter {
         cur
     }
 
+    /// [`Converter::skip_empty_concat`], where the operands left out are not
+    /// written: the iteration variables of each are checked first, as if it
+    /// were written (SPEC.md, "Empty lists", "Names come first").
+    pub(super) fn skip_empty_concat_checked<'e>(
+        &self,
+        e: &'e IdedExpr,
+    ) -> Result<&'e IdedExpr, Error> {
+        let mut cur = e;
+        while let Some((l, r)) = ast::binary(cur, op::ADD) {
+            if !self.is_array_expression(cur) {
+                break;
+            }
+            if ast::is_empty_list(r) {
+                self.check_folded_names(r)?;
+                cur = l;
+            } else if ast::is_empty_list(l) {
+                self.check_folded_names(l)?;
+                cur = r;
+            } else {
+                break;
+            }
+        }
+        Ok(cur)
+    }
+
+    /// Checks the iteration variables of an expression written as a
+    /// constant without being visited: a comprehension over an empty literal
+    /// list, `map()`/`filter()` of one, the chain of `map()`/`filter()` down
+    /// to the `[]`, and the list of `x in L` (SPEC.md, "Empty lists", "Names
+    /// come first"). The names are checked as where the comprehensions bind
+    /// them, so whether an expression converts does not depend on whether
+    /// its list is empty. A loop down the chain, each node once.
+    pub(super) fn check_folded_names(&self, e: &IdedExpr) -> R {
+        let mut cur = ast::binary(e, op::IN).map_or(e, |(_, list)| list);
+        while let Some(comp) = ast::comprehension(cur) {
+            self.d.validate_iteration_variable(comp.var)?;
+            cur = comp.range;
+        }
+        Ok(())
+    }
+
     /// Whether the list `l` has a NULL test.
     pub(super) fn has_list_null_test(&self, l: &IdedExpr) -> bool {
         let key = (l.id, self.comprehension_vars.len());
@@ -251,14 +292,17 @@ impl Converter {
         let d = self.d;
         // Empty literal operands are left out before the operand is
         // classified: `(l.filter(...) + []) + r` has a filter() operand.
-        let e = self.skip_empty_concat(e);
+        let e = self.skip_empty_concat_checked(e)?;
         let built = d.guards_built_list_concat_operand() || d.empty_comprehension_list_is_null();
         if built {
             if self.is_built_list(e) {
                 return self.write_built_concat_operand(e);
             }
             if let Some((op::CONDITIONAL, None, [cond, a, b])) = ast::call(e) {
-                let (a, b) = (self.skip_empty_concat(a), self.skip_empty_concat(b));
+                let (a, b) = (
+                    self.skip_empty_concat_checked(a)?,
+                    self.skip_empty_concat_checked(b)?,
+                );
                 if self.is_built_list(a) || self.is_built_list(b) {
                     let parens = !d.list_concat_operands_are_arguments();
                     if parens {

@@ -274,8 +274,9 @@ impl Converter {
     /// a list column, not as a string.
     fn write_size(&mut self, x: &IdedExpr, list: bool) -> R {
         let d = self.d;
-        let x = self.skip_empty_concat(x);
+        let x = self.skip_empty_concat_checked(x)?;
         if ast::is_empty_list(x) {
+            self.check_folded_names(x)?;
             // An empty list has no element type to write (PostgreSQL's
             // ARRAY[] does not parse): its length is 0, on every dialect
             // (SPEC.md, "NULL list columns").
