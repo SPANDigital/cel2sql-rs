@@ -5,8 +5,9 @@
 #
 # ref is a tag or a commit of the suite repository; the default is the ref in
 # conformance/VERSION. Replaces conformance/cases, conformance/environments.yaml,
-# conformance/fixtures and conformance/SPEC.md (whose appendix "Reserved words"
-# src/reserved.rs is checked against), and writes the ref to conformance/VERSION.
+# conformance/fixtures and conformance/SPEC.md, and writes the ref to
+# conformance/VERSION. SPEC.md is copied for the tests that check data taken
+# from it (src/reserved.rs).
 # conformance/gaps.yaml is never touched.
 #
 # CONFORMANCE_REPO overrides where the suite is fetched from.

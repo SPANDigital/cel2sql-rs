@@ -277,9 +277,9 @@ container with this repo mounted at `/src`.
 
 ## Conformance workflow
 
-- Sync: `scripts/sync-conformance.sh [ref]` (as the Go and Python copies,
-  but for also copying `SPEC.md`, which `src/reserved.rs`'s test reads)
-  replaces `conformance/cases`, `environments.yaml`, `fixtures` and
+- Sync: `scripts/sync-conformance.sh [ref]` (identical below its header to
+  the other libraries' copies; `SPEC.md` is copied for `src/reserved.rs`'s
+  test) replaces `conformance/cases`, `environments.yaml`, `fixtures` and
   `SPEC.md`, and writes `VERSION`; `gaps.yaml` is never touched.
 - The runner claims only the dialects in `Dialect::ALL`; others are skipped
   as "dialect not implemented", so `gaps.yaml` lists defects of implemented
