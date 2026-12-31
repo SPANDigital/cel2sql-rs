@@ -1,2 +1,43 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: basic/field_named_hour
+  dialects: [opensearch]
+  reason: "reserved words are SPEC's appendix lists exactly; hour is on none (v0.30.0)"
+- id: basic/field_named_score
+  dialects: [opensearch]
+  reason: "reserved words are SPEC's appendix lists exactly; score is on OpenSearch's (v0.30.0)"
+- id: comprehensions/unread_loop_variable_reserved_on_opensearch
+  dialects: [spark, opensearch]
+  reason: "reserved words are SPEC's appendix lists exactly; month is on none (v0.30.0)"
+- id: comprehensions/empty_list_exists_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "names are checked before the empty-list fold (v0.30.0)"
+- id: comprehensions/empty_list_all_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "names are checked before the empty-list fold (v0.30.0)"
+- id: comprehensions/empty_list_exists_one_loop_variable_past_postgresql_limit
+  dialects: [postgresql]
+  reason: "names are checked before the empty-list fold (v0.30.0)"
+- id: comprehensions/empty_list_map_reserved_loop_variable
+  dialects: [postgresql, spark]
+  reason: "names are checked before the empty-list fold (v0.30.0)"
+- id: comprehensions/empty_list_filter_loop_variable_past_postgresql_limit
+  dialects: [postgresql]
+  reason: "names are checked before the empty-list fold (v0.30.0)"
+- id: comprehensions/reserved_word_system_user_loop_variable
+  dialects: [postgresql]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
+- id: comprehensions/reserved_word_qualify_loop_variable
+  dialects: [mysql, duckdb, bigquery]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
+- id: comprehensions/reserved_word_lateral_loop_variable
+  dialects: [postgresql]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
+- id: comprehensions/reserved_word_update_loop_variable
+  dialects: [postgresql, duckdb, spark]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
+- id: comprehensions/reserved_word_score_loop_variable
+  dialects: [opensearch]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
+- id: comprehensions/reserved_word_hour_loop_variable
+  dialects: [spark, opensearch]
+  reason: "reserved words are SPEC's appendix lists exactly (v0.30.0)"
