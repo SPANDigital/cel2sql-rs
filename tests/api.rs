@@ -2263,7 +2263,7 @@ fn suite_v0_22_0_fixes() {
     // A JSON list index below a key.
     assert_eq!(
         at(Dialect::MySql, r#"doc.labels[2] == "x""#),
-        "doc->>'$.labels[2]' = 'x'"
+        "CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[2]' END = 'x'"
     );
     // NOT as an operand of <.
     assert_eq!(
@@ -2430,24 +2430,24 @@ fn typed_json_list_index_and_dropped_empty_operand() {
     // An element of a list of ints is a number.
     assert_eq!(
         at(Dialect::PostgreSql, "nd.nums[0] == 1"),
-        "(nd->'nums'->>0)::numeric = 1"
+        "(CASE WHEN jsonb_typeof(nd->'nums') = 'array' THEN nd->'nums'->>0 END)::numeric = 1"
     );
     assert_eq!(
         at(Dialect::PostgreSql, "nd.nums[0] / 2 == 1"),
-        "CAST(nd->'nums'->>0 AS BIGINT) / 2 = 1"
+        "CAST(CASE WHEN jsonb_typeof(nd->'nums') = 'array' THEN nd->'nums'->>0 END AS BIGINT) / 2 = 1"
     );
     assert_eq!(
         at(Dialect::MySql, "nd.nums[0] == 1"),
-        "(nd->>'$.nums[0]') + 0 = 1"
+        "(CASE WHEN JSON_TYPE(nd->'$.nums') = 'ARRAY' THEN nd->>'$.nums[0]' END) + 0 = 1"
     );
     // A string element on the right of || is parenthesized on PostgreSQL.
     assert_eq!(
         at(Dialect::PostgreSql, r#""prefix" + doc.labels[0] == "px""#),
-        "'prefix' || (doc->'labels'->>0) = 'px'"
+        "'prefix' || (CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END) = 'px'"
     );
     assert_eq!(
         at(Dialect::PostgreSql, r#"doc.labels[0] != "x""#),
-        "doc->'labels'->>0 != 'x'"
+        "CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END != 'x'"
     );
     // The NULL-list guard stays once [] is dropped.
     assert_eq!(
@@ -2504,7 +2504,7 @@ fn json_lists_in_concatenations_and_map_transform_scope() {
     // A string JSON element on the right of ||.
     assert_eq!(
         at(Dialect::PostgreSql, r#""x" + doc.labels[0] == "xy""#),
-        "'x' || (doc->'labels'->>0) = 'xy'"
+        "'x' || (CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END) = 'xy'"
     );
     // A map() transform is read in its scope: tags is the element there.
     assert_eq!(
@@ -2913,11 +2913,11 @@ fn suite_v0_23_0_forms() {
     // A dyn JSON variable is read as a list under a key.
     assert_eq!(
         at(Dialect::PostgreSql, r#""z" in labels"#),
-        "'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels)))"
+        "CASE jsonb_typeof(labels) WHEN 'array' THEN 'z' = ANY(ARRAY(SELECT jsonb_array_elements_text(labels))) WHEN 'object' THEN labels->'z' IS NOT NULL END"
     );
     assert_eq!(
         at(Dialect::PostgreSql, "labels[0] > 2"),
-        "(labels->>0)::numeric > 2"
+        "(CASE WHEN jsonb_typeof(labels) = 'array' THEN labels->>0 END)::numeric > 2"
     );
     // A JSON string value beside a text column is concatenated.
     assert_eq!(
@@ -3042,11 +3042,11 @@ fn suite_v0_24_0_forms() {
     // repeated JSON column too, an index being a path step.
     assert_eq!(
         at(Dialect::PostgreSql, r#"product.metadata.labels[0] != "x""#),
-        "CASE WHEN jsonb_typeof(product.metadata->'labels'->0) = 'null' THEN TRUE ELSE product.metadata->'labels'->>0 != 'x' END"
+        "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(product.metadata->'labels') = 'array' THEN product.metadata->'labels'->0 END) = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(product.metadata->'labels') = 'array' THEN product.metadata->'labels'->>0 END != 'x' END"
     );
     assert_eq!(
         at(Dialect::MySql, r#"product.metadata.labels[0] != "x""#),
-        "CASE WHEN JSON_TYPE(product.metadata->'$.labels[0]') = 'NULL' THEN TRUE ELSE product.metadata->>'$.labels[0]' != 'x' END"
+        "CASE WHEN JSON_TYPE(CASE WHEN JSON_TYPE(product.metadata->'$.labels') = 'ARRAY' THEN product.metadata->'$.labels[0]' END) = 'NULL' THEN TRUE ELSE CASE WHEN JSON_TYPE(product.metadata->'$.labels') = 'ARRAY' THEN product.metadata->>'$.labels[0]' END != 'x' END"
     );
     assert_eq!(
         at(Dialect::Sqlite, r#"product.keywords[1] != "y""#),
@@ -3055,7 +3055,7 @@ fn suite_v0_24_0_forms() {
     // At the top, == keeps its form.
     assert_eq!(
         at(Dialect::PostgreSql, r#"labels[0] == "x""#),
-        "labels->>0 = 'x'"
+        "CASE WHEN jsonb_typeof(labels) = 'array' THEN labels->>0 END = 'x'"
     );
     // exists_one() over map() of a NULL list is guarded like all().
     assert_eq!(
@@ -3134,7 +3134,7 @@ fn json_null_index_test_reads_the_storage_type() {
     let options = Options::new().json_variable("doc", None);
     assert_eq!(
         convert(r#"doc.labels[0] != "x""#, &options).unwrap(),
-        "CASE WHEN jsonb_typeof(doc->'labels'->0) = 'null' THEN TRUE ELSE doc->'labels'->>0 != 'x' END"
+        "CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->0 END) = 'null' THEN TRUE ELSE CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END != 'x' END"
     );
     let options = Options::new().schema(
         "t",
@@ -4092,4 +4092,128 @@ fn spark_refuses_has_directly_off_a_list_element() {
     // Other dialects are not refused.
     let pg = Options::new().json_variable("tree", None);
     assert!(convert("has(tree.rows[0].b)", &pg).is_ok());
+}
+
+/// SPEC.md, "JSON key chains": a key is never an index, whatever its text.
+/// A step is a key or an index by the expression it comes from, never by
+/// the text of the key; a key shaped like an index is refused, and a key
+/// sought by `in` is a value, never a step of a path.
+#[test]
+fn a_key_shaped_like_an_index_never_becomes_one() {
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ] {
+        let options = Options::new().dialect(dialect).json_variable("tree", None);
+        for cel in [
+            r#"tree.rows["0"] == "x""#,
+            r#"tree["rows"]["0"].a == "x""#,
+            r#"tree["[0]"] == "x""#,
+            r#"tree.rows["-1"].a == "x""#,
+            r#"has(tree.rows["0"].a)"#,
+            r#"size(tree.rows["0"]) > 0"#,
+        ] {
+            assert!(
+                matches!(convert(cel, &options), Err(Error::InvalidFieldName(_))),
+                "{dialect:?}: {cel}"
+            );
+        }
+    }
+    let pg = Options::new().json_variable("tree", None);
+    assert_eq!(
+        convert(r#""0" in tree.rows"#, &pg).unwrap(),
+        "CASE jsonb_typeof(tree->'rows') WHEN 'array' THEN '0' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'rows'))) WHEN 'object' THEN tree->'rows'->'0' IS NOT NULL END"
+    );
+    let got = convert_parameterized(r#""0" in tree.rows"#, &pg).unwrap();
+    assert_eq!(
+        got.sql,
+        "CASE jsonb_typeof(tree->'rows') WHEN 'array' THEN $1 = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'rows'))) WHEN 'object' THEN tree->'rows'->$2 IS NOT NULL END"
+    );
+}
+
+/// SPEC.md, "Computed list indexes", "An index into a JSON list", and
+/// "JSON key chains", "List indexes that read nothing".
+#[test]
+fn computed_and_bad_json_list_indexes() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .schema("t", Schema::new(vec![FieldSchema::new("age", "bigint")]))
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    assert_eq!(
+        at(Dialect::PostgreSql, r#"tree.rows[t.age].a == "x""#),
+        "tree->'rows'->(CASE WHEN t.age BETWEEN 0 AND 2147483647 THEN CAST(t.age AS INTEGER) END)->>'a' = 'x'"
+    );
+    assert_eq!(
+        at(Dialect::Sqlite, r#"tree.rows[tree.n].a == "x""#),
+        "json_extract(tree, '$.rows[' || (CASE WHEN json_type(tree, '$.n') IN ('integer', 'real') THEN CASE WHEN json_extract(tree, '$.n') BETWEEN 0 AND 2147483647 AND json_extract(tree, '$.n') = FLOOR(json_extract(tree, '$.n')) THEN CAST(json_extract(tree, '$.n') AS INTEGER) END END) || '].a') = 'x'"
+    );
+    // A uint and a whole double read the element of that number.
+    for cel in [r#"tree.rows[1u] == "x""#, r#"tree.rows[1.0] == "x""#] {
+        assert_eq!(
+            at(Dialect::Sqlite, cel),
+            "json_extract(tree, '$.rows[1]') = 'x'"
+        );
+    }
+    // A literal that CEL fails on reads nothing, on every dialect.
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+    ] {
+        for index in [
+            "-1",
+            "2147483648",
+            "9223372036854775807",
+            "18446744073709551615u",
+            "0.5",
+            "-1.0",
+        ] {
+            assert_eq!(
+                at(dialect, &format!(r#"tree.rows[{index}].a == "s""#)),
+                "NULL = 's'",
+                "{dialect:?}: {index}"
+            );
+        }
+    }
+    // An element of an untyped JSON list as an index: its type is not known.
+    assert!(matches!(
+        convert(
+            r#"tree.rows[tree.m[0]].a == "x""#,
+            &opts(Dialect::PostgreSql)
+        ),
+        Err(Error::UnsupportedDialectFeature(_))
+    ));
+    // Nested indexes are classified once each, and fail at once.
+    let mut cel = String::from("tree.n");
+    for _ in 0..40 {
+        cel = format!("tree.rows[{cel}]");
+    }
+    let start = std::time::Instant::now();
+    let sql = convert(
+        &format!(r#"{cel} == "x""#),
+        &opts(Dialect::MySql).max_depth(2000),
+    );
+    assert!(
+        matches!(sql, Err(Error::UnsupportedDialectFeature(_))),
+        "{sql:?}"
+    );
+    // An int index built of 60 operands is classified once.
+    let cel = format!(r#"tree.rows[t.age{}].a == "x""#, " + t.age".repeat(60));
+    let sql = convert(&cel, &opts(Dialect::PostgreSql).max_depth(2000)).unwrap();
+    assert!(
+        sql.starts_with("tree->'rows'->(CASE WHEN t.age + t.age"),
+        "{sql}"
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }

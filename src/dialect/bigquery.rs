@@ -18,27 +18,47 @@ fn escape_key(key: &str) -> String {
     key.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
-/// The keys as the body of a path string after `$.`, a list index step
-/// appended as it is (`rows[0].a`).
-fn json_path(keys: &[Step]) -> String {
-    let mut path = String::from("$");
-    for k in keys {
-        path.push_str(&step_path(k));
-    }
-    path
+/// The keys as one path string, each key escaped: `'$.rows[0].a'`.
+fn write_json_path_string(c: &mut Converter, keys: &[Step]) -> R {
+    // A computed index is never in a path: the path is split there.
+    crate::path::write_path(c, keys, escape_key, crate::path::Concat::Pipes)
 }
 
-/// One step of a path string: `.key`, escaped, or `[i]`.
-fn step_path(step: &Step) -> String {
-    match step {
-        Step::Key(k) => format!(".{}", escape_key(k)),
-        Step::Index(i) => format!("[{i}]"),
-    }
-}
+/// A read of the value a path split at a computed index gives: the value,
+/// the steps after it, and whether the path was split.
+type SplitRead<'a> = dyn FnMut(&mut Converter, F, &[Step], bool) -> R + 'a;
 
-/// Whether a path holds a list index: it is written as one path string.
-fn has_index_step(keys: &[Step]) -> bool {
-    crate::path::has_index(keys)
+/// Calls `read` with the JSON value and the rest of the path it reads:
+/// `base` and `keys` where no index is computed, and otherwise the element
+/// at the first computed index, `JSON_QUERY_ARRAY(x, '$.rows')[SAFE_OFFSET(K)]`,
+/// and the steps after it, the last argument true (SPEC.md, "Computed list
+/// indexes", "An index into a JSON list").
+fn split_at_computed(c: &mut Converter, base: F, keys: &[Step], read: &mut SplitRead) -> R {
+    let Some(j) = keys.iter().position(|s| matches!(s, Step::Computed(_))) else {
+        return read(c, base, keys, false);
+    };
+    let (prefix, rest) = (&keys[..j], &keys[j + 1..]);
+    let Step::Computed(index) = &keys[j] else {
+        unreachable!("position of a computed step");
+    };
+    let mut element = |c: &mut Converter| -> R {
+        c.w("JSON_QUERY_ARRAY(");
+        base(c)?;
+        if !prefix.is_empty() {
+            c.w(", ");
+            write_json_path_string(c, prefix)?;
+        }
+        c.w(")[SAFE_OFFSET(");
+        c.write_computed_index(index)?;
+        c.w(")]");
+        Ok(())
+    };
+    split_at_computed(
+        c,
+        &mut element,
+        rest,
+        &mut |c: &mut Converter, b: F, keys: &[Step], _| read(c, b, keys, true),
+    )
 }
 
 /// The BigQuery type of an element type name, for `ARRAY<T>[]`.
@@ -55,6 +75,44 @@ fn normalize_type(type_name: &str) -> String {
         _ => return type_name.to_ascii_uppercase(),
     }
     .to_string()
+}
+
+impl BigQuery {
+    /// A read of `keys` in `base`, as text (`JSON_VALUE`) or as JSON
+    /// (`JSON_QUERY`). A read through an index that reads nothing is NULL.
+    fn write_read(&self, c: &mut Converter, base: F, keys: &[Step], text: bool) -> R {
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
+        let f = if text { "JSON_VALUE(" } else { "JSON_QUERY(" };
+        split_at_computed(
+            c,
+            base,
+            keys,
+            &mut |c: &mut Converter, b: F, keys: &[Step], split| {
+                if keys.is_empty() {
+                    // The element at a computed index itself.
+                    if text {
+                        c.w("JSON_VALUE(");
+                        b(c)?;
+                        c.w(")");
+                        return Ok(());
+                    }
+                    return b(c);
+                }
+                if !split && !crate::path::has_index(keys) {
+                    return self.json_path_steps(c, b, keys, text);
+                }
+                c.w(f);
+                b(c)?;
+                c.w(", ");
+                write_json_path_string(c, keys)?;
+                c.w(")");
+                Ok(())
+            },
+        )
+    }
 }
 
 impl SqlDialect for BigQuery {
@@ -271,26 +329,6 @@ impl SqlDialect for BigQuery {
         c.w(&format!("ARRAY<{}>[]", normalize_type(type_name)));
     }
 
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("JSON_VALUE(");
-        base(c)?;
-        c.w(&format!(", '$[{index}]')"));
-        Ok(())
-    }
-
-    /// `JSON_VALUE(x, '$.a.labels[0]')`: the keys and the index are one
-    /// path (SPEC.md, "JSON key chains", a list index after a chain).
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
-        if keys.is_empty() {
-            return self.write_json_root_index(c, base, index);
-        }
-        let path = json_path(keys);
-        c.w("JSON_VALUE(");
-        base(c)?;
-        c.w(&format!(", '{path}[{index}]')"));
-        Ok(())
-    }
-
     fn write_json_field_access(
         &self,
         c: &mut Converter,
@@ -304,32 +342,23 @@ impl SqlDialect for BigQuery {
             "JSON_QUERY("
         });
         base(c)?;
-        c.w(&format!(", '${}')", step_path(field)));
+        c.w(", ");
+        write_json_path_string(c, std::slice::from_ref(field))?;
+        c.w(")");
         Ok(())
     }
 
     /// A path with a list index in it is one path, `JSON_VALUE(x,
     /// '$.rows[0].a.b')`, as `JSON_VALUE(x, '$.labels[0]')` is; keys alone
     /// are one `JSON_QUERY` each (SPEC.md, "JSON key chains", "A chain after
-    /// a list index").
+    /// a list index"). After a computed index the rest is one path of the
+    /// element.
     fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
-        if !has_index_step(keys) {
-            return self.json_path_steps(c, base, keys, true);
-        }
-        c.w("JSON_VALUE(");
-        base(c)?;
-        c.w(&format!(", '{}')", json_path(keys)));
-        Ok(())
+        self.write_read(c, base, keys, true)
     }
 
     fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
-        if !has_index_step(keys) {
-            return self.json_path_steps(c, base, keys, false);
-        }
-        c.w("JSON_QUERY(");
-        base(c)?;
-        c.w(&format!(", '{}')", json_path(keys)));
-        Ok(())
+        self.write_read(c, base, keys, false)
     }
 
     fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
@@ -347,11 +376,19 @@ impl SqlDialect for BigQuery {
         base: F,
         keys: &[Step],
     ) -> R {
-        let path = json_path(keys);
-        c.w("JSON_QUERY(");
-        base(c)?;
-        c.w(&format!(", '{path}') IS NOT NULL"));
-        Ok(())
+        split_at_computed(
+            c,
+            base,
+            keys,
+            &mut |c: &mut Converter, b: F, keys: &[Step], _| {
+                c.w("JSON_QUERY(");
+                b(c)?;
+                c.w(", ");
+                write_json_path_string(c, keys)?;
+                c.w(") IS NOT NULL");
+                Ok(())
+            },
+        )
     }
 
     fn write_json_array_elements(
@@ -404,10 +441,36 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
-    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("JSON_TYPE(JSON_QUERY(");
-        base(c)?;
-        c.w(&format!(", '$[{index}]')) = 'null'"));
+    fn write_json_number_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[Step],
+        _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        c.w("JSON_TYPE(");
+        self.write_json_path_as_json(c, base, keys)?;
+        c.w(") = 'number'");
+        Ok(true)
+    }
+
+    fn list_index_int_type(&self) -> &'static str {
+        "INT64"
+    }
+
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        Some(("array", "object"))
+    }
+
+    /// `X['q'] IS NOT NULL`: the JSON subscript operator takes the key as a
+    /// value, is SQL NULL for a missing key or a value that is no object,
+    /// and JSON null for a key holding null. `JSON_KEYS` quotes a key with
+    /// special characters (SPEC.md, "Membership in a `dyn` value").
+    fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
+        value(c)?;
+        c.w("[");
+        elem(c)?;
+        c.w("] IS NOT NULL");
         Ok(())
     }
 

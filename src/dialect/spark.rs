@@ -373,22 +373,15 @@ impl SqlDialect for Spark {
         ));
     }
 
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("get_json_object(");
-        base(c)?;
-        c.w(&format!(", '$[{index}]')"));
-        Ok(())
-    }
-
     fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // One path: get_json_object of a key holding a string gives its text,
         // which an outer get_json_object would read as JSON (SPEC.md, "JSON
-        // lists").
-        let path = crate::path::json_dot_path(keys);
-        c.w("get_json_object(");
-        base(c)?;
-        c.w(&format!(", '{path}')"));
-        Ok(())
+        // lists"). A read through an index that reads nothing is NULL.
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
+        write_get_json_object(c, base, keys)
     }
 
     fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
@@ -403,10 +396,7 @@ impl SqlDialect for Spark {
         _is_final: bool,
     ) -> R {
         // get_json_object always gives a string.
-        c.w("get_json_object(");
-        base(c)?;
-        c.w(&format!(", '${}')", crate::path::step_path(field)));
-        Ok(())
+        self.write_json_path(c, base, std::slice::from_ref(field))
     }
 
     fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
@@ -448,21 +438,13 @@ impl SqlDialect for Spark {
                         .into(),
                 ));
             }
-            c.w("CASE WHEN get_json_object(");
-            base(c)?;
-            c.w(&format!(
-                ", '{}') IS NOT NULL THEN ",
-                crate::path::json_dot_path(parents)
-            ));
+            c.w("CASE WHEN ");
+            write_get_json_object(c, &mut *base, parents)?;
+            c.w(" IS NOT NULL THEN ");
             self.write_json_path_existence(
                 c,
                 false,
-                &mut |c: &mut Converter| {
-                    c.w("get_json_object(");
-                    base(c)?;
-                    c.w(&format!(", '{}')", crate::path::json_dot_path(element)));
-                    Ok(())
-                },
+                &mut |c: &mut Converter| write_get_json_object(c, &mut *base, element),
                 rest,
             )?;
             c.w(" END");
@@ -476,16 +458,8 @@ impl SqlDialect for Spark {
         }
         // No list index is left among the parents: each is a key.
         let parents: Vec<&str> = parents.iter().filter_map(Step::key).collect();
-        let mut schema = String::from("MAP<STRING, STRING>");
-        for step in parents.iter().rev() {
-            schema = format!("STRUCT<`{step}`: {schema}>");
-        }
-        c.w("map_contains_key(from_json(");
-        base(c)?;
-        c.w(&format!(", '{}')", quote(&schema)));
-        for step in &parents {
-            c.w(&format!(".`{step}`"));
-        }
+        c.w("map_contains_key(");
+        write_from_json_field(c, base, &parents, "MAP<STRING, STRING>")?;
         c.w(&format!(", '{}')", quote(last)));
         Ok(())
     }
@@ -520,6 +494,18 @@ impl SqlDialect for Spark {
         false
     }
 
+    fn json_has_on_loop_element(&self) -> bool {
+        false
+    }
+
+    fn dyn_map_membership_is_call(&self) -> bool {
+        true
+    }
+
+    fn supports_dyn_membership(&self) -> bool {
+        true
+    }
+
     fn write_json_null_test(
         &self,
         c: &mut Converter,
@@ -527,12 +513,114 @@ impl SqlDialect for Spark {
         keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
-        let path = crate::path::json_dot_path(keys);
-        write_variant_null_test(c, base, &path)
+        write_variant_null_test(c, base, keys)
     }
 
-    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
-        write_variant_null_test(c, base, &format!("$[{index}]"))
+    /// No test: ``from_json(x, 'STRUCT<`n`: DOUBLE>').`n` `` is NULL for
+    /// anything but a number (a string, null, a missing key).
+    fn write_json_number_test(
+        &self,
+        _c: &mut Converter,
+        _base: F,
+        _keys: &[Step],
+        _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    fn write_json_index_number(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        let keys: Vec<&str> = keys
+            .iter()
+            .map(|k| {
+                k.key().ok_or_else(|| {
+                    Error::UnsupportedDialectFeature(
+                        "a list index read from an element of a JSON list is not supported by Spark"
+                            .into(),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        write_from_json_field(c, base, &keys, "DOUBLE")
+    }
+
+    fn list_index_int_type(&self) -> &'static str {
+        "INT"
+    }
+
+    /// `CASE WHEN A IS NOT NULL THEN array_contains(A, 'q') ELSE
+    /// map_contains_key(M, 'q') END`, `A` and `M` the value read with
+    /// `from_json` from the root of the path as `ARRAY<STRING>` and `MAP<STRING,
+    /// STRING>`, each NULL for any other value. After a list index the root
+    /// is the element, read by `get_json_object`, under the test that the key
+    /// after the index is there (SPEC.md, "Membership in a `dyn` value").
+    fn write_dyn_membership(
+        &self,
+        c: &mut Converter,
+        object_only: bool,
+        top: bool,
+        _is_jsonb: bool,
+        elem: F,
+        base: F,
+        keys: &[Step],
+        _value: F,
+        _list: F,
+    ) -> R {
+        // A value read at a trailing index: get_json_object gives a string
+        // element holding JSON text as that text, as it gives a list.
+        if keys.last().is_some_and(Step::is_index) {
+            return Err(Error::UnsupportedDialectFeature(
+                "membership in a value read at a trailing JSON list index is not supported by Spark"
+                    .into(),
+            ));
+        }
+        let (element, rest) = match keys.iter().rposition(Step::is_index) {
+            Some(i) => (Some(&keys[..=i]), &keys[i + 1..]),
+            None => (None, keys),
+        };
+        let names: Vec<&str> = rest.iter().filter_map(Step::key).collect();
+        let guard = element
+            .filter(|_| !rest.is_empty() && !object_only)
+            .map(|_| &keys[..keys.len() - rest.len() + 1]);
+        if let Some(guard) = guard {
+            c.w("CASE WHEN ");
+            write_get_json_object(c, &mut *base, guard)?;
+            c.w(" IS NOT NULL THEN ");
+        }
+        let mut root = |c: &mut Converter| match element {
+            Some(element) => write_get_json_object(c, &mut *base, element),
+            None => base(c),
+        };
+        if object_only {
+            c.w("map_contains_key(");
+            write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
+            c.w(", ");
+            elem(c)?;
+            c.w(")");
+            return Ok(());
+        }
+        c.w("CASE WHEN ");
+        write_from_json_field(c, &mut root, &names, "ARRAY<STRING>")?;
+        c.w(" IS NOT NULL THEN ");
+        if !top {
+            c.w("COALESCE(");
+        }
+        c.w("array_contains(");
+        write_from_json_field(c, &mut root, &names, "ARRAY<STRING>")?;
+        c.w(", ");
+        elem(c)?;
+        c.w(")");
+        if !top {
+            c.w(", FALSE)");
+        }
+        c.w(" ELSE map_contains_key(");
+        write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
+        c.w(", ");
+        elem(c)?;
+        c.w(") END");
+        if guard.is_some() {
+            c.w(" END");
+        }
+        Ok(())
     }
 
     fn json_column_membership_is_null_safe(&self) -> bool {
@@ -793,17 +881,65 @@ impl SqlDialect for Spark {
 /// null the test must be NULL for a missing key, and is `schema_of_variant()
 /// = 'VOID'` (SPEC.md, "Missing keys and JSON null", "Two values that can be
 /// null").
-fn write_variant_null_test(c: &mut Converter, base: F, path: &str) -> R {
+fn write_variant_null_test(c: &mut Converter, base: F, keys: &[Step]) -> R {
     let two_values = c.two_values_null_test();
     c.w(if two_values {
-        "schema_of_variant(variant_get(parse_json("
+        "schema_of_variant("
     } else {
-        "is_variant_null(variant_get(parse_json("
+        "is_variant_null("
     });
-    base(c)?;
-    c.w(&format!("), '{path}'))"));
+    // A read through an index that reads nothing is NULL.
+    if crate::path::reads_nothing(keys) {
+        c.w("NULL)");
+    } else {
+        c.w("variant_get(parse_json(");
+        base(c)?;
+        c.w("), ");
+        write_path_string(c, keys)?;
+        c.w("))");
+    }
     if two_values {
         c.w(" = 'VOID'");
+    }
+    Ok(())
+}
+
+/// The path string of `keys`, each `'` doubled; around a computed index,
+/// `concat('$.rows[', K, '].a')`.
+fn write_path_string(c: &mut Converter, keys: &[Step]) -> R {
+    crate::path::write_quoted_path(c, keys, crate::path::Concat::Function("concat"))
+}
+
+/// `get_json_object(x, '$.a.b')`.
+fn write_get_json_object(c: &mut Converter, base: F, keys: &[Step]) -> R {
+    c.w("get_json_object(");
+    base(c)?;
+    c.w(", ");
+    write_path_string(c, keys)?;
+    c.w(")");
+    Ok(())
+}
+
+/// ``from_json(x, 'STRUCT<`a`: STRUCT<`b`: T>>').`a`.`b` ``: the value at
+/// the keys `keys` of `base` parsed as `leaf`, each key in backquotes;
+/// `from_json(x, 'T')` for no key. Where the outermost field is
+/// `_corrupt_record`, which `from_json` takes for the column of corrupt
+/// records and refuses unless it is a nullable string, the call names that
+/// column `-` (SPEC.md, "has() on BigQuery and Spark", "`_corrupt_record`").
+pub(crate) fn write_from_json_field(c: &mut Converter, base: F, keys: &[&str], leaf: &str) -> R {
+    let mut schema = leaf.to_string();
+    for key in keys.iter().rev() {
+        schema = format!("STRUCT<`{key}`: {schema}>");
+    }
+    c.w("from_json(");
+    base(c)?;
+    c.w(&format!(", '{}'", schema.replace('\'', "''")));
+    if keys.first() == Some(&"_corrupt_record") {
+        c.w(", map('columnNameOfCorruptRecord', '-')");
+    }
+    c.w(")");
+    for key in keys {
+        c.w(&format!(".`{key}`"));
     }
     Ok(())
 }

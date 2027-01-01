@@ -15,18 +15,114 @@ fn quote_key(key: &str) -> String {
 }
 
 /// One step of a JSON path after `->` or `->>`: a quoted key, or a list
-/// index as a number (`tree->'rows'->0`).
-fn arrow_step(step: &Step) -> String {
+/// index as a number (`tree->'rows'->0`), a computed one in parentheses
+/// (`tree->'rows'->(K)`).
+fn write_arrow_step(c: &mut Converter, step: &Step) -> R {
     match step {
-        Step::Key(k) => quote_key(k),
-        Step::Index(i) => i.to_string(),
+        Step::Key(k) => c.w(&quote_key(k)),
+        Step::Index(i) => c.w(&i.to_string()),
+        Step::Computed(e) => {
+            c.w("(");
+            c.write_computed_index(e)?;
+            c.w(")");
+        }
+        Step::Nothing => {
+            return Err(Error::InvalidArguments(
+                "a list index that reads nothing has no path".into(),
+            ));
+        }
     }
+    Ok(())
+}
+
+/// The key sought after `->`: a literal or a parameter as it is, anything
+/// else in parentheses, since `->` binds more tightly than what it holds.
+fn write_key_operand(c: &mut Converter, elem: F) -> R {
+    let start = c.len();
+    elem(c)?;
+    let written = c.take_from(start);
+    if is_literal_or_placeholder(&written) {
+        c.w(&written);
+    } else {
+        c.w("(");
+        c.w(&written);
+        c.w(")");
+    }
+    Ok(())
+}
+
+/// Whether `s` is one string literal (`'a''b'`) or a placeholder (`$1`).
+fn is_literal_or_placeholder(s: &str) -> bool {
+    if let Some(digits) = s.strip_prefix('$') {
+        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    s.len() >= 2
+        && s.starts_with('\'')
+        && s.ends_with('\'')
+        && !s[1..s.len() - 1].replace("''", "").contains('\'')
+}
+
+/// The lists a read of `keys` must test to be arrays: each list indexed by
+/// the last step, or by a step followed by another index. `jsonb`'s `->`
+/// and `->>` with an integer read a scalar as a list of one; a key after
+/// the index finds nothing in a scalar (SPEC.md, "JSON key chains", "An
+/// index reads only a list").
+fn guarded_lists(keys: &[Step]) -> Vec<usize> {
+    (0..keys.len())
+        .filter(|&i| keys[i].is_index() && keys.get(i + 1).is_none_or(Step::is_index))
+        .collect()
 }
 
 /// Whether `s` is an integer literal as written: an optional `-`, then digits.
 fn is_integer_literal(s: &str) -> bool {
     let digits = s.strip_prefix('-').unwrap_or(s);
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+impl Postgres {
+    /// A read of `keys` in `base`, as text or as JSON, made only where each
+    /// list of [`guarded_lists`] is an array on `jsonb`: `CASE WHEN
+    /// jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END`.
+    /// `json`'s `->` gives NULL for a scalar, and takes no test. A read
+    /// through an index that reads nothing is `NULL`.
+    fn write_guarded_read(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[Step],
+        text: bool,
+        is_jsonb: bool,
+    ) -> R {
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
+        let lists = if is_jsonb {
+            guarded_lists(keys)
+        } else {
+            Vec::new()
+        };
+        if lists.is_empty() {
+            return self.json_path_steps(c, base, keys, text);
+        }
+        c.w("CASE WHEN ");
+        for (n, &i) in lists.iter().enumerate() {
+            if n > 0 {
+                c.w(" AND ");
+            }
+            c.w("jsonb_typeof(");
+            if i == 0 {
+                base(c)?;
+            } else {
+                self.json_path_steps(c, &mut *base, &keys[..i], false)?;
+            }
+            c.w(") = 'array'");
+        }
+        c.w(" THEN ");
+        self.json_path_steps(c, base, keys, text)?;
+        c.w(" END");
+        Ok(())
+    }
 }
 
 impl SqlDialect for Postgres {
@@ -268,24 +364,17 @@ impl SqlDialect for Postgres {
     ) -> R {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
-        c.w(&arrow_step(field));
-        Ok(())
+        write_arrow_step(c, field)
     }
 
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        base(c)?;
-        c.w(&format!("->>{index}"));
-        Ok(())
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        let is_jsonb = c.root_jsonb;
+        self.write_guarded_read(c, base, keys, true, is_jsonb)
     }
 
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
-        if keys.is_empty() {
-            return self.write_json_root_index(c, base, index);
-        }
-        // doc->'labels'->>0: (doc->>'labels')[1] is a syntax error.
-        self.json_path_steps(c, base, keys, false)?;
-        c.w(&format!("->>{index}"));
-        Ok(())
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        let is_jsonb = c.root_jsonb;
+        self.write_guarded_read(c, base, keys, false, is_jsonb)
     }
 
     /// `x->'k' IS NOT NULL`, on `jsonb` as on `json`: `x ? 'k'` is true
@@ -310,7 +399,7 @@ impl SqlDialect for Postgres {
         // read the index '0' as a key of an object (SPEC.md, "JSON key
         // chains", "A chain after a list index").
         if !is_jsonb || crate::path::has_index(keys) {
-            self.write_json_path_as_json(c, base, keys)?;
+            self.json_path_steps(c, base, keys, false)?;
             c.w(" IS NOT NULL");
             return Ok(());
         }
@@ -318,7 +407,7 @@ impl SqlDialect for Postgres {
         base(c)?;
         for key in keys {
             c.w(", ");
-            c.w(&arrow_step(key));
+            write_arrow_step(c, key)?;
         }
         c.w(") IS NOT NULL");
         Ok(())
@@ -339,7 +428,7 @@ impl SqlDialect for Postgres {
         if parents.is_empty() {
             base(c)?;
         } else {
-            self.write_json_path_as_json(c, base, parents)?;
+            self.json_path_steps(c, base, parents, false)?;
         }
         c.w(") = 'object'");
         Ok(())
@@ -351,30 +440,68 @@ impl SqlDialect for Postgres {
         } else {
             "json_typeof("
         });
-        self.write_json_path_as_json(c, base, keys)?;
+        self.write_guarded_read(c, base, keys, false, is_jsonb)?;
         c.w(") = 'null'");
         Ok(())
     }
 
-    fn write_json_index_null_test(
+    fn write_json_number_test(
         &self,
         c: &mut Converter,
         base: F,
         keys: &[Step],
-        index: i64,
         is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        c.w(if is_jsonb {
+            "jsonb_typeof("
+        } else {
+            "json_typeof("
+        });
+        self.write_guarded_read(c, base, keys, false, is_jsonb)?;
+        c.w(") = 'number'");
+        Ok(true)
+    }
+
+    /// `CAST(i AS INTEGER)`: `->` of `jsonb` takes an int4, and `jsonb ->
+    /// bigint` does not exist.
+    fn write_int_list_index(&self, c: &mut Converter, index: F) -> R {
+        c.w("CASE WHEN ");
+        index(c)?;
+        c.w(" BETWEEN 0 AND 2147483647 THEN CAST(");
+        index(c)?;
+        c.w(" AS INTEGER) END");
+        Ok(())
+    }
+
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        Some(("array", "object"))
+    }
+
+    fn write_json_type_of(
+        &self,
+        c: &mut Converter,
+        is_jsonb: bool,
+        _base: F,
+        _keys: &[Step],
+        value: F,
     ) -> R {
         c.w(if is_jsonb {
             "jsonb_typeof("
         } else {
             "json_typeof("
         });
-        if keys.is_empty() {
-            base(c)?;
-        } else {
-            self.json_path_steps(c, base, keys, false)?;
-        }
-        c.w(&format!("->{index}) = 'null'"));
+        value(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    /// `X->'q' IS NOT NULL`: the key as a value, a JSON null under it
+    /// present.
+    fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
+        value(c)?;
+        c.w("->");
+        write_key_operand(c, elem)?;
+        c.w(" IS NOT NULL");
         Ok(())
     }
 

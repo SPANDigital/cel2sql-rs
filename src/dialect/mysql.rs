@@ -20,17 +20,38 @@ fn no_split() -> Error {
     )
 }
 
-/// The keys as one MySQL JSON path body, each `'` doubled.
-fn json_path(keys: &[Step]) -> String {
-    crate::path::json_dot_path(keys)
+/// The keys as one MySQL JSON path string, each `'` doubled; around a
+/// computed index, `CONCAT('$.rows[', K, '].a')`.
+fn write_json_path_string(c: &mut Converter, keys: &[Step]) -> R {
+    crate::path::write_quoted_path(c, keys, crate::path::Concat::Function("CONCAT"))
 }
 
-/// The number of leading keys up to each list index with more steps after
-/// it: the lists the path indexes.
+/// The read of `keys` in `base`, as text or as JSON, with no test of the
+/// lists it indexes: `x->>'$.a.b'`, or `JSON_UNQUOTE(JSON_EXTRACT(x,
+/// CONCAT(...)))` where an index is computed (`->>` takes a literal path).
+fn write_raw_read(c: &mut Converter, base: F, keys: &[Step], text: bool) -> R {
+    if crate::path::has_computed(keys) {
+        c.w(if text {
+            "JSON_UNQUOTE(JSON_EXTRACT("
+        } else {
+            "JSON_EXTRACT("
+        });
+        base(c)?;
+        c.w(", ");
+        write_json_path_string(c, keys)?;
+        c.w(if text { "))" } else { ")" });
+        return Ok(());
+    }
+    base(c)?;
+    c.w(if text { "->>" } else { "->" });
+    write_json_path_string(c, keys)
+}
+
+/// The position of each list index in `keys`: the lists the path indexes,
+/// each tested to be an array, a last index's too (SPEC.md, "JSON key
+/// chains", "An index reads only a list").
 fn indexed_lists(keys: &[Step]) -> Vec<usize> {
-    (0..keys.len().saturating_sub(1))
-        .filter(|&i| keys[i].is_index())
-        .collect()
+    (0..keys.len()).filter(|&i| keys[i].is_index()).collect()
 }
 
 /// `JSON_TYPE(x->'$.rows') = 'ARRAY' AND ...`: each list the path indexes
@@ -42,21 +63,29 @@ fn write_array_tests(c: &mut Converter, base: F, keys: &[Step], lists: &[usize])
             c.w(" AND ");
         }
         c.w("JSON_TYPE(");
-        base(c)?;
-        c.w(&format!("->'{}') = 'ARRAY'", json_path(&keys[..i])));
+        if i == 0 {
+            base(c)?;
+        } else {
+            write_raw_read(c, &mut *base, &keys[..i], false)?;
+        }
+        c.w(") = 'ARRAY'");
     }
     Ok(())
 }
 
 /// `read`, made only where each list the path `keys` indexes is an array:
 /// `CASE WHEN <array tests> THEN <read> END`; `read` alone where the path
-/// indexes no list.
+/// indexes no list. A read through an index that reads nothing is `NULL`.
 fn guard_indexed_read(
     c: &mut Converter,
     base: F,
     keys: &[Step],
     read: &mut dyn FnMut(&mut Converter, F) -> R,
 ) -> R {
+    if crate::path::reads_nothing(keys) {
+        c.w("NULL");
+        return Ok(());
+    }
     let lists = indexed_lists(keys);
     if lists.is_empty() {
         return read(c, base);
@@ -73,7 +102,9 @@ fn guard_indexed_read(
 fn write_contains_path(c: &mut Converter, base: F, keys: &[Step]) -> R {
     c.w("JSON_CONTAINS_PATH(");
     base(c)?;
-    c.w(&format!(", 'one', '{}')", json_path(keys)));
+    c.w(", 'one', ");
+    write_json_path_string(c, keys)?;
+    c.w(")");
     Ok(())
 }
 
@@ -415,12 +446,6 @@ impl SqlDialect for MySql {
         c.w("JSON_ARRAY()");
     }
 
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        base(c)?;
-        c.w(&format!("->>'$[{index}]'"));
-        Ok(())
-    }
-
     fn write_json_field_access(
         &self,
         c: &mut Converter,
@@ -428,31 +453,37 @@ impl SqlDialect for MySql {
         field: &Step,
         is_final: bool,
     ) -> R {
-        base(c)?;
-        let step = crate::path::step_path(field);
-        c.w(&if is_final {
-            format!("->>'${step}'")
-        } else {
-            format!("->'${step}'")
-        });
-        Ok(())
+        write_raw_read(c, base, std::slice::from_ref(field), is_final)
     }
 
     fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // -> and ->> take a column on the left, so a nested access is one path.
         guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
-            base(c)?;
-            c.w(&format!("->>'{}'", json_path(keys)));
-            Ok(())
+            write_raw_read(c, base, keys, true)
         })
     }
 
     fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
-            base(c)?;
-            c.w(&format!("->'{}'", json_path(keys)));
-            Ok(())
+            write_raw_read(c, base, keys, false)
         })
+    }
+
+    fn write_json_number_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[Step],
+        _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        c.w("JSON_TYPE(");
+        self.write_json_path_as_json(c, base, keys)?;
+        c.w(") IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')");
+        Ok(true)
+    }
+
+    fn list_index_int_type(&self) -> &'static str {
+        "SIGNED"
     }
 
     fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
@@ -492,9 +523,10 @@ impl SqlDialect for MySql {
             c.w(" AND ");
         }
         c.w("JSON_TYPE(");
-        base(c)?;
-        if !parents.is_empty() {
-            c.w(&format!("->'{}'", json_path(parents)));
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            write_raw_read(c, &mut *base, parents, false)?;
         }
         c.w(") = 'OBJECT' THEN ");
         write_contains_path(c, base, keys)?;
@@ -552,10 +584,17 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
-    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("JSON_TYPE(");
-        base(c)?;
-        c.w(&format!("->'$[{index}]') = 'NULL'"));
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        Some(("ARRAY", "OBJECT"))
+    }
+
+    /// `'q' MEMBER OF(JSON_KEYS(X))`: `JSON_KEYS` gives the keys as they
+    /// are, and a path built from the key would read another step.
+    fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
+        elem(c)?;
+        c.w(" MEMBER OF(JSON_KEYS(");
+        value(c)?;
+        c.w("))");
         Ok(())
     }
 

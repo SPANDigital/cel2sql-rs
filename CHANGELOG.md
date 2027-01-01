@@ -6,6 +6,58 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.34.0 (850 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 411 failing
+  units in 95 cases, all fixed below.
+- `x in <dyn JSON value>` (a `dyn` variable, a key of one or of a JSON
+  column, a loop element, an element of an untyped JSON list) is a `CASE`
+  on its JSON type, everywhere, the top included: element membership for an
+  array, key membership for an object, NULL for anything else, where CEL
+  fails. `"q" in tree.a` is `CASE jsonb_typeof(tree->'a') WHEN 'array' THEN
+  'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'a'))) WHEN
+  'object' THEN tree->'a'->'q' IS NOT NULL END` on PostgreSQL; MySQL tests
+  keys with `MEMBER OF(JSON_KEYS(X))`, SQLite with `json_each`'s `key`,
+  DuckDB with `json_keys`, BigQuery with `X['q'] IS NOT NULL`, Spark with
+  `map_contains_key(from_json(..., 'MAP<STRING, STRING>'))`. A `map`
+  variable held in JSON takes the object branch only. It was element
+  membership alone, false for a key of an object. OpenSearch still refuses.
+- A read at a list index that is the last step, or that another index
+  follows, is made only where the list is an array, on PostgreSQL (`jsonb`)
+  and MySQL, which read an index of a scalar or an object's key `"0"`:
+  `doc.labels[0] == "x"` is `CASE WHEN jsonb_typeof(doc->'labels') =
+  'array' THEN doc->'labels'->>0 END = 'x'` (was `doc->'labels'->>0 =
+  'x'`). MySQL tests every list it indexes; the null test, `has()`,
+  `size()` and `in` take the same read. Consecutive indexes are one path
+  (`$.grid[0][1]`).
+- A computed index into a list held in JSON is a step of the path:
+  `tree.rows[tree.n].a` reads the index as a JSON number checked to be
+  whole and in 0..2^31 - 1, then cast (`tree->'rows'->(CASE WHEN
+  jsonb_typeof(tree->'n') = 'number' THEN ... END)->>'a'`); an int index is
+  bounded the same way. An element of an untyped JSON list as an index
+  fails with `unsupported-dialect-feature`.
+- A literal list index that CEL fails on (negative, a fraction, 2^31 or
+  more) reads nothing: the read is written `NULL`, the forms around it
+  kept (`tree.rows[-1].a == "s"` is `NULL = 's'`). It was refused with
+  `invalid-arguments`, or written into the path. `[1u]` and `[1.0]` read
+  element 1 as a step of the path (they fell to the generic list index,
+  `(tree->>'rows')[1 + 1].a->>'b'` on PostgreSQL, which is not valid SQL).
+- `has(tree.rows[0].b)`, a key read directly off a list element, tests the
+  path (`tree->'rows'->0->'b' IS NOT NULL`; it was `->>0`, text, on
+  PostgreSQL, and MySQL read the element as text too).
+  It fails with `unsupported-dialect-feature` on Spark.
+- `has()` of a key of a loop element over a JSON list tests on SQLite that
+  the element is an object first (`CASE WHEN r.type = 'object' THEN ...
+  END`), as `json_each` gives a string holding JSON text as that text. On
+  Spark, which reads the elements as `ARRAY<STRING>`, it fails with
+  `unsupported-dialect-feature` (8 earlier Spark forms).
+- Spark's `from_json` whose outermost field is `_corrupt_record` names the
+  corrupt-record column `-` (`map('columnNameOfCorruptRecord', '-')`), as
+  `from_json` refuses that field otherwise.
+- Some OpenSearch refusals carry a new message (same error kind):
+  membership in a JSON value, `has()` and `size()` after a list index.
+
 ## [0.18.0] - 2027-01-01
 
 ### Security

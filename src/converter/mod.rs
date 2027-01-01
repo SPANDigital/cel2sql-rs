@@ -135,6 +135,14 @@ pub(crate) struct Converter {
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Whether an index expression is a computed list index into JSON
+    /// (`index_step`), by (node id, iteration variables in scope): a chain
+    /// is collected many times, and its index once.
+    index_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Whether the JSON value being read is `jsonb` on PostgreSQL, for the
+    /// test that a trailing list index reads a list (SPEC.md, "JSON key
+    /// chains", "An index reads only a list"). Set around each read.
+    pub(crate) root_jsonb: bool,
     /// The number of failure tests written (`write_failure_test`), and of
     /// JSON-null forms that are NULL where a value is missing (the two-values
     /// form, `AND e IS NOT NULL`), to tell whether a Spark `filter()`
@@ -199,6 +207,8 @@ impl Converter {
             json_int_cast: false,
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
+            index_memo: RefCell::new(HashMap::new()),
+            root_jsonb: true,
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
             accumulator_names_memo: RefCell::new(HashMap::new()),
@@ -650,7 +660,7 @@ impl Converter {
         }
         self.w("NOT ");
         let constant = self.constant_condition(x).is_some() && !self.is_json_value_in_empty_list(x);
-        if ast::is_complex_operator(x) && !constant {
+        if ast::is_complex_operator(x) && !constant && !self.is_dyn_membership_call(x) {
             self.w("(");
             self.mark_whole(x);
             self.visit_predicate(x)?;
@@ -1276,6 +1286,9 @@ impl Converter {
             return Ok(());
         }
         let is_list_literal = ast::list(rhs).is_some();
+        if !is_list_literal && self.visit_in_dyn_json(lhs, rhs, top)? {
+            return Ok(());
+        }
         if !is_list_literal && self.visit_in_json_array(lhs, rhs, top)? {
             return Ok(());
         }
@@ -1639,7 +1652,7 @@ impl Converter {
             if !self.is_comprehension_var(table) {
                 // The column: the first key of the chain, through string
                 // indexes too (`t["doc"].k`, `t.doc["k"].j`).
-                let (chain_root, parts) = json::collect_json_chain(e);
+                let (chain_root, parts) = self.collect_json_chain(e);
                 let first = if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     parts[0].name()
                 } else {
@@ -1677,7 +1690,7 @@ impl Converter {
             if let Some(table) = table.filter(|t| !self.is_comprehension_var(t)) {
                 // Only when the chain starts at the table: `t.rows[0]["a"]`
                 // stops at the numeric index, and `a` is no column of `t`.
-                let (chain_root, parts) = json::collect_json_chain(e);
+                let (chain_root, parts) = self.collect_json_chain(e);
                 if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     self.validate_field_in_schema(table, parts[0].name())?;
                     if self.is_field_json(table, parts[0].name()) {
@@ -1692,6 +1705,12 @@ impl Converter {
             self.w(key);
             return Ok(());
         }
+        // An index into a list held in JSON is a step of its path, a literal
+        // that reads nothing and a computed one included (SPEC.md, "JSON key
+        // chains", "List indexes that read nothing").
+        if self.json_list_index(e)? {
+            return Ok(());
+        }
         if let Some(i) = ast::int_literal(index) {
             if i < 0 {
                 return Err(Error::InvalidArguments(format!(
@@ -1702,9 +1721,6 @@ impl Converter {
                 return Err(Error::InvalidArguments(format!(
                     "list index {i} is too large"
                 )));
-            }
-            if self.json_list_index(e)? {
-                return Ok(());
             }
             if self.is_string_element(e, obj) {
                 let column = self.is_native_list_column(obj);
@@ -1944,7 +1960,7 @@ impl Converter {
                 }
                 // A value of a JSON variable whose values are strings, or a
                 // field of a table declared with a text type.
-                let (root, parts) = json::collect_json_chain(e);
+                let (root, parts) = self.collect_json_chain(e);
                 if let Some(r) = ast::ident(root) {
                     if self.is_json_variable_root(Some(r)) && !self.is_comprehension_var(r) {
                         return self
