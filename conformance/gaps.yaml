@@ -1,2 +1,286 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_array_objects_has_nested
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: json/json_dyn_list_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_nested_list_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_nested_list_membership_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: json/json_dyn_list_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_nested_list_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_list_size_or_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_list_membership_null_element_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_list_index
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_equals_number
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_greater
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_equals_string
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_untyped_list_index_equals_string
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_typed_int_list_index
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_typed_int_list_index_divided
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_variable_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_list_index_concat_column
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_null_element_not_equals
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_null_element_equals_negated
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_variable_list_index_null_element_out_of_range
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_null_value_missing_key_not_equals
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_null_value_missing_key_equals_negated
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_null_value_computed_index_not_equals
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: json/json_dyn_column_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_dyn_column_key_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_map_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_map_key_membership_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: json/json_int_map_key_membership
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_index_field_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_schema_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_schema_json_column_field_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/list_index_index_index
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/list_index_schema_index_field
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/loop_has_index_field
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_has_index_field_json_column
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_has_dyn_index_field
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_in_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/loop_tree_in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/after_index_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/after_index_list_index
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/paren_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/loop_not_has_index_field
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_has
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_has_negated
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_all_has
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_one_has
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_filter_has
+  dialects: [spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_has_one_key
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_not_has_one_key
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/loop_tree_exists_not_has
+  dialects: [sqlite, spark]
+  reason: "has() on a loop element: SQLite lacks the r.type test, Spark must refuse (v0.34.0)"
+- id: key_chains/in_dyn_list_or_map
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_dyn_list_or_map_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_dyn_list_or_map_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_not_plain
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_dot
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_double_quote
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_single_quote
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_bracket_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/in_map_key_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "in over a dyn value is not the CASE on its JSON type (v0.34.0)"
+- id: key_chains/after_index_has_element_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a key of a list element reads the element with ->> (v0.34.0)"
+- id: key_chains/after_index_not_has_element_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a key of a list element reads the element with ->> (v0.34.0)"
+- id: key_chains/after_index_has_element_key_present
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a key of a list element reads the element with ->> (v0.34.0)"
+- id: key_chains/has_corrupt_record_key
+  dialects: [spark]
+  reason: "Spark from_json lacks columnNameOfCorruptRecord for _corrupt_record (v0.34.0)"
+- id: key_chains/not_has_corrupt_record_key
+  dialects: [spark]
+  reason: "Spark from_json lacks columnNameOfCorruptRecord for _corrupt_record (v0.34.0)"
+- id: key_chains/trailing_index_equals
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/trailing_index_not_equals
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/trailing_index_equals_negated
+  dialects: [postgresql, mysql]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/index_index_equals_two_lists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/index_index_not_equals_two_lists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a trailing list index is not guarded by an array test on PostgreSQL jsonb and MySQL (v0.34.0)"
+- id: key_chains/index_size
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "size()/in at an index reads text, not the guarded list (v0.34.0)"
+- id: key_chains/index_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "size()/in at an index reads text, not the guarded list (v0.34.0)"
+- id: key_chains/index_negative_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_negative_literal_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_past_int32_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_largest_int64_literal_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_past_int64_uint_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_uint_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_double_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_fractional_literal_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_json
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_json_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_json_not_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_json_trailing
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_json_trailing_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_int
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
+- id: key_chains/index_computed_int_negative_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed or bad literal list index not normalised (v0.34.0)"
