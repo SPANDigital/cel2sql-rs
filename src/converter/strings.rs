@@ -7,7 +7,7 @@ use super::Converter;
 use super::json::collect_json_chain;
 use super::timestamps::accessor_part;
 use crate::ast;
-use crate::dialect::R;
+use crate::dialect::{F, R};
 use crate::error::Error;
 use crate::util;
 
@@ -708,14 +708,16 @@ impl Converter {
 
     /// `has(operand.field)`: `IS NOT NULL`, or a test of a JSON key.
     pub(super) fn visit_has(&mut self, e: &IdedExpr, operand: &IdedExpr, field: &str) -> R {
-        let d = self.d;
         let table = self.root_ident(operand);
         // One key of a JSON variable.
         if self.is_json_variable_root(table) && ast::select(operand).is_none() {
             let is_jsonb = self.json_root_is_jsonb(table);
-            return d.write_json_existence(self, is_jsonb, field, &mut |c: &mut Converter| {
-                c.visit(operand)
-            });
+            return self.write_json_has(
+                e,
+                is_jsonb,
+                &mut |c: &mut Converter| c.visit(operand),
+                &[field.to_string()],
+            );
         }
         // Two or more keys of a JSON variable: the path itself is tested, as
         // a key whose value is JSON null is present.
@@ -723,8 +725,8 @@ impl Converter {
         let root = ast::ident(root_node);
         if self.is_json_variable_root(root) && parts.len() >= 2 {
             let is_jsonb = self.json_root_is_jsonb(root);
-            return d.write_json_path_existence(
-                self,
+            return self.write_json_has(
+                e,
                 is_jsonb,
                 &mut |c: &mut Converter| c.visit(root_node),
                 &parts,
@@ -735,11 +737,11 @@ impl Converter {
             if let Some(parent_table) = self.root_ident(parent_obj) {
                 if self.is_field_json(parent_table, parent_field) {
                     let is_jsonb = self.is_field_jsonb(parent_table, parent_field);
-                    return d.write_json_existence(
-                        self,
+                    return self.write_json_has(
+                        e,
                         is_jsonb,
-                        field,
                         &mut |c: &mut Converter| c.visit(operand),
+                        &[field.to_string()],
                     );
                 }
             }
@@ -749,10 +751,10 @@ impl Converter {
                 if parts.len() >= 3 {
                     let column = parts[0].clone();
                     // Written bare: a column name, not a key.
-                    d.validate_column_name(&column)?;
+                    self.d.validate_column_name(&column)?;
                     let is_jsonb = self.is_field_jsonb(table, &column);
-                    return d.write_json_path_existence(
-                        self,
+                    return self.write_json_has(
+                        e,
                         is_jsonb,
                         &mut |c: &mut Converter| {
                             c.visit(root_node)?;
@@ -770,6 +772,36 @@ impl Converter {
         }
         self.member_dot(e, operand, field)?;
         self.w(" IS NOT NULL");
+        Ok(())
+    }
+
+    /// `has()` of the JSON path `keys` (one or more) in `base`. Away from
+    /// the top it is NULL wherever CEL fails, where the parent is not an
+    /// object: `CASE WHEN <parent is an object> THEN <form> END` (SPEC.md,
+    /// "JSON key chains", "`has()` where CEL fails"). At the top a FALSE
+    /// selects no row as a NULL does, and the form stands alone.
+    fn write_json_has(&mut self, e: &IdedExpr, is_jsonb: bool, base: F, keys: &[String]) -> R {
+        let d = self.d;
+        // Each key is checked before anything is written.
+        for key in keys {
+            d.validate_key_name(key)?;
+        }
+        let start = self.len();
+        if !self.is_top(e) && d.json_has_needs_object_guard() {
+            d.write_json_has_guard(self, is_jsonb, base, keys)?;
+        } else {
+            match keys {
+                [key] => d.write_json_existence(self, is_jsonb, key, base)?,
+                _ => d.write_json_path_existence(self, is_jsonb, base, keys)?,
+            }
+        }
+        // A `CASE` under `NOT` is parenthesized: NOT (CASE ... END).
+        if self.not_operands.contains(&e.id) && self.out[start..].starts_with("CASE ") {
+            let form = self.take_from(start);
+            self.w("(");
+            self.w(&form);
+            self.w(")");
+        }
         Ok(())
     }
 

@@ -13,6 +13,15 @@ fn quote_key(key: &str) -> String {
     format!("'{}'", key.replace('\'', "''"))
 }
 
+/// One step of a JSON path after `->` or `->>`: a quoted key, or a list
+/// index as a number (`tree->'rows'->0`).
+fn arrow_step(step: &str) -> String {
+    match crate::util::step_index(step) {
+        Some(i) => i.to_string(),
+        None => quote_key(step),
+    }
+}
+
 /// Whether `s` is an integer literal as written: an optional `-`, then digits.
 fn is_integer_literal(s: &str) -> bool {
     let digits = s.strip_prefix('-').unwrap_or(s);
@@ -258,7 +267,7 @@ impl SqlDialect for Postgres {
     ) -> R {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
-        c.w(&quote_key(field));
+        c.w(&arrow_step(field));
         Ok(())
     }
 
@@ -278,16 +287,14 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
-    fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
+    /// `x->'k' IS NOT NULL`, on `jsonb` as on `json`: `x ? 'k'` is true
+    /// where `x` is a list holding the string `k`, or that string itself
+    /// (SPEC.md, "JSON key chains", "`has()` where CEL fails").
+    fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
         base(c)?;
-        if is_jsonb {
-            c.w(" ? ");
-            c.w(&quote_key(field));
-        } else {
-            c.w("->");
-            c.w(&quote_key(field));
-            c.w(" IS NOT NULL");
-        }
+        c.w("->");
+        c.w(&quote_key(field));
+        c.w(" IS NOT NULL");
         Ok(())
     }
 
@@ -298,7 +305,11 @@ impl SqlDialect for Postgres {
         base: F,
         keys: &[String],
     ) -> R {
-        if !is_jsonb {
+        // `->` with an integer reads only an array; jsonb_extract_path would
+        // read the index '0' as a key of an object (SPEC.md, "JSON key
+        // chains", "A chain after a list index").
+        let has_index = keys.iter().any(|k| crate::util::step_index(k).is_some());
+        if !is_jsonb || has_index {
             self.write_json_path_as_json(c, base, keys)?;
             c.w(" IS NOT NULL");
             return Ok(());
@@ -310,6 +321,27 @@ impl SqlDialect for Postgres {
             c.w(&quote_key(key));
         }
         c.w(") IS NOT NULL");
+        Ok(())
+    }
+
+    fn write_json_object_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        parents: &[String],
+        is_jsonb: bool,
+    ) -> R {
+        c.w(if is_jsonb {
+            "jsonb_typeof("
+        } else {
+            "json_typeof("
+        });
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            self.write_json_path_as_json(c, base, parents)?;
+        }
+        c.w(") = 'object'");
         Ok(())
     }
 

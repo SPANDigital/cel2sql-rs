@@ -17,10 +17,7 @@ fn quote_key(key: &str) -> String {
 }
 
 fn json_path(keys: &[String]) -> String {
-    keys.iter()
-        .map(|k| k.replace('\'', "''"))
-        .collect::<Vec<_>>()
-        .join(".")
+    crate::util::json_dot_path(keys)
 }
 
 impl SqlDialect for DuckDb {
@@ -275,7 +272,11 @@ impl SqlDialect for DuckDb {
     ) -> R {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
-        c.w(&quote_key(field));
+        // A list index is a number: tree->'rows'->0.
+        match crate::util::step_index(field) {
+            Some(i) => c.w(i),
+            None => c.w(&quote_key(field)),
+        }
         Ok(())
     }
 
@@ -341,7 +342,7 @@ impl SqlDialect for DuckDb {
     ) -> R {
         c.w("json_exists(");
         base(c)?;
-        c.w(&format!(", '$.{}')", json_path(keys)));
+        c.w(&format!(", '{}')", json_path(keys)));
         Ok(())
     }
 
@@ -362,6 +363,23 @@ impl SqlDialect for DuckDb {
         c.w("json_array_length(");
         x(c)?;
         c.w(")");
+        Ok(())
+    }
+
+    fn write_json_object_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        parents: &[String],
+        _is_jsonb: bool,
+    ) -> R {
+        c.w("json_type(");
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            self.write_json_path_as_json(c, base, parents)?;
+        }
+        c.w(") = 'OBJECT'");
         Ok(())
     }
 

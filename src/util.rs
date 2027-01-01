@@ -48,10 +48,44 @@ pub(crate) fn validate_sql_field_name(
     Ok(())
 }
 
+/// A list index taken as a step of a JSON path, `[0]` in the keys of a
+/// chain such as `tree.rows[0].a` (SPEC.md, "JSON key chains", "A chain
+/// after a list index"). A key is a plain name, so it never takes this form.
+pub(crate) fn index_step(index: i64) -> String {
+    format!("[{index}]")
+}
+
+/// The digits of a list index step from [`index_step`], or `None` for a key.
+pub(crate) fn step_index(step: &str) -> Option<&str> {
+    step.strip_prefix('[')?.strip_suffix(']')
+}
+
+/// One step of a path string: `.key`, or `[0]` for a list index, each `'`
+/// doubled.
+pub(crate) fn json_step_path(step: &str) -> String {
+    if step_index(step).is_some() {
+        return step.to_string();
+    }
+    format!(".{}", step.replace('\'', "''"))
+}
+
+/// The keys of a JSON path as a path string: `$`, then `.key` for each key
+/// and `[0]` for each list index (`$.rows[0].a`), each `'` doubled.
+pub(crate) fn json_dot_path(keys: &[String]) -> String {
+    let mut path = String::from("$");
+    for k in keys {
+        path.push_str(&json_step_path(k));
+    }
+    path
+}
+
 /// Validates a JSON key written inside a quoted string or JSON path: a
 /// plain name, with no reserved words and no length limit (SPEC.md,
 /// "Reserved words", "JSON keys").
 pub(crate) fn validate_json_key(name: &str) -> Result<(), Error> {
+    if step_index(name).is_some() {
+        return Ok(());
+    }
     if name.is_empty() {
         return Err(Error::InvalidFieldName("JSON key cannot be empty".into()));
     }

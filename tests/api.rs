@@ -77,7 +77,7 @@ fn json_variables_read_keys() {
     );
     assert_eq!(
         convert("has(page.title)", &options).unwrap(),
-        "page ? 'title'"
+        "page->'title' IS NOT NULL"
     );
 }
 
@@ -271,7 +271,7 @@ fn json_columns_are_column_names() {
             &mysql,
             "t.doc->>'$.a.update' = 'v'",
         ),
-        ("has(t.doc.update)", &pg, "t.doc ? 'update'"),
+        ("has(t.doc.update)", &pg, "t.doc->'update' IS NOT NULL"),
         (
             "has(t.doc.a.select)",
             &sqlite,
@@ -318,6 +318,66 @@ fn index_chains_after_a_list_index_are_not_columns() {
             );
         }
     }
+}
+
+/// A list index between keys is a step of the JSON path, and counts one
+/// level toward the depth limit (SPEC.md, "Limits", "Steps of a chain"):
+/// long chains after an index, by field, by index and from a loop element,
+/// fail fast with `limit-exceeded`.
+#[test]
+fn long_chains_after_a_list_index_fail_fast() {
+    let opts = Options::new().json_variable("tree", None);
+    for n in [200, 10_000] {
+        let fields = format!("tree.rows[0]{} == \"x\"", ".a".repeat(n));
+        let indexes = format!("tree[\"rows\"][0]{} == \"x\"", "[\"a\"]".repeat(n));
+        let element = format!("tree.rows.exists(r, r{} == \"x\")", "[\"a\"]".repeat(n));
+        let has = format!("has(tree.rows[0]{})", ".a".repeat(n));
+        for cel in [fields, indexes, element, has] {
+            let start = std::time::Instant::now();
+            let err = convert(&cel, &opts).unwrap_err();
+            assert_eq!(err.kind(), "limit-exceeded", "{n}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "{n}");
+        }
+    }
+}
+
+/// An iteration variable over a list that is not held in JSON is no JSON
+/// value, even with the name of a JSON variable: its string indexes keep
+/// their form (SPEC.md, "JSON key chains", "Chains on loop elements").
+#[test]
+fn loop_elements_outside_json_keep_their_form() {
+    let opts = Options::new().json_variable("tree", None);
+    for (cel, sql) in [
+        (
+            r#"[{"a": {"b": 1}}].exists(tree, tree["a"]["b"] == 1)"#,
+            "EXISTS (SELECT 1 FROM UNNEST(ARRAY[ROW(ROW(1))]) AS tree WHERE tree.a.b = 1)",
+        ),
+        (
+            r#"["a"].exists(tree, tree == "a")"#,
+            "EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS tree WHERE tree = 'a')",
+        ),
+        (
+            r#"tree.rows.exists(r, r["a"]["b"] == "x")"#,
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE r->'a'->>'b' = 'x')",
+        ),
+    ] {
+        assert_eq!(convert(cel, &opts).unwrap(), sql, "{cel}");
+    }
+}
+
+/// `has()` away from the top is guarded wherever it stands, not only under
+/// `NOT` (SPEC.md, "JSON key chains", "`has()` where CEL fails").
+#[test]
+fn has_away_from_the_top_is_guarded() {
+    let opts = Options::new().json_variable("tree", None);
+    assert_eq!(
+        convert("has(tree.a.b) == false", &opts).unwrap(),
+        "CASE WHEN jsonb_typeof(tree->'a') = 'object' THEN jsonb_extract_path(tree, 'a', 'b') IS NOT NULL END IS FALSE"
+    );
+    assert_eq!(
+        convert("has(tree.a.b) || has(tree.c)", &opts).unwrap(),
+        "jsonb_extract_path(tree, 'a', 'b') IS NOT NULL OR tree->'c' IS NOT NULL"
+    );
 }
 
 /// SPEC.md, "Limits", "Column names": one limit per dialect.
@@ -1188,7 +1248,7 @@ fn has_of_a_deep_json_path_on_bigquery_and_spark() {
     );
     assert_eq!(
         convert("has(t.doc.a.b.c)", &options(Dialect::Spark)).unwrap(),
-        "array_contains(json_object_keys(get_json_object(t.doc, '$.a.b')), 'c')"
+        "map_contains_key(from_json(t.doc, 'STRUCT<`a`: STRUCT<`b`: MAP<STRING, STRING>>>').`a`.`b`, 'c')"
     );
 }
 

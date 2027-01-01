@@ -26,11 +26,20 @@ use super::names::{children, children_mut};
 use crate::ast::{self, op};
 
 /// The operand of `e` if `e` is a step of a chain: a field (a `has()` test
-/// included), or an index by a string literal.
+/// included), an index by a string literal, or a list index by an int
+/// literal (SPEC.md, "JSON key chains", "A chain after a list index").
 pub(super) fn step_operand(e: &IdedExpr) -> Option<&IdedExpr> {
     match &e.expr {
         Expr::Select(s) => Some(&s.operand),
-        Expr::Call(c) => string_index(c).map(|_| &c.args[0]),
+        Expr::Call(c) if string_index(c).is_some() || list_index(c).is_some() => Some(&c.args[0]),
+        _ => None,
+    }
+}
+
+/// The index of a list index by an int literal.
+fn list_index(c: &cel::common::ast::CallExpr) -> Option<i64> {
+    match (c.func_name.as_str(), c.target.as_deref(), &c.args[..]) {
+        (op::INDEX, None, [_, index]) => super::json::interior_index(index),
         _ => None,
     }
 }
@@ -57,23 +66,22 @@ impl Converter {
     /// name, or `None` where there is none.
     pub(super) fn fold_key_chains(&self, root: &IdedExpr) -> Option<IdedExpr> {
         let mut indexes = HashSet::new();
-        // Each node with the names bound around it, shared by its operands.
-        let mut stack: Vec<(&IdedExpr, Rc<Vec<&str>>)> = vec![(root, Rc::new(Vec::new()))];
+        // Each node with the names bound around it, shared by its operands:
+        // each name, and whether its values are JSON values.
+        let mut stack: Vec<(&IdedExpr, Rc<Scope>)> = vec![(root, Rc::new(Vec::new()))];
         while let Some((e, scope)) = stack.pop() {
             if step_operand(e).is_some() {
-                // The whole chain, from its top: its steps, then its root.
-                let mut steps = Vec::new();
-                let mut cur = e;
-                while let Some(operand) = step_operand(cur) {
-                    steps.push(cur);
-                    cur = operand;
-                }
+                let (steps, cur) = chain_steps(e);
+                // A list index next to the root reads the root as a list,
+                // and the chain is left as it is.
                 let first_key = steps.last().and_then(|s| step_key(s));
-                if self.chain_reads_json(cur, first_key, &scope) {
+                if first_key.is_some() && self.chain_reads_json(cur, first_key, &scope) {
                     indexes.extend(
                         steps
                             .iter()
-                            .filter(|s| matches!(s.expr, Expr::Call(_)))
+                            .filter(
+                                |s| matches!(&s.expr, Expr::Call(c) if string_index(c).is_some()),
+                            )
                             .map(|s| s.id),
                     );
                 }
@@ -85,10 +93,16 @@ impl Converter {
                 Expr::Comprehension(c) => {
                     stack.push((&c.iter_range, scope.clone()));
                     stack.push((&c.accu_init, scope.clone()));
+                    // The elements of a list held in JSON are JSON values
+                    // (SPEC.md, "JSON key chains", "Chains on loop
+                    // elements"); the list is read in the scope around.
+                    let elements_json = self.range_is_json(&c.iter_range, &scope);
                     let mut inner = (*scope).clone();
-                    inner.push(&c.iter_var);
-                    inner.push(&c.accu_var);
-                    inner.extend(c.iter_var2.as_deref());
+                    inner.push((&c.iter_var, elements_json && c.iter_var2.is_none()));
+                    inner.push((&c.accu_var, false));
+                    if let Some(v2) = c.iter_var2.as_deref() {
+                        inner.push((v2, false));
+                    }
                     let inner = Rc::new(inner);
                     for body in [&c.loop_cond, &c.loop_step, &c.result] {
                         stack.push((body, inner.clone()));
@@ -121,15 +135,46 @@ impl Converter {
 
     /// Whether a chain whose root is `root` and whose first key is
     /// `first_key` reads a JSON value: `root` is a JSON variable, or a table
-    /// whose column `first_key` is JSON, and is not bound in `scope`.
-    fn chain_reads_json(&self, root: &IdedExpr, first_key: Option<&str>, scope: &[&str]) -> bool {
+    /// whose column `first_key` is JSON, and is not bound in `scope`; or
+    /// `root` is bound in `scope` to the elements of a list held in JSON.
+    fn chain_reads_json(&self, root: &IdedExpr, first_key: Option<&str>, scope: &Scope) -> bool {
         let Some(name) = ast::ident(root) else {
             return false;
         };
-        if scope.contains(&name) {
-            return false;
+        if let Some((_, json)) = scope.iter().rev().find(|(n, _)| *n == name) {
+            return *json;
         }
         self.is_json_variable_name(name)
             || first_key.is_some_and(|key| self.is_field_json(name, key))
     }
+
+    /// Whether the list `range` of a comprehension is held in JSON, read in
+    /// `scope`: a chain of keys that reads a JSON value (a repeated JSON
+    /// column, a list under a JSON column, a list in a JSON variable or in
+    /// an element of a JSON list), or a `dyn` JSON variable itself.
+    fn range_is_json(&self, range: &IdedExpr, scope: &Scope) -> bool {
+        if let Some(name) = ast::ident(range) {
+            return !scope.iter().any(|(n, _)| *n == name) && self.is_dyn_json_variable(name);
+        }
+        if step_operand(range).is_none() {
+            return false;
+        }
+        let (steps, cur) = chain_steps(range);
+        let first_key = steps.last().and_then(|s| step_key(s));
+        first_key.is_some() && self.chain_reads_json(cur, first_key, scope)
+    }
+}
+
+/// The names bound around a node, and whether each ranges over JSON values.
+type Scope<'e> = Vec<(&'e str, bool)>;
+
+/// The steps of the chain whose top is `e`, from the top, and its root.
+fn chain_steps(e: &IdedExpr) -> (Vec<&IdedExpr>, &IdedExpr) {
+    let mut steps = Vec::new();
+    let mut cur = e;
+    while let Some(operand) = step_operand(cur) {
+        steps.push(cur);
+        cur = operand;
+    }
+    (steps, cur)
 }

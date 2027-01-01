@@ -160,25 +160,50 @@ and Python's schema-based decisions (`_converter.py`):
   DuckDB and Spark; past it, `invalid-field-name`.
 - Key chains (SPEC.md, "JSON key chains"): before conversion, after the
   renaming of iteration variables, `fold_key_chains` makes every index by a
-  string literal whose chain (through fields and string indexes) starts at
-  a JSON variable not bound by a comprehension, or at a table whose first
-  key is a JSON column, the field of its name. So `tree["a"]["b"]`,
-  `tree.a["b"]` and `product.metadata["specs"].color` are converted by the
-  field chain's code, in every context; there is no second path builder.
-  Each chain is classified once from its top (linear). An index after a
-  numeric index (`t.rows[0]["a"]`), on an iteration variable, or on a
-  non-JSON value keeps its form. A key of a `dyn` JSON variable
-  (`is_dyn_json_variable`), at any depth, is a `dyn` value like a key of a
-  JSON column: the JSON-null test, the numeric cast, and a JSON list under
-  `size()`/`in`. BigQuery folds a list index after a chain into the one
-  path (`JSON_VALUE(x, '$.a.l[0]')`).
-- Limits: each step of a chain of fields or indexes is one level of depth,
-  even when written as one JSON path (SPEC.md, "Limits", "Steps of a
-  chain"): `visit` checks the chain under each field or index node
-  (`check_chain_depth`, stopping as soon as the limit is passed), and
-  `emit_json_path` checks the keys below the current depth
-  (`check_chain_steps`) for chains written without a visit (`size()`, `in`,
-  comprehension ranges).
+  string literal whose chain (through fields, string indexes and list
+  indexes by an int literal) starts at a JSON variable not bound by a
+  comprehension, at a table whose first key is a JSON column, or at an
+  iteration variable over a list held in JSON (`range_is_json`, read in the
+  scope around the comprehension), the field of its name. So
+  `tree["a"]["b"]`, `tree.a["b"]`, `product.metadata["specs"].color` and
+  `i["sku"].code` under `exists()` are converted by the field chain's code,
+  in every context; there is no second path builder. Each chain is
+  classified once from its top (linear). A chain on a non-JSON value
+  (`t.rows[0]["a"]` over a repeated record column, a loop over a literal
+  list or a list of strings, even named like a JSON variable), or one whose
+  first step after the root is a list index, keeps its form. A key of a
+  `dyn` JSON variable or of a JSON loop element, at any depth, is a `dyn`
+  value like a key of a JSON column: the JSON-null test, the numeric cast,
+  and a JSON list under `size()`/`in`.
+- A list index between keys (`tree.rows[0].a.b`) is a step of the JSON
+  path: `collect_json_chain` gives it as the part `[0]`
+  (`util::index_step`/`step_index`; a key is a plain name, so never takes
+  that form). Path strings are built by `util::json_dot_path`
+  (`$.rows[0].a.b`; BigQuery's own `json_path` escapes); PostgreSQL and
+  DuckDB write `->0` (`arrow_step`), and PostgreSQL's `has()` of such a
+  path is the `->` chain, not `jsonb_extract_path` (which reads `'0'` as a
+  key); BigQuery writes a path with an index in it as one
+  `JSON_VALUE`/`JSON_QUERY`, keys alone nested; MySQL, which reads `[0]` of
+  a non-array as the value itself, makes every read through an index with
+  more steps after it only where each list is an array (`CASE WHEN
+  JSON_TYPE(x->'$.rows') = 'ARRAY' THEN ... END`, `guard_indexed_read`;
+  in the `has()` guard the tests join the object test); Spark's `has()`
+  after an index parses only the element (`get_json_object` up to the
+  index) under `CASE WHEN get_json_object(<parent path>) IS NOT NULL`;
+  OpenSearch refuses the step in `validate_key_name` with
+  `unsupported-dialect-feature`. An index at the top stays
+  `json_list_index`'s, with its element typing.
+- `has()` of a JSON key goes through `write_json_has`: at the top the plain
+  form; away from it (under `NOT`, in a comparison, a list, ...) `CASE WHEN
+  <parent is an object> THEN <form> END`, parenthesized under `NOT`
+  (SPEC.md, "`has()` where CEL fails"; `SqlDialect::write_json_has_guard`).
+  The parent is read as the JSON null test reads a value
+  (`SqlDialect::write_json_object_test`; the column or variable itself for
+  one key). PostgreSQL's one-key form is `x->'k' IS NOT NULL` on `jsonb`
+  too: `x ? 'k'` is true of a list holding `"k"` or of the string `"k"`. Spark's `from_json`/`map_contains_key` form
+  is NULL where CEL fails already and takes no guard
+  (`json_has_needs_object_guard`), nor does OpenSearch, which refuses
+  `has()` of a key.
 - Limits: depth 100 and 50,000 bytes of SQL by default (`check_limits` on
   every visit and once at the end); in the parameterized conversion bound
   string and bytes values count toward the length (`param_text_length`).

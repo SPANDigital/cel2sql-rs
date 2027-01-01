@@ -644,6 +644,46 @@ pub(crate) trait SqlDialect: Sync {
         Ok(())
     }
 
+    /// Whether `has()` of a JSON key away from the top is guarded by a test
+    /// that its parent is an object (SPEC.md, "JSON key chains", "`has()`
+    /// where CEL fails"). Spark's form is NULL there already.
+    fn json_has_needs_object_guard(&self) -> bool {
+        true
+    }
+
+    /// True where the value at `parents` in `base` (`base` itself where
+    /// there are none) is a JSON object; NULL or false where it is missing,
+    /// NULL or of another type. Read as the JSON null test reads a value.
+    fn write_json_object_test(
+        &self,
+        _c: &mut Converter,
+        _base: F,
+        _parents: &[String],
+        _is_jsonb: bool,
+    ) -> R {
+        Err(unsupported("has() of a JSON key", self.as_dyn()))
+    }
+
+    /// `has()` of the JSON path `keys` (one or more) in `base` away from the
+    /// top: `CASE WHEN <parent is an object> THEN <form> END`.
+    fn write_json_has_guard(
+        &self,
+        c: &mut Converter,
+        is_jsonb: bool,
+        base: F,
+        keys: &[String],
+    ) -> R {
+        c.w("CASE WHEN ");
+        self.write_json_object_test(c, &mut *base, &keys[..keys.len() - 1], is_jsonb)?;
+        c.w(" THEN ");
+        match keys {
+            [key] => self.write_json_existence(c, is_jsonb, key, base)?,
+            _ => self.write_json_path_existence(c, is_jsonb, base, keys)?,
+        }
+        c.w(" END");
+        Ok(())
+    }
+
     /// True where the value at `keys` in `base` is JSON null, NULL where the
     /// key is missing.
     fn write_json_null_test(

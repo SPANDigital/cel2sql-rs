@@ -353,7 +353,7 @@ impl SqlDialect for Sqlite {
         // lists").
         c.w("json_extract(");
         base(c)?;
-        c.w(&format!(", '$.{}')", json_path(keys)));
+        c.w(&format!(", '{}')", json_path(keys)));
         Ok(())
     }
 
@@ -370,7 +370,7 @@ impl SqlDialect for Sqlite {
     ) -> R {
         c.w("json_extract(");
         base(c)?;
-        c.w(&format!(", '$.{}')", field.replace('\'', "''")));
+        c.w(&format!(", '${}')", crate::util::json_step_path(field)));
         Ok(())
     }
 
@@ -389,14 +389,10 @@ impl SqlDialect for Sqlite {
         keys: &[String],
     ) -> R {
         // json_type is 'null' for a JSON null and NULL only for no value.
-        let path = keys
-            .iter()
-            .map(|k| k.replace('\'', "''"))
-            .collect::<Vec<_>>()
-            .join(".");
+        let path = crate::util::json_dot_path(keys);
         c.w("json_type(");
         base(c)?;
-        c.w(&format!(", '$.{path}') IS NOT NULL"));
+        c.w(&format!(", '{path}') IS NOT NULL"));
         Ok(())
     }
 
@@ -420,6 +416,22 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    fn write_json_object_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        parents: &[String],
+        _is_jsonb: bool,
+    ) -> R {
+        c.w("json_type(");
+        base(c)?;
+        if !parents.is_empty() {
+            c.w(&format!(", '{}'", json_path(parents)));
+        }
+        c.w(") = 'object'");
+        Ok(())
+    }
+
     fn write_json_null_test(
         &self,
         c: &mut Converter,
@@ -432,7 +444,7 @@ impl SqlDialect for Sqlite {
         // which an outer call would read as JSON.
         c.w("json_type(");
         base(c)?;
-        c.w(&format!(", '$.{}') = 'null'", json_path(keys)));
+        c.w(&format!(", '{}') = 'null'", json_path(keys)));
         Ok(())
     }
 
@@ -716,8 +728,5 @@ impl SqlDialect for Sqlite {
 
 /// The keys of a JSON path, joined by `.`, each quoted for a string literal.
 fn json_path(keys: &[String]) -> String {
-    keys.iter()
-        .map(|k| k.replace('\'', "''"))
-        .collect::<Vec<_>>()
-        .join(".")
+    crate::util::json_dot_path(keys)
 }

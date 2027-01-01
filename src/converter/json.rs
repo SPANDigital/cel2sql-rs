@@ -32,32 +32,53 @@ pub(super) struct JsonArraySource<'e> {
 
 /// Splits `root.a["b"].c` into its root and the keys `[a, b, c]`. A field
 /// (a `has()` test included) and an index by a string literal are each one
-/// key.
+/// key. A list index by an int literal between keys, `tree.rows[0].a`, is a
+/// step too, `[0]` ([`crate::util::index_step`]; SPEC.md, "JSON key
+/// chains", "A chain after a list index"); one at the top of `e` or next to
+/// the root is not, and ends the chain.
 pub(super) fn collect_json_chain(e: &IdedExpr) -> (&IdedExpr, Vec<String>) {
     let mut parts = Vec::new();
+    let mut nodes = Vec::new();
     let mut cur = e;
     loop {
         match &cur.expr {
             Expr::Select(s) => {
                 parts.push(s.field.clone());
+                nodes.push(cur);
                 cur = &s.operand;
             }
             Expr::Call(c)
                 if c.func_name == op::INDEX && c.target.is_none() && c.args.len() == 2 =>
             {
-                match ast::string_literal(&c.args[1]) {
-                    Some(key) => {
-                        parts.push(key.to_string());
-                        cur = &c.args[0];
-                    }
-                    None => break,
+                if let Some(key) = ast::string_literal(&c.args[1]) {
+                    parts.push(key.to_string());
+                } else if let Some(i) = interior_index(&c.args[1]).filter(|_| !parts.is_empty()) {
+                    parts.push(crate::util::index_step(i));
+                } else {
+                    break;
                 }
+                nodes.push(cur);
+                cur = &c.args[0];
             }
             _ => break,
         }
     }
+    // An index next to the root reads the root as a list: not a step.
+    while parts
+        .last()
+        .is_some_and(|p| crate::util::step_index(p).is_some())
+    {
+        parts.pop();
+        cur = nodes.pop().expect("a node per part");
+    }
     parts.reverse();
     (cur, parts)
+}
+
+/// The value of a list index that may be a step of a JSON path: an int
+/// literal from 0 to 2^31 - 1, as a list index into JSON is.
+pub(super) fn interior_index(e: &IdedExpr) -> Option<i64> {
+    ast::int_literal(e).filter(|i| (0..=i64::from(i32::MAX)).contains(i))
 }
 
 /// Whether `e` is a field or an index by a string literal.
@@ -661,10 +682,14 @@ impl Converter {
         }
         if self.is_json_variable_root(Some(root)) {
             let value_type = self.json_value_type(root, &parts).unwrap_or("");
+            // An element of a JSON list is a `dyn` value, as a `dyn`
+            // variable is (SPEC.md, "JSON key chains", "Chains on loop
+            // elements").
             if require_list
                 && !(value_type.starts_with("list")
                     || value_type == "dyn"
-                    || self.is_dyn_json_variable(root))
+                    || self.is_dyn_json_variable(root)
+                    || self.is_comprehension_var(root))
             {
                 return None;
             }

@@ -353,11 +353,16 @@ impl SqlDialect for OpenSearch {
         _is_final: bool,
     ) -> R {
         // Object sub-fields are addressed by dot path.
-        self.validate_field_name(field)?;
+        self.validate_key_name(field)?;
         base(c)?;
         c.w(".");
         c.w(field);
         Ok(())
+    }
+
+    fn json_has_needs_object_guard(&self) -> bool {
+        // has() of a JSON key fails before any guard would be written.
+        false
     }
 
     fn write_json_existence(&self, _c: &mut Converter, _jsonb: bool, _field: &str, _base: F) -> R {
@@ -663,6 +668,9 @@ impl SqlDialect for OpenSearch {
     /// A key is written bare, as a segment of a dotted path, so it meets the
     /// rules of a field name (SPEC.md, "Reserved words", "JSON keys").
     fn validate_key_name(&self, name: &str) -> R {
+        if crate::util::step_index(name).is_some() {
+            return Err(unsupported("list indexing"));
+        }
         self.validate_field_name(name)
     }
 

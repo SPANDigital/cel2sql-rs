@@ -2120,16 +2120,25 @@ fn is_arithmetic_or_index(e: &IdedExpr) -> bool {
 }
 
 /// The field that `obj.field` reads of the table its chain starts from: the
-/// field selected directly on the root identifier, or `fallback`.
+/// field selected directly on the root identifier, through fields and list
+/// indexes by an int literal (`t.doc.rows[0].a`), or `fallback`.
 fn first_field<'e>(obj: &'e IdedExpr, fallback: &'e str) -> &'e str {
     let mut e = obj;
-    while let Some((operand, field)) = ast::select(e) {
-        if ast::ident(operand).is_some() {
-            return field;
+    loop {
+        if let Some((operand, field)) = ast::select(e) {
+            if ast::ident(operand).is_some() {
+                return field;
+            }
+            e = operand;
+        } else if let Some((list, index)) = ast::binary(e, op::INDEX) {
+            if json::interior_index(index).is_none() {
+                return fallback;
+            }
+            e = list;
+        } else {
+            return fallback;
         }
-        e = operand;
     }
-    fallback
 }
 
 /// The value of `e` if it is an int or uint literal, or the negation of one.
