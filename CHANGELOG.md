@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.16.0] - 2027-01-01
+
 ### Changed
 
 - The conformance suite is v0.31.0 (655 cases); every case passes on all
