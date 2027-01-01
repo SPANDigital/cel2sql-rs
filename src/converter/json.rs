@@ -13,6 +13,7 @@ use super::{Converter, first_field};
 use crate::Error;
 use crate::ast::{self, op};
 use crate::dialect::{F, R};
+use crate::path::Step;
 
 /// The JSON value a path reads its keys from: a root expression, and the
 /// JSON column of the table it names, if it is a table.
@@ -25,39 +26,57 @@ pub(super) struct JsonBase<'e> {
 /// PostgreSQL.
 pub(super) struct JsonArraySource<'e> {
     root: &'e IdedExpr,
-    parts: Vec<String>,
+    parts: Vec<Step>,
     root_is_column: bool,
     pub is_jsonb: bool,
 }
 
 /// Splits `root.a["b"].c` into its root and the keys `[a, b, c]`. A field
 /// (a `has()` test included) and an index by a string literal are each one
-/// key.
-pub(super) fn collect_json_chain(e: &IdedExpr) -> (&IdedExpr, Vec<String>) {
+/// key. A list index by an int literal between keys, `tree.rows[0].a`, is a
+/// step too, [`Step::Index`] (SPEC.md, "JSON key
+/// chains", "A chain after a list index"); one at the top of `e` or next to
+/// the root is not, and ends the chain.
+pub(super) fn collect_json_chain(e: &IdedExpr) -> (&IdedExpr, Vec<Step>) {
     let mut parts = Vec::new();
+    let mut nodes = Vec::new();
     let mut cur = e;
     loop {
         match &cur.expr {
             Expr::Select(s) => {
-                parts.push(s.field.clone());
+                parts.push(Step::Key(s.field.clone()));
+                nodes.push(cur);
                 cur = &s.operand;
             }
             Expr::Call(c)
                 if c.func_name == op::INDEX && c.target.is_none() && c.args.len() == 2 =>
             {
-                match ast::string_literal(&c.args[1]) {
-                    Some(key) => {
-                        parts.push(key.to_string());
-                        cur = &c.args[0];
-                    }
-                    None => break,
+                if let Some(key) = ast::string_literal(&c.args[1]) {
+                    parts.push(Step::Key(key.to_string()));
+                } else if let Some(i) = interior_index(&c.args[1]).filter(|_| !parts.is_empty()) {
+                    parts.push(Step::Index(i as u32));
+                } else {
+                    break;
                 }
+                nodes.push(cur);
+                cur = &c.args[0];
             }
             _ => break,
         }
     }
+    // An index next to the root reads the root as a list: not a step.
+    while parts.last().is_some_and(Step::is_index) {
+        parts.pop();
+        cur = nodes.pop().expect("a node per part");
+    }
     parts.reverse();
     (cur, parts)
+}
+
+/// The value of a list index that may be a step of a JSON path: an int
+/// literal from 0 to 2^31 - 1, as a list index into JSON is.
+pub(super) fn interior_index(e: &IdedExpr) -> Option<i64> {
+    ast::int_literal(e).filter(|i| (0..=i64::from(i32::MAX)).contains(i))
 }
 
 /// Whether `e` is a field or an index by a string literal.
@@ -69,6 +88,20 @@ fn is_json_step(e: &IdedExpr) -> bool {
 }
 
 impl Converter {
+    /// Checks each step of a JSON path before any is written: a key is a
+    /// plain name, and a list index is one the dialect can write. A key
+    /// that is not a plain name (`"[0]"`, quotes, brackets) fails with
+    /// `invalid-field-name` (SPEC.md, "JSON keys").
+    pub(super) fn validate_steps(&self, steps: &[Step]) -> R {
+        for step in steps {
+            match step {
+                Step::Key(k) => self.d.validate_key_name(k)?,
+                Step::Index(_) => self.d.validate_path_index()?,
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `name` was given as a JSON variable.
     pub(super) fn is_json_variable_name(&self, name: &str) -> bool {
         self.opts.json_variables.iter().any(|(n, _)| n == name)
@@ -138,7 +171,7 @@ impl Converter {
 
     /// The declared CEL type of the values of the JSON variable `root`, for a
     /// path of one key.
-    fn json_value_type(&self, root: &str, parts: &[String]) -> Option<&str> {
+    fn json_value_type(&self, root: &str, parts: &[Step]) -> Option<&str> {
         if parts.len() != 1 {
             return None;
         }
@@ -149,7 +182,7 @@ impl Converter {
             .and_then(|(_, t)| t.as_deref())
     }
 
-    fn is_json_number(&self, root: &str, parts: &[String]) -> bool {
+    fn is_json_number(&self, root: &str, parts: &[Step]) -> bool {
         matches!(
             self.json_value_type(root, parts),
             Some("int" | "uint" | "double")
@@ -316,9 +349,7 @@ impl Converter {
         let Some((root_node, parts, root_is_column, index)) = self.json_list_index_source(e) else {
             return Ok(false);
         };
-        for part in &parts {
-            self.d.validate_key_name(part)?;
-        }
+        self.validate_steps(&parts)?;
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
         let element = self.json_list_index_element_type(e);
         let d = self.d;
@@ -368,16 +399,14 @@ impl Converter {
         let (root_node, parts, root_is_column, index) = self
             .json_list_index_source(e)
             .expect("an index into a list held in JSON");
-        for part in &parts {
-            self.d.validate_key_name(part)?;
-        }
+        self.validate_steps(&parts)?;
         // The storage of the root: a JSON variable is jsonb, a JSON column
         // as its schema says, whether or not a list type is declared.
         let is_jsonb = match ast::ident(root_node) {
             Some(root) if root_is_column => self.json_root_is_jsonb(Some(root)),
             Some(table) => parts
                 .first()
-                .is_some_and(|first| self.is_field_jsonb(table, first)),
+                .is_some_and(|first| self.is_field_jsonb(table, first.name())),
             None => false,
         };
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
@@ -414,7 +443,7 @@ impl Converter {
         if src.parts.len() != 1 {
             return None;
         }
-        let field = self.schema(root)?.find_field(&src.parts[0])?;
+        let field = self.schema(root)?.find_field(src.parts[0].name())?;
         let t = field.element_type.trim().to_ascii_lowercase();
         if crate::schema::is_text_type(&t) {
             return Some("string".to_string());
@@ -441,10 +470,10 @@ impl Converter {
 
     /// `obj[i]`, an int literal index into a list read from a JSON key: the
     /// root, the keys, whether the root is a JSON variable, and the index.
-    fn json_list_index_source<'e>(
+    pub(super) fn json_list_index_source<'e>(
         &self,
         e: &'e IdedExpr,
-    ) -> Option<(&'e IdedExpr, Vec<String>, bool, i64)> {
+    ) -> Option<(&'e IdedExpr, Vec<Step>, bool, i64)> {
         let (obj, index) = ast::binary(e, op::INDEX)?;
         let index = ast::int_literal(index).filter(|i| (0..=i64::from(i32::MAX)).contains(i))?;
         if self.is_json_list_variable(obj) {
@@ -466,8 +495,8 @@ impl Converter {
             let table = root?;
             if parts.is_empty()
                 || self.is_comprehension_var(table)
-                || !self.is_field_json(table, &parts[0])
-                || (parts.len() == 1 && !self.is_field_array(table, &parts[0]))
+                || !self.is_field_json(table, parts[0].name())
+                || (parts.len() == 1 && !self.is_field_array(table, parts[0].name()))
             {
                 return None;
             }
@@ -559,16 +588,16 @@ impl Converter {
     fn json_path_base<'e>(
         &self,
         root: &'e IdedExpr,
-        parts: &[String],
+        parts: &[Step],
         root_is_column: bool,
-    ) -> (JsonBase<'e>, Vec<String>) {
+    ) -> (JsonBase<'e>, Vec<Step>) {
         if root_is_column {
             return (JsonBase { root, column: None }, parts.to_vec());
         }
         (
             JsonBase {
                 root,
-                column: Some(parts[0].clone()),
+                column: Some(parts[0].name().to_string()),
             },
             parts[1..].to_vec(),
         )
@@ -595,15 +624,13 @@ impl Converter {
     pub(super) fn emit_json_path(
         &mut self,
         root: &IdedExpr,
-        parts: &[String],
+        parts: &[Step],
         root_is_column: bool,
         as_json: bool,
     ) -> R {
         // Each key is a step below the current depth, and the root one more.
         self.check_chain_steps(parts.len())?;
-        for part in parts {
-            self.d.validate_key_name(part)?;
-        }
+        self.validate_steps(parts)?;
         if parts.is_empty() {
             return self.visit(root);
         }
@@ -622,14 +649,14 @@ impl Converter {
 
     /// For a `dyn` JSON value: the JSON value its keys are read from, the
     /// keys, and whether it is jsonb.
-    pub(super) fn json_value_path<'e>(&self, e: &'e IdedExpr) -> (JsonBase<'e>, Vec<String>, bool) {
+    pub(super) fn json_value_path<'e>(&self, e: &'e IdedExpr) -> (JsonBase<'e>, Vec<Step>, bool) {
         let (root_node, parts) = collect_json_chain(e);
         let root = ast::ident(root_node);
         if self.is_json_variable_root(root) {
             let (base, keys) = self.json_path_base(root_node, &parts, true);
             return (base, keys, self.json_root_is_jsonb(root));
         }
-        let is_jsonb = root.is_some_and(|r| self.is_field_jsonb(r, &parts[0]));
+        let is_jsonb = root.is_some_and(|r| self.is_field_jsonb(r, parts[0].name()));
         let (base, keys) = self.json_path_base(root_node, &parts, false);
         (base, keys, is_jsonb)
     }
@@ -661,10 +688,14 @@ impl Converter {
         }
         if self.is_json_variable_root(Some(root)) {
             let value_type = self.json_value_type(root, &parts).unwrap_or("");
+            // An element of a JSON list is a `dyn` value, as a `dyn`
+            // variable is (SPEC.md, "JSON key chains", "Chains on loop
+            // elements").
             if require_list
                 && !(value_type.starts_with("list")
                     || value_type == "dyn"
-                    || self.is_dyn_json_variable(root))
+                    || self.is_dyn_json_variable(root)
+                    || self.is_comprehension_var(root))
             {
                 return None;
             }
@@ -675,11 +706,11 @@ impl Converter {
                 is_jsonb: self.json_root_is_jsonb(Some(root)),
             });
         }
-        if !self.is_comprehension_var(root) && self.is_field_json(root, &parts[0]) {
-            if require_list && parts.len() == 1 && !self.is_field_array(root, &parts[0]) {
+        if !self.is_comprehension_var(root) && self.is_field_json(root, parts[0].name()) {
+            if require_list && parts.len() == 1 && !self.is_field_array(root, parts[0].name()) {
                 return None;
             }
-            let is_jsonb = self.is_field_jsonb(root, &parts[0]);
+            let is_jsonb = self.is_field_jsonb(root, parts[0].name());
             return Some(JsonArraySource {
                 root: root_node,
                 parts,
@@ -693,7 +724,10 @@ impl Converter {
     /// Writes a JSON array: as JSON with `as_json`, as text otherwise.
     pub(super) fn write_json_array(&mut self, src: &JsonArraySource<'_>, as_json: bool) -> R {
         if !src.root_is_column {
-            self.validate_field_in_schema(ast::ident(src.root).unwrap_or_default(), &src.parts[0])?;
+            self.validate_field_in_schema(
+                ast::ident(src.root).unwrap_or_default(),
+                src.parts[0].name(),
+            )?;
         }
         self.deeper(|c| c.emit_json_path(src.root, &src.parts, src.root_is_column, as_json))
     }

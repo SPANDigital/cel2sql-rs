@@ -3,6 +3,7 @@
 use super::{DateKind, F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -15,6 +16,29 @@ const RESERVED: &[&str] = reserved::BIGQUERY;
 /// A JSON path key inside a BigQuery string literal.
 fn escape_key(key: &str) -> String {
     key.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// The keys as the body of a path string after `$.`, a list index step
+/// appended as it is (`rows[0].a`).
+fn json_path(keys: &[Step]) -> String {
+    let mut path = String::from("$");
+    for k in keys {
+        path.push_str(&step_path(k));
+    }
+    path
+}
+
+/// One step of a path string: `.key`, escaped, or `[i]`.
+fn step_path(step: &Step) -> String {
+    match step {
+        Step::Key(k) => format!(".{}", escape_key(k)),
+        Step::Index(i) => format!("[{i}]"),
+    }
+}
+
+/// Whether a path holds a list index: it is written as one path string.
+fn has_index_step(keys: &[Step]) -> bool {
+    crate::path::has_index(keys)
 }
 
 /// The BigQuery type of an element type name, for `ARRAY<T>[]`.
@@ -256,18 +280,14 @@ impl SqlDialect for BigQuery {
 
     /// `JSON_VALUE(x, '$.a.labels[0]')`: the keys and the index are one
     /// path (SPEC.md, "JSON key chains", a list index after a chain).
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
         if keys.is_empty() {
             return self.write_json_root_index(c, base, index);
         }
-        let path = keys
-            .iter()
-            .map(|k| escape_key(k))
-            .collect::<Vec<_>>()
-            .join(".");
+        let path = json_path(keys);
         c.w("JSON_VALUE(");
         base(c)?;
-        c.w(&format!(", '$.{path}[{index}]')"));
+        c.w(&format!(", '{path}[{index}]')"));
         Ok(())
     }
 
@@ -275,7 +295,7 @@ impl SqlDialect for BigQuery {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         is_final: bool,
     ) -> R {
         c.w(if is_final {
@@ -284,12 +304,36 @@ impl SqlDialect for BigQuery {
             "JSON_QUERY("
         });
         base(c)?;
-        c.w(&format!(", '$.{}')", escape_key(field)));
+        c.w(&format!(", '${}')", step_path(field)));
+        Ok(())
+    }
+
+    /// A path with a list index in it is one path, `JSON_VALUE(x,
+    /// '$.rows[0].a.b')`, as `JSON_VALUE(x, '$.labels[0]')` is; keys alone
+    /// are one `JSON_QUERY` each (SPEC.md, "JSON key chains", "A chain after
+    /// a list index").
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if !has_index_step(keys) {
+            return self.json_path_steps(c, base, keys, true);
+        }
+        c.w("JSON_VALUE(");
+        base(c)?;
+        c.w(&format!(", '{}')", json_path(keys)));
+        Ok(())
+    }
+
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if !has_index_step(keys) {
+            return self.json_path_steps(c, base, keys, false);
+        }
+        c.w("JSON_QUERY(");
+        base(c)?;
+        c.w(&format!(", '{}')", json_path(keys)));
         Ok(())
     }
 
     fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
-        self.write_json_path_existence(c, is_jsonb, base, &[field.to_string()])
+        self.write_json_path_existence(c, is_jsonb, base, &[Step::Key(field.to_string())])
     }
 
     /// `JSON_QUERY(x, '$.a.b') IS NOT NULL`: on a JSON value JSON_QUERY gives
@@ -301,16 +345,12 @@ impl SqlDialect for BigQuery {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
-        let path = keys
-            .iter()
-            .map(|k| escape_key(k))
-            .collect::<Vec<_>>()
-            .join(".");
+        let path = json_path(keys);
         c.w("JSON_QUERY(");
         base(c)?;
-        c.w(&format!(", '$.{path}') IS NOT NULL"));
+        c.w(&format!(", '{path}') IS NOT NULL"));
         Ok(())
     }
 
@@ -334,11 +374,28 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    fn write_json_object_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        parents: &[Step],
+        _is_jsonb: bool,
+    ) -> R {
+        c.w("JSON_TYPE(");
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            self.write_json_path_as_json(c, base, parents)?;
+        }
+        c.w(") = 'object'");
+        Ok(())
+    }
+
     fn write_json_null_test(
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("JSON_TYPE(");

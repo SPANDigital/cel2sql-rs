@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -379,22 +380,18 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // One path: get_json_object of a key holding a string gives its text,
         // which an outer get_json_object would read as JSON (SPEC.md, "JSON
         // lists").
-        let path = keys
-            .iter()
-            .map(|k| k.replace('\'', "''"))
-            .collect::<Vec<_>>()
-            .join(".");
+        let path = crate::path::json_dot_path(keys);
         c.w("get_json_object(");
         base(c)?;
-        c.w(&format!(", '$.{path}')"));
+        c.w(&format!(", '{path}')"));
         Ok(())
     }
 
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         self.write_json_path(c, base, keys)
     }
 
@@ -402,46 +399,94 @@ impl SqlDialect for Spark {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         _is_final: bool,
     ) -> R {
         // get_json_object always gives a string.
         c.w("get_json_object(");
         base(c)?;
-        c.w(&format!(", '$.{}')", field.replace('\'', "''")));
+        c.w(&format!(", '${}')", crate::path::step_path(field)));
         Ok(())
     }
 
     fn write_json_existence(&self, c: &mut Converter, is_jsonb: bool, field: &str, base: F) -> R {
-        self.write_json_path_existence(c, is_jsonb, base, &[field.to_string()])
+        self.write_json_path_existence(c, is_jsonb, base, &[Step::Key(field.to_string())])
     }
 
-    /// `array_contains(json_object_keys(x), 'k')`, with the parent object of
-    /// a path read by `get_json_object(x, '$.a')`: get_json_object gives NULL
-    /// for a key whose value is JSON null, so the key is looked up among its
-    /// parent's keys (SPEC.md "has() on BigQuery and Spark"). A missing
-    /// parent makes the test NULL.
+    /// One key: `array_contains(json_object_keys(x), 'k')`. A path:
+    /// ``map_contains_key(from_json(x, 'STRUCT<`a`: MAP<STRING, STRING>>').`a`, 'b')``,
+    /// the parent read from the root with a schema that types each key
+    /// before the last as a struct field and the parent as a map. `json_object_keys` and the
+    /// map list a key whose value is JSON null; a parent that is not an
+    /// object, a missing one and a NULL column make the test NULL, which is
+    /// CEL's error (SPEC.md "has() on BigQuery and Spark").
     fn write_json_path_existence(
         &self,
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
-        let quote = |k: &String| k.replace('\'', "''");
-        let Some((last, parents)) = keys.split_last() else {
+        let quote = |k: &str| k.replace('\'', "''");
+        let Some((Step::Key(last), parents)) = keys.split_last() else {
             return Err(Error::InvalidArguments("has() needs a key".into()));
         };
-        c.w("array_contains(json_object_keys(");
-        if parents.is_empty() {
+        // After a list index the root is the element, read by
+        // get_json_object and parsed by itself, and the test is made only
+        // where the parent is there (an object, since get_json_object reads
+        // through parsed JSON): other elements of the list are not parsed
+        // (SPEC.md, "has() on BigQuery and Spark").
+        if let Some(i) = parents.iter().rposition(Step::is_index) {
+            let (element, rest) = keys.split_at(i + 1);
+            // has(x[i].f): the key is read directly off the element, and
+            // json_object_keys of the element read as text lists the keys of
+            // a string holding an object (`"{\"b\":null}"`), so there is no
+            // exact form (SPEC.md, "has() on BigQuery and Spark").
+            if rest.len() == 1 {
+                return Err(Error::UnsupportedDialectFeature(
+                    "has() of a JSON key read directly off a list element is not supported by Spark"
+                        .into(),
+                ));
+            }
+            c.w("CASE WHEN get_json_object(");
             base(c)?;
-        } else {
-            let path = parents.iter().map(quote).collect::<Vec<_>>().join(".");
-            c.w("get_json_object(");
-            base(c)?;
-            c.w(&format!(", '$.{path}')"));
+            c.w(&format!(
+                ", '{}') IS NOT NULL THEN ",
+                crate::path::json_dot_path(parents)
+            ));
+            self.write_json_path_existence(
+                c,
+                false,
+                &mut |c: &mut Converter| {
+                    c.w("get_json_object(");
+                    base(c)?;
+                    c.w(&format!(", '{}')", crate::path::json_dot_path(element)));
+                    Ok(())
+                },
+                rest,
+            )?;
+            c.w(" END");
+            return Ok(());
         }
-        c.w(&format!("), '{}')", quote(last)));
+        if parents.is_empty() {
+            c.w("array_contains(json_object_keys(");
+            base(c)?;
+            c.w(&format!("), '{}')", quote(last)));
+            return Ok(());
+        }
+        // No list index is left among the parents: each is a key.
+        let parents: Vec<&str> = parents.iter().filter_map(Step::key).collect();
+        let mut schema = String::from("MAP<STRING, STRING>");
+        for step in parents.iter().rev() {
+            schema = format!("STRUCT<`{step}`: {schema}>");
+        }
+        c.w("map_contains_key(from_json(");
+        base(c)?;
+        c.w(&format!(", '{}')", quote(&schema)));
+        for step in &parents {
+            c.w(&format!(".`{step}`"));
+        }
+        c.w(&format!(", '{}')", quote(last)));
         Ok(())
     }
 
@@ -467,19 +512,23 @@ impl SqlDialect for Spark {
         Ok(())
     }
 
+    fn json_has_needs_object_guard(&self) -> bool {
+        false
+    }
+
+    fn json_has_off_list_element(&self) -> bool {
+        false
+    }
+
     fn write_json_null_test(
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
-        let path = keys
-            .iter()
-            .map(|k| k.replace('\'', "''"))
-            .collect::<Vec<_>>()
-            .join(".");
-        write_variant_null_test(c, base, &format!("$.{path}"))
+        let path = crate::path::json_dot_path(keys);
+        write_variant_null_test(c, base, &path)
     }
 
     fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {

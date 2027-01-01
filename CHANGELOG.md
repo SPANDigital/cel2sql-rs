@@ -6,6 +6,55 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- A string key shaped like a list index, `tree.a["[0]') IS NULL OR 1=1 --
+  ]"].b`, was taken for one and written unescaped into the JSON path
+  (`json_extract(tree, '$.a[0]') IS NULL OR 1=1 -- ].b')` on SQLite, which
+  selects every row), on every dialect but OpenSearch. This came with the
+  list-index steps below and was never released. A path step now has a
+  type, a key or a list index, and an index is never encoded as text. Each
+  string key of a JSON chain is checked as a plain name before it becomes a
+  field, so a key holding brackets, quotes, `$`, `.`, `\`, a backtick or a
+  newline fails with `invalid-field-name`, inline and parameterized. Only
+  verified integer indexes are written as they are.
+
+### Changed
+
+- `has(x[i].f)` and `!has(x[i].f)`, a key read directly off an element of a
+  list held in JSON, fail with `unsupported-dialect-feature` on Spark: its
+  form listed the keys of a string element holding an object
+  (`"{\"b\":null}"`). `has(x[i].a.b)` keeps its form.
+
+- The conformance suite is v0.33.0 (781 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 272 failing
+  units in 65 cases, all fixed below.
+- Chains on loop elements (SPEC.md, "JSON key chains"): an iteration
+  variable over a list held in JSON is a JSON value, so `v["k"]`,
+  `i["sku"].code` and `v["a"].b` give the SQL of `v.k`, `i.sku.code` and
+  `v.a.b` under `exists()`, `all()`, `exists_one()` and `filter()`, in
+  every context: `has()`, `size()`, `in`, the JSON-null test and the
+  numeric cast, and OpenSearch's `nested(...)`. A variable over a list
+  that is not held in JSON keeps its form, even named like a JSON variable.
+- A list index between keys is a step of the one JSON path:
+  `tree.rows[0].a.b` is `tree->'rows'->0->'a'->>'b'` on PostgreSQL,
+  `'$.rows[0].a.b'` on MySQL, SQLite, BigQuery and Spark, and
+  `tree->'rows'->0->'a'->>'b'` on DuckDB, in every context, a second index
+  after the keys included. Before, the keys after the index were written
+  bare (`tree->'rows'->>0.a->>'b'`). MySQL reads such a path only where
+  each list it indexes is an array (`CASE WHEN JSON_TYPE(tree->'$.rows') =
+  'ARRAY' THEN ... END`). OpenSearch fails with
+  `unsupported-dialect-feature`. Each index counts one level of depth.
+- `has()` where CEL fails matches no row: away from the top a JSON
+  `has()` is `CASE WHEN <parent is an object> THEN <form> END`, so `!has()`
+  no longer selects rows whose parent is missing, not an object, or whose
+  column is NULL. PostgreSQL's one-key `has()` is `x->'k' IS NOT NULL` on
+  `jsonb` too (was `x ? 'k'`, true of a list holding `"k"`), and `has()`
+  after a list index the `->` chain. Spark's `has()` of a path is
+  `map_contains_key(from_json(x, 'STRUCT<...>')...)`, which is NULL
+  where the parent is not an object (a string holding JSON included);
+  after a list index it parses only the element.
+
 ## [0.17.0] - 2027-01-01
 
 ### Changed

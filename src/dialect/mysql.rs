@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -20,11 +21,60 @@ fn no_split() -> Error {
 }
 
 /// The keys as one MySQL JSON path body, each `'` doubled.
-fn json_path(keys: &[String]) -> String {
-    keys.iter()
-        .map(|k| k.replace('\'', "''"))
-        .collect::<Vec<_>>()
-        .join(".")
+fn json_path(keys: &[Step]) -> String {
+    crate::path::json_dot_path(keys)
+}
+
+/// The number of leading keys up to each list index with more steps after
+/// it: the lists the path indexes.
+fn indexed_lists(keys: &[Step]) -> Vec<usize> {
+    (0..keys.len().saturating_sub(1))
+        .filter(|&i| keys[i].is_index())
+        .collect()
+}
+
+/// `JSON_TYPE(x->'$.rows') = 'ARRAY' AND ...`: each list the path indexes
+/// is an array. MySQL reads `[0]` of a value that is not an array as the
+/// value itself (SPEC.md, "JSON key chains", "A chain after a list index").
+fn write_array_tests(c: &mut Converter, base: F, keys: &[Step], lists: &[usize]) -> R {
+    for (n, &i) in lists.iter().enumerate() {
+        if n > 0 {
+            c.w(" AND ");
+        }
+        c.w("JSON_TYPE(");
+        base(c)?;
+        c.w(&format!("->'{}') = 'ARRAY'", json_path(&keys[..i])));
+    }
+    Ok(())
+}
+
+/// `read`, made only where each list the path `keys` indexes is an array:
+/// `CASE WHEN <array tests> THEN <read> END`; `read` alone where the path
+/// indexes no list.
+fn guard_indexed_read(
+    c: &mut Converter,
+    base: F,
+    keys: &[Step],
+    read: &mut dyn FnMut(&mut Converter, F) -> R,
+) -> R {
+    let lists = indexed_lists(keys);
+    if lists.is_empty() {
+        return read(c, base);
+    }
+    c.w("CASE WHEN ");
+    write_array_tests(c, &mut *base, keys, &lists)?;
+    c.w(" THEN ");
+    read(c, base)?;
+    c.w(" END");
+    Ok(())
+}
+
+/// `JSON_CONTAINS_PATH(x, 'one', '$.a.b')`.
+fn write_contains_path(c: &mut Converter, base: F, keys: &[Step]) -> R {
+    c.w("JSON_CONTAINS_PATH(");
+    base(c)?;
+    c.w(&format!(", 'one', '{}')", json_path(keys)));
+    Ok(())
 }
 
 impl SqlDialect for MySql {
@@ -375,30 +425,34 @@ impl SqlDialect for MySql {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         is_final: bool,
     ) -> R {
         base(c)?;
-        let escaped = field.replace('\'', "''");
+        let step = crate::path::step_path(field);
         c.w(&if is_final {
-            format!("->>'$.{escaped}'")
+            format!("->>'${step}'")
         } else {
-            format!("->'$.{escaped}'")
+            format!("->'${step}'")
         });
         Ok(())
     }
 
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // -> and ->> take a column on the left, so a nested access is one path.
-        base(c)?;
-        c.w(&format!("->>'$.{}'", json_path(keys)));
-        Ok(())
+        guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
+            base(c)?;
+            c.w(&format!("->>'{}'", json_path(keys)));
+            Ok(())
+        })
     }
 
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
-        base(c)?;
-        c.w(&format!("->'$.{}'", json_path(keys)));
-        Ok(())
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
+            base(c)?;
+            c.w(&format!("->'{}'", json_path(keys)));
+            Ok(())
+        })
     }
 
     fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
@@ -413,11 +467,38 @@ impl SqlDialect for MySql {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
-        c.w("JSON_CONTAINS_PATH(");
+        guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
+            write_contains_path(c, base, keys)
+        })
+    }
+
+    /// In the guard of `has()` the array tests join the test of the parent:
+    /// `CASE WHEN JSON_TYPE(x->'$.rows') = 'ARRAY' AND JSON_TYPE(x->'$.rows[0].a')
+    /// = 'OBJECT' THEN JSON_CONTAINS_PATH(...) END`.
+    fn write_json_has_guard(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        base: F,
+        keys: &[Step],
+    ) -> R {
+        let parents = &keys[..keys.len() - 1];
+        let lists = indexed_lists(keys);
+        c.w("CASE WHEN ");
+        if !lists.is_empty() {
+            write_array_tests(c, &mut *base, keys, &lists)?;
+            c.w(" AND ");
+        }
+        c.w("JSON_TYPE(");
         base(c)?;
-        c.w(&format!(", 'one', '$.{}')", json_path(keys)));
+        if !parents.is_empty() {
+            c.w(&format!("->'{}'", json_path(parents)));
+        }
+        c.w(") = 'OBJECT' THEN ");
+        write_contains_path(c, base, keys)?;
+        c.w(" END");
         Ok(())
     }
 
@@ -441,11 +522,28 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn write_json_object_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        parents: &[Step],
+        _is_jsonb: bool,
+    ) -> R {
+        c.w("JSON_TYPE(");
+        if parents.is_empty() {
+            base(c)?;
+        } else {
+            self.write_json_path_as_json(c, base, parents)?;
+        }
+        c.w(") = 'OBJECT'");
+        Ok(())
+    }
+
     fn write_json_null_test(
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("JSON_TYPE(");

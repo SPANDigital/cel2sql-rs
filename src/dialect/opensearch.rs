@@ -13,6 +13,7 @@
 use super::{DateKind, F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -325,7 +326,7 @@ impl SqlDialect for OpenSearch {
         Err(unsupported("list indexing"))
     }
 
-    fn write_json_path_index(&self, _c: &mut Converter, _base: F, _keys: &[String], _i: i64) -> R {
+    fn write_json_path_index(&self, _c: &mut Converter, _base: F, _keys: &[Step], _i: i64) -> R {
         Err(unsupported("list indexing"))
     }
 
@@ -333,7 +334,7 @@ impl SqlDialect for OpenSearch {
         &self,
         _c: &mut Converter,
         _base: F,
-        _keys: &[String],
+        _keys: &[Step],
         _index: i64,
         _is_jsonb: bool,
     ) -> R {
@@ -349,15 +350,23 @@ impl SqlDialect for OpenSearch {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         _is_final: bool,
     ) -> R {
-        // Object sub-fields are addressed by dot path.
-        self.validate_field_name(field)?;
+        // Object sub-fields are addressed by dot path; there is no list index.
+        let Step::Key(field) = field else {
+            return Err(unsupported("list indexing"));
+        };
+        self.validate_key_name(field)?;
         base(c)?;
         c.w(".");
         c.w(field);
         Ok(())
+    }
+
+    fn json_has_needs_object_guard(&self) -> bool {
+        // has() of a JSON key fails before any guard would be written.
+        false
     }
 
     fn write_json_existence(&self, _c: &mut Converter, _jsonb: bool, _field: &str, _base: F) -> R {
@@ -370,7 +379,7 @@ impl SqlDialect for OpenSearch {
         _c: &mut Converter,
         _is_jsonb: bool,
         _base: F,
-        _keys: &[String],
+        _keys: &[Step],
     ) -> R {
         Err(unsupported("has() on a field of a JSON or map value"))
     }
@@ -664,6 +673,10 @@ impl SqlDialect for OpenSearch {
     /// rules of a field name (SPEC.md, "Reserved words", "JSON keys").
     fn validate_key_name(&self, name: &str) -> R {
         self.validate_field_name(name)
+    }
+
+    fn validate_path_index(&self) -> R {
+        Err(unsupported("list indexing"))
     }
 
     fn supports_native_arrays(&self) -> bool {
