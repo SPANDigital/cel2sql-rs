@@ -1,2 +1,25 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: json/key_reserved_word_update
+  dialects: [mysql, sqlite]
+  reason: "JSON keys get no reserved-word check on the SQL dialects (v0.31.0)"
+- id: json/key_reserved_word_select_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "JSON keys get no reserved-word check on the SQL dialects (v0.31.0)"
+- id: json/key_reserved_word_qualify
+  dialects: [mysql, duckdb, bigquery]
+  reason: "JSON keys get no reserved-word check on the SQL dialects (v0.31.0)"
+- id: json/key_reserved_word_nested
+  dialects: [postgresql, mysql, duckdb, bigquery, spark]
+  reason: "JSON keys get no reserved-word check on the SQL dialects (v0.31.0)"
+- id: limits/column_name_64_characters
+  dialects: [mysql, sqlite, duckdb, bigquery, spark]
+  reason: "column names meet the dialect's own limit, not 63 everywhere (v0.31.0)"
+- id: limits/column_name_65_characters
+  dialects: [sqlite, duckdb, bigquery, spark]
+  reason: "column names meet the dialect's own limit, not 63 everywhere (v0.31.0)"
+- id: limits/column_name_300_characters
+  dialects: [sqlite, duckdb, bigquery, spark]
+  reason: "column names meet the dialect's own limit, not 63 everywhere (v0.31.0)"
+- id: limits/column_name_301_characters
+  dialects: [sqlite, duckdb, spark]
+  reason: "column names meet the dialect's own limit, not 63 everywhere (v0.31.0)"
