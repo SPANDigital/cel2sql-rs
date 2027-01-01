@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.18.0] - 2027-01-01
+
 ### Security
 
 - A string key shaped like a list index, `tree.a["[0]') IS NULL OR 1=1 --
