@@ -474,6 +474,10 @@ impl SqlDialect for Sqlite {
         self.write_json_path(c, base, keys)
     }
 
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
         Some(("array", "object"))
     }
@@ -783,7 +787,7 @@ impl SqlDialect for Sqlite {
 /// NULL), FALSE)`. The NULL of a JSON null element is left out, and a NULL
 /// value sought is not found: false, as under `EXISTS`.
 fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
-    if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
+    if !c.sought_names_json_each_column {
         c.w("EXISTS (SELECT 1 FROM json_each(");
         json(c)?;
         c.w(&format!(") WHERE {column} = "));

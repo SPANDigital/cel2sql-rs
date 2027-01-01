@@ -143,6 +143,11 @@ pub(crate) struct Converter {
     /// test that a trailing list index reads a list (SPEC.md, "JSON key
     /// chains", "An index reads only a list"). Set around each read.
     pub(crate) root_jsonb: bool,
+    /// For the membership being written, whether the value sought names a
+    /// bare column of `json_each`'s names (`key`, `value`, ...), which a
+    /// `json_each` subquery would capture; decided from the AST by
+    /// [`Converter::names_json_each_column`].
+    pub(crate) sought_names_json_each_column: bool,
     /// The number of failure tests written (`write_failure_test`), and of
     /// JSON-null forms that are NULL where a value is missing (the two-values
     /// form, `AND e IS NOT NULL`), to tell whether a Spark `filter()`
@@ -209,6 +214,7 @@ impl Converter {
             int_memo: RefCell::new(HashMap::new()),
             index_memo: RefCell::new(HashMap::new()),
             root_jsonb: true,
+            sought_names_json_each_column: false,
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
             accumulator_names_memo: RefCell::new(HashMap::new()),
@@ -353,27 +359,31 @@ impl Converter {
         self.out.split_off(start)
     }
 
-    /// Whether what `f` writes names one of `columns` as a bare column
-    /// ([`util::names_bare_column`]); what it wrote, and the values it
-    /// bound, are taken back.
-    pub(crate) fn writes_bare_column(
-        &mut self,
-        f: &mut dyn FnMut(&mut Converter) -> R,
-        columns: &[&str],
-    ) -> Result<bool, Error> {
-        let mark = (
-            self.out.len(),
-            self.params.len(),
-            self.param_count,
-            self.param_text_length,
-        );
-        f(self)?;
-        let found = util::names_bare_column(&self.out[mark.0..], columns);
-        self.out.truncate(mark.0);
-        self.params.truncate(mark.1);
-        self.param_count = mark.2;
-        self.param_text_length = mark.3;
-        Ok(found)
+    /// Whether `e` names, as a bare column, one of `json_each`'s column
+    /// names: an identifier, a column alias resolved, a JSON variable or an
+    /// iteration variable, of such a name (compared without regard to ASCII
+    /// case), anywhere in `e`. Read from the AST, once per membership.
+    pub(crate) fn names_json_each_column(&self, e: &IdedExpr) -> bool {
+        let mut found = false;
+        ast::walk(e, &mut |x| {
+            if found {
+                return;
+            }
+            if let Some(name) = ast::ident(x) {
+                let resolved = self
+                    .opts
+                    .column_aliases
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(name, |(_, column)| column.as_str());
+                found = [name, resolved].iter().any(|n| {
+                    util::JSON_EACH_COLUMNS
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(n))
+                });
+            }
+        });
+        found
     }
 
     fn check_limits(&self) -> R {
@@ -735,6 +745,14 @@ impl Converter {
         self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
+            // Each operand's chain, and a computed index in it, is checked
+            // against the depth limit from where it stands, one below the
+            // `in`: the membership forms write the operands without visiting
+            // each level.
+            self.deeper(|c| {
+                c.check_chain_depth(lhs)?;
+                c.check_chain_depth(rhs)
+            })?;
             // A duration in a list is a duration outside timestamp
             // arithmetic (SPEC.md, "Durations outside timestamp arithmetic").
             if !self.d.supports_duration_values()
@@ -934,10 +952,17 @@ impl Converter {
         whole: bool,
         top: bool,
     ) -> R {
-        if negated {
-            return self.write_negated_in(lhs, rhs);
-        }
-        self.visit_in(lhs, rhs, whole, top)
+        // Set for this membership's own forms; one nested in an operand sets
+        // its own, and this one is restored after it.
+        let captured = self.names_json_each_column(lhs);
+        let saved = std::mem::replace(&mut self.sought_names_json_each_column, captured);
+        let result = if negated {
+            self.write_negated_in(lhs, rhs)
+        } else {
+            self.visit_in(lhs, rhs, whole, top)
+        };
+        self.sought_names_json_each_column = saved;
+        result
     }
 
     /// `lhs <=> rhs` or `NOT (lhs <=> rhs)` of an element and `other`, the
@@ -1302,6 +1327,20 @@ impl Converter {
     /// A bytes literal compared with anything but a bytes literal is written
     /// untyped: the other operand types it.
     fn visit_comparison_operand(&mut self, e: &IdedExpr, other: &IdedExpr) -> R {
+        // The element of a comprehension over a JSON list, bound as JSON
+        // for a field or membership read elsewhere in the body, compared as
+        // a scalar: its text, not its JSON.
+        if let Some(var) = ast::ident(e).filter(|v| self.json_element_vars.contains_key(*v)) {
+            let d = self.d;
+            let mut written = false;
+            self.deeper(|c| {
+                written = d.write_json_element_as_text(c, var);
+                Ok(())
+            })?;
+            if written {
+                return Ok(());
+            }
+        }
         if let Some(l @ LiteralValue::Bytes(_)) = ast::literal(e) {
             if !ast::is_bytes_literal(other) {
                 return self.deeper(|c| c.literal(l, false));

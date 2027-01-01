@@ -626,6 +626,25 @@ impl SqlDialect for MySql {
         self.write_array_membership(c, elem, array)
     }
 
+    /// `COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)`:
+    /// FALSE for a NULL `v`, even where `X` holds a JSON null, and NULL for
+    /// a missing `X`.
+    fn write_nullable_json_array_membership(
+        &self,
+        c: &mut Converter,
+        elem: F,
+        array: F,
+    ) -> Result<bool, Error> {
+        c.w("COALESCE(");
+        elem(c)?;
+        c.w(" MEMBER OF(");
+        array(c)?;
+        c.w("), CASE WHEN ");
+        array(c)?;
+        c.w(" IS NOT NULL THEN FALSE END)");
+        Ok(true)
+    }
+
     fn supports_duration_values(&self) -> bool {
         // INTERVAL 10 SECOND > INTERVAL 9 SECOND is a syntax error, and
         // updated_at - created_at is a number made of the digits of each value.
@@ -763,6 +782,11 @@ impl SqlDialect for MySql {
     fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
         c.w(iter_var);
         c.w(".value");
+    }
+
+    fn write_json_element_as_text(&self, c: &mut Converter, iter_var: &str) -> bool {
+        c.w(&format!("JSON_UNQUOTE({iter_var}.value)"));
+        true
     }
 
     fn comprehension_result_as_derived_table(&self) -> bool {

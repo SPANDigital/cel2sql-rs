@@ -409,6 +409,11 @@ impl SqlDialect for DuckDb {
         Ok(true)
     }
 
+    fn write_json_element_as_text(&self, c: &mut Converter, iter_var: &str) -> bool {
+        c.w(&format!("json_extract_string({iter_var}, '$')"));
+        true
+    }
+
     fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
         Some(("ARRAY", "OBJECT"))
     }
@@ -453,7 +458,7 @@ impl SqlDialect for DuckDb {
         // `value`, ...) is compared outside the subquery, where it is not
         // json_each's own; a JSON null element is left out, and COALESCE
         // makes a NULL value sought not found, FALSE as under EXISTS.
-        if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
+        if !c.sought_names_json_each_column {
             c.w("EXISTS (SELECT 1 FROM json_each(");
             array(c)?;
             c.w(") WHERE json_extract_string(value, '$') = ");

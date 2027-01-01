@@ -1101,6 +1101,11 @@ impl Converter {
             "json_array_elements_text"
         };
         let coalesce = !top && d.json_array_membership_needs_coalesce();
+        // A value sought that is a column or a computed value, not a JSON
+        // value that may be missing: `in` is FALSE for a NULL one below the
+        // top, where NULL and FALSE differ.
+        let nullable = !json_elem && ast::literal(lhs).is_none();
+        let null_false = !top && nullable;
         // A value sought that may be missing: NULL there below the top,
         // where some forms are FALSE.
         if json_elem && !top {
@@ -1133,7 +1138,9 @@ impl Converter {
             };
             if json_elem {
                 d.write_json_value_in_json_array(c, Some(json_func), &mut elem, &mut value)?;
-            } else {
+            } else if !(nullable
+                && d.write_nullable_json_array_membership(c, &mut elem, &mut value)?)
+            {
                 d.write_json_array_membership(c, json_func, &mut elem, &mut value)?;
             }
             if coalesce {
@@ -1145,6 +1152,7 @@ impl Converter {
             d.write_dyn_membership(
                 c,
                 element,
+                null_false,
                 object_only,
                 top,
                 is_jsonb,
@@ -1184,6 +1192,8 @@ impl Converter {
         };
         let d = self.d;
         let json_elem = self.is_json_value(lhs);
+        // A value sought that is a column or computed, which may be NULL.
+        let nullable = !json_elem && ast::literal(lhs).is_none();
         let json_variable = list_variable || self.is_json_variable_root(Some(table));
         let json_func = if json_variable {
             None
@@ -1232,8 +1242,27 @@ impl Converter {
                             d.write_typed_json_array(c, &mut write_array, true, t)
                         })
                     }
+                    _ if nullable
+                        && d.write_nullable_json_array_membership(
+                            c,
+                            &mut write_elem,
+                            &mut write_array,
+                        )? =>
+                    {
+                        Ok(())
+                    }
                     _ => d.write_nested_json_array_membership(c, &mut write_elem, &mut write_array),
                 },
+                (false, false)
+                    if nullable
+                        && d.write_nullable_json_array_membership(
+                            c,
+                            &mut write_elem,
+                            &mut write_array,
+                        )? =>
+                {
+                    Ok(())
+                }
                 (false, false) => d.write_json_array_membership(
                     c,
                     json_func.unwrap_or_default(),

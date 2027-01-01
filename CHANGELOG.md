@@ -13,8 +13,33 @@ follows [Semantic Versioning](https://semver.org/).
   own levels from where its step is: `has(tree.a.b[1u].c)` passed
   `max_depth(3)`, and an index of 110 keys converted under the default
   limit of 100.
+- The operands of `in` are checked against the depth limit too: a deep
+  chain inside a computed index of the list sought in
+  (`"x" in tree.rows[tree.n.a.a...].b.b...`) converted past the limit.
+- Nested membership converts in linear time: the test for a sought value
+  that `json_each` would capture rendered that value twice at each level,
+  so `(p ? "q" : "n") in page` nested 24 deep took minutes. The test now
+  reads the expression tree once.
 
 ### Changed
+
+- The element of a comprehension over a JSON list, kept as JSON for a
+  membership test, is compared as a scalar by its text:
+  `tree.rows.exists(r, r == "x" || "q" in r)` wrote `r = 'x'` against a
+  jsonb element on PostgreSQL, which fails. PostgreSQL writes
+  `(r #>> '{}')`, DuckDB `json_extract_string(r, '$')`, MySQL
+  `JSON_UNQUOTE(r.value)` and BigQuery `JSON_VALUE(r)`.
+- SQLite's `json_each` row id names (`rowid`, `_rowid_`, `oid`) count as
+  columns it would capture.
+- A NULL column sought in a JSON value is not found: `in` is FALSE, not
+  NULL, in a JSON object's keys on MySQL, DuckDB and Spark, below the top.
+  On MySQL, a column sought in a JSON list is
+  `COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)`,
+  because `JSON_OVERLAPS(JSON_ARRAY(NULL), X)` is TRUE for a list holding
+  a JSON null. On Spark, the map branch is
+  `COALESCE(map_contains_key(M, v), CASE WHEN M IS NOT NULL THEN FALSE END)`.
+  A missing JSON value sought stays NULL, and a literal keeps the form the
+  suite pins.
 
 - The conformance suite is v0.34.0 (850 cases); every case passes on all
   seven dialects (`gaps.yaml` is empty). The sync recorded 411 failing

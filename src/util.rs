@@ -1000,67 +1000,12 @@ pub(crate) fn is_single_paren_group(s: &str) -> bool {
     depth == 0 && !in_string
 }
 
-/// The columns of `json_each` on SQLite and DuckDB, the hidden ones
-/// included.
+/// The columns of `json_each` on SQLite and DuckDB, the hidden ones and
+/// SQLite's row id names (`rowid`, `_rowid_`, `oid`) included.
 pub(crate) const JSON_EACH_COLUMNS: &[&str] = &[
-    "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root",
+    "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root", "rowid",
+    "_rowid_", "oid",
 ];
-
-/// Whether `s`, written SQL, names one of `columns` (compared without
-/// regard to ASCII case) as a bare column: an identifier, plain or in
-/// double quotes, outside string literals, not after `.` and not a
-/// function name. Inside a subquery such a name is the subquery's own
-/// column where it has one of that name (`key`, `value` of `json_each`).
-pub(crate) fn names_bare_column(s: &str, columns: &[&str]) -> bool {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c == b'\'' {
-            // A string literal, '' within it.
-            i += 1;
-            while i < b.len() {
-                if b[i] == b'\'' {
-                    if b.get(i + 1) == Some(&b'\'') {
-                        i += 2;
-                        continue;
-                    }
-                    break;
-                }
-                i += 1;
-            }
-            i += 1;
-            continue;
-        }
-        let (start, end, next) = if c == b'"' {
-            let Some(len) = s[i + 1..].find('"') else {
-                return false;
-            };
-            (i + 1, i + 1 + len, i + len + 2)
-        } else if c.is_ascii_alphabetic() || c == b'_' {
-            let mut j = i;
-            while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
-                j += 1;
-            }
-            (i, j, j)
-        } else {
-            i += 1;
-            continue;
-        };
-        let qualified = i > 0 && b[i - 1] == b'.';
-        let call = s[next..].trim_start().starts_with('(');
-        if !qualified
-            && !call
-            && columns
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&s[start..end]))
-        {
-            return true;
-        }
-        i = next;
-    }
-    false
-}
 
 #[cfg(test)]
 mod tests {

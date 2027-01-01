@@ -4414,3 +4414,131 @@ fn a_null_sought_column_is_not_found_and_a_whole_json_column_index_is_refused() 
         }
     }
 }
+
+#[test]
+fn membership_operands_count_toward_the_depth_limit_and_a_json_each_rowid_is_captured() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .json_variable("page", Some("string"))
+            .variables(["rowid", "_ROWID_", "oid"])
+    };
+    // A computed index holding a deep chain, in the list sought in.
+    let deep = format!(
+        "\"x\" in tree.rows[tree.n{}]{}",
+        ".a".repeat(90),
+        ".b".repeat(90)
+    );
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::MySql,
+        Dialect::Spark,
+    ] {
+        assert!(
+            matches!(convert(&deep, &opts(dialect)), Err(Error::LimitExceeded(_))),
+            "{dialect:?}"
+        );
+    }
+    // SQLite's json_each has rowid, _rowid_ and oid too.
+    for name in ["rowid", "_ROWID_", "oid"] {
+        let sql = convert(&format!("!({name} in page)"), &opts(Dialect::Sqlite)).unwrap();
+        assert!(
+            sql.contains(&format!(
+                "COALESCE({name} IN (SELECT key FROM json_each(page)"
+            )),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn a_json_loop_element_compared_as_a_scalar_is_read_as_text() {
+    let opts = |dialect| Options::new().dialect(dialect).json_variable("tree", None);
+    let cel = r#"tree.rows.exists(r, r == "x" || "q" in r)"#;
+    for (dialect, scalar) in [
+        (Dialect::PostgreSql, "(r #>> '{}') = 'x'"),
+        (Dialect::Sqlite, "r.value = 'x'"),
+        (Dialect::DuckDb, "json_extract_string(r, '$') = 'x'"),
+        (Dialect::MySql, "JSON_UNQUOTE(r.value) = 'x'"),
+        (Dialect::BigQuery, "JSON_VALUE(r) = 'x'"),
+    ] {
+        let sql = convert(cel, &opts(dialect)).unwrap();
+        assert!(sql.contains(scalar), "{dialect:?}: {sql}");
+    }
+    assert!(
+        convert(cel, &opts(Dialect::PostgreSql))
+            .unwrap()
+            .contains("jsonb_array_elements(tree->'rows') AS r")
+    );
+}
+
+#[test]
+fn nested_membership_converts_in_linear_time() {
+    let opts = Options::new()
+        .dialect(Dialect::Sqlite)
+        .json_variable("page", Some("string"));
+    let mut cel = r#""q" in page"#.to_string();
+    for _ in 0..24 {
+        cel = format!(r#"({cel} ? "q" : "n") in page"#);
+    }
+    let start = std::time::Instant::now();
+    let sql = convert(&cel, &opts).unwrap();
+    assert_eq!(sql.matches("json_each(page)").count(), 25);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[test]
+fn a_null_column_sought_in_json_is_not_found() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .variables(["v"])
+    };
+    // Below the top, each branch is FALSE, not NULL, for a NULL `v`.
+    for (dialect, keys) in [
+        (
+            Dialect::MySql,
+            "COALESCE(v MEMBER OF(JSON_KEYS(tree->'$.a')), FALSE)",
+        ),
+        (
+            Dialect::DuckDb,
+            "COALESCE(list_contains(json_keys(tree->'a'), v), FALSE)",
+        ),
+        (
+            Dialect::Spark,
+            "ELSE COALESCE(map_contains_key(from_json(tree, 'STRUCT<`a`: MAP<STRING, STRING>>').`a`, v), CASE WHEN from_json(tree, 'STRUCT<`a`: MAP<STRING, STRING>>').`a` IS NOT NULL THEN FALSE END) END",
+        ),
+        // A list holding a JSON null does not hold a NULL column either.
+        (
+            Dialect::MySql,
+            "WHEN 'ARRAY' THEN COALESCE(v MEMBER OF(tree->'$.a'), CASE WHEN tree->'$.a' IS NOT NULL THEN FALSE END)",
+        ),
+    ] {
+        let sql = convert("!(v in tree.a)", &opts(dialect)).unwrap();
+        assert!(sql.contains(keys), "{dialect:?}: {sql}");
+    }
+    // At the top too: JSON_OVERLAPS(JSON_ARRAY(NULL), '[null]') is TRUE.
+    assert!(convert("v in tree.labels", &opts(Dialect::MySql))
+        .unwrap()
+        .contains("COALESCE(v MEMBER OF(tree->'$.labels'), CASE WHEN tree->'$.labels' IS NOT NULL THEN FALSE END)"));
+    // A literal sought is never NULL, and a missing JSON value stays NULL.
+    assert!(
+        convert(r#"!("k" in tree.a)"#, &opts(Dialect::MySql))
+            .unwrap()
+            .contains("THEN 'k' MEMBER OF(JSON_KEYS(tree->'$.a')) END")
+    );
+    assert!(
+        convert("!(tree.k in tree.a)", &opts(Dialect::MySql))
+            .unwrap()
+            .contains("THEN tree->>'$.k' MEMBER OF(JSON_KEYS(tree->'$.a')) END")
+    );
+}

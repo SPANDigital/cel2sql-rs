@@ -855,6 +855,20 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R;
 
+    /// Writes `elem in array`, a JSON list, for an `elem` that is not a
+    /// literal and may be NULL, where the usual form is not FALSE for a
+    /// NULL one, and returns true; false, with nothing written, where the
+    /// usual form is. MySQL's `JSON_OVERLAPS(JSON_ARRAY(NULL), X)` is TRUE
+    /// for a list holding a JSON null.
+    fn write_nullable_json_array_membership(
+        &self,
+        _c: &mut Converter,
+        _elem: F,
+        _array: F,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     // --- Membership in a `dyn` value (SPEC.md, "JSON lists", "Membership
     // in a `dyn` value") ---
 
@@ -865,12 +879,16 @@ pub(crate) trait SqlDialect: Sync {
     /// else, where CEL fails. With `object_only`, a `map` value held in
     /// JSON: the object branch alone. `value` writes `X` as JSON, the value
     /// at `keys` in `base`. `element` names the iteration variable where `X`
-    /// is the element of a comprehension over a JSON list itself.
+    /// is the element of a comprehension over a JSON list itself. With
+    /// `null_false`, a value sought that is a column or a variable, never a
+    /// missing JSON value, each branch is FALSE for a NULL one, as CEL's
+    /// `null in x` is false.
     #[allow(clippy::too_many_arguments)]
     fn write_dyn_membership(
         &self,
         c: &mut Converter,
         element: Option<&str>,
+        null_false: bool,
         object_only: bool,
         _top: bool,
         is_jsonb: bool,
@@ -895,7 +913,7 @@ pub(crate) trait SqlDialect: Sync {
             c.w("CASE WHEN ");
             type_of(c)?;
             c.w(&format!(" = '{object}' THEN "));
-            self.write_json_key_membership(c, elem, value)?;
+            self.write_json_key_test(c, null_false, elem, value)?;
             c.w(" END");
             return Ok(());
         }
@@ -904,7 +922,7 @@ pub(crate) trait SqlDialect: Sync {
         c.w(&format!(" WHEN '{array}' THEN "));
         list(c)?;
         c.w(&format!(" WHEN '{object}' THEN "));
-        self.write_json_key_membership(c, elem, value)?;
+        self.write_json_key_test(c, null_false, elem, value)?;
         c.w(" END");
         Ok(())
     }
@@ -951,6 +969,25 @@ pub(crate) trait SqlDialect: Sync {
     /// `json_type` would parse, so it reads the `type` column.
     fn write_json_element_type(&self, _c: &mut Converter, _iter_var: &str) -> Result<bool, Error> {
         Ok(false)
+    }
+
+    /// [`SqlDialect::write_json_key_membership`], COALESCEd to FALSE with
+    /// `null_false` where a NULL key would make it NULL.
+    fn write_json_key_test(&self, c: &mut Converter, null_false: bool, elem: F, value: F) -> R {
+        if null_false && !self.json_key_membership_is_null_safe() {
+            c.w("COALESCE(");
+            self.write_json_key_membership(c, elem, value)?;
+            c.w(", FALSE)");
+            return Ok(());
+        }
+        self.write_json_key_membership(c, elem, value)
+    }
+
+    /// Whether [`SqlDialect::write_json_key_membership`] is FALSE, not NULL,
+    /// for a NULL key: PostgreSQL's `X->NULL IS NOT NULL`, BigQuery's
+    /// `X[NULL] IS NOT NULL` and SQLite's `EXISTS` are.
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        false
     }
 
     /// Whether the JSON object `value` writes has the key `elem`, a value
@@ -1236,6 +1273,14 @@ pub(crate) trait SqlDialect: Sync {
     /// A reference to the current element of a comprehension.
     fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
         c.w(iter_var);
+    }
+
+    /// Writes the element of a comprehension over a JSON list, bound as a
+    /// JSON value, as the text of a scalar, for a comparison (`r == "x"`
+    /// beside `"q" in r`), and returns true; false, with nothing written,
+    /// where the element is text already.
+    fn write_json_element_as_text(&self, _c: &mut Converter, _iter_var: &str) -> bool {
+        false
     }
 
     /// Whether the result of `map()`/`filter()` is read as a derived table

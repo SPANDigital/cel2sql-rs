@@ -474,6 +474,16 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
+    /// `(r #>> '{}')`: the text of a scalar, NULL for a JSON null.
+    fn write_json_element_as_text(&self, c: &mut Converter, iter_var: &str) -> bool {
+        c.w(&format!("({iter_var} #>> '{{}}')"));
+        true
+    }
+
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
         Some(("array", "object"))
     }

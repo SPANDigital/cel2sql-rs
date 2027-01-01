@@ -557,6 +557,7 @@ impl SqlDialect for Spark {
         &self,
         c: &mut Converter,
         _element: Option<&str>,
+        null_false: bool,
         object_only: bool,
         top: bool,
         _is_jsonb: bool,
@@ -591,12 +592,22 @@ impl SqlDialect for Spark {
             Some(element) => write_get_json_object(c, &mut *base, element),
             None => base(c),
         };
+        // map_contains_key is NULL for a NULL key: FALSE, for a NULL column
+        // sought below the top, in a map; NULL still where there is none.
+        let coalesce_keys = null_false && !top;
         if object_only {
+            c.w(if coalesce_keys { "COALESCE(" } else { "" });
             c.w("map_contains_key(");
             write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
             c.w(", ");
             elem(c)?;
             c.w(")");
+            if coalesce_keys {
+                // FALSE for a map without the key, NULL where there is no map.
+                c.w(", CASE WHEN ");
+                write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
+                c.w(" IS NOT NULL THEN FALSE END)");
+            }
             return Ok(());
         }
         c.w("CASE WHEN ");
@@ -613,11 +624,20 @@ impl SqlDialect for Spark {
         if !top {
             c.w(", FALSE)");
         }
-        c.w(" ELSE map_contains_key(");
+        c.w(" ELSE ");
+        c.w(if coalesce_keys { "COALESCE(" } else { "" });
+        c.w("map_contains_key(");
         write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
         c.w(", ");
         elem(c)?;
-        c.w(") END");
+        c.w(")");
+        if coalesce_keys {
+            // FALSE for a map without the key, NULL where there is no map.
+            c.w(", CASE WHEN ");
+            write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
+            c.w(" IS NOT NULL THEN FALSE END)");
+        }
+        c.w(" END");
         if guard.is_some() {
             c.w(" END");
         }
