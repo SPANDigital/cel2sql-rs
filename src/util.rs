@@ -48,6 +48,21 @@ pub(crate) fn validate_sql_field_name(
     Ok(())
 }
 
+/// Validates a JSON key written inside a quoted string or JSON path: a
+/// plain name, with no reserved words and no length limit (SPEC.md,
+/// "Reserved words", "JSON keys").
+pub(crate) fn validate_json_key(name: &str) -> Result<(), Error> {
+    if name.is_empty() {
+        return Err(Error::InvalidFieldName("JSON key cannot be empty".into()));
+    }
+    if !is_plain_identifier(name) {
+        return Err(Error::InvalidFieldName(format!(
+            "JSON key '{name}' contains invalid characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Validates an iteration variable where its comprehension binds it, whether
 /// or not the body reads it and whether or not the dialect's SQL writes it:
 /// at most `max_length` bytes, the dialect's limit for an alias (0 for none),

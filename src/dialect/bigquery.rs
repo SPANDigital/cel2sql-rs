@@ -564,12 +564,17 @@ impl SqlDialect for BigQuery {
         300
     }
 
+    /// BigQuery: 300 characters (GoogleSQL, "Column names").
+    fn max_column_name_length(&self) -> usize {
+        300
+    }
+
     fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
         (RESERVED, "BigQuery")
     }
 
     fn validate_field_name(&self, name: &str) -> R {
-        util::validate_sql_field_name(name, RESERVED, "BigQuery", 300)
+        util::validate_sql_field_name(name, RESERVED, "BigQuery", self.max_column_name_length())
     }
 
     fn supports_native_arrays(&self) -> bool {

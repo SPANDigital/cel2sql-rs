@@ -748,6 +748,8 @@ impl Converter {
             if self.is_nested_json_field(operand, field) {
                 if parts.len() >= 3 {
                     let column = parts[0].clone();
+                    // Written bare: a column name, not a key.
+                    d.validate_column_name(&column)?;
                     let is_jsonb = self.is_field_jsonb(table, &column);
                     return d.write_json_path_existence(
                         self,

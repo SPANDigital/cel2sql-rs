@@ -154,6 +154,203 @@ fn identifiers_are_validated() {
     assert!(convert(r#"m["not a key"] == 1"#, &Options::new()).is_err());
 }
 
+/// SPEC.md, "Reserved words", "JSON keys": a key is data inside a quoted
+/// path, so no reserved word and no column-name limit applies to it, except
+/// on OpenSearch, which writes it bare.
+#[test]
+fn json_keys_meet_no_word_or_length_check() {
+    let long = "k".repeat(100);
+    for dialect in [Dialect::PostgreSql, Dialect::MySql, Dialect::Sqlite] {
+        let options = Options::new()
+            .dialect(dialect)
+            .json_variable("page", Some("string"));
+        for cel in [
+            r#"page.update == "a""#.to_string(),
+            r#"page["select"] == "a""#.to_string(),
+            format!(r#"page.{long} == "a""#),
+        ] {
+            assert!(convert(&cel, &options).is_ok(), "{dialect:?}: {cel}");
+        }
+        assert!(convert(r#"page["not a key"] == "a""#, &options).is_err());
+    }
+    let os = Options::new()
+        .dialect(Dialect::OpenSearch)
+        .json_variable("page", Some("string"));
+    assert!(matches!(
+        convert(r#"page["select"] == "a""#, &os),
+        Err(Error::InvalidFieldName(_))
+    ));
+}
+
+/// A JSON column is written bare, `t.col`, so it is a column name: reserved
+/// words and the dialect's column-name limit apply to it. Only the keys
+/// inside the path are exempt.
+#[test]
+fn json_columns_are_column_names() {
+    let json_column = |dialect: Dialect, column: &str| {
+        Options::new().dialect(dialect).schema(
+            "t",
+            Schema::new(vec![FieldSchema::new(column, "jsonb").json(true)]),
+        )
+    };
+    for dialect in [Dialect::Sqlite, Dialect::PostgreSql] {
+        let options = json_column(dialect, "select");
+        for cel in [
+            r#"t.select.k == "v""#,
+            r#"t.select["k"] == "v""#,
+            "has(t.select.k)",
+            "has(t.select.a.b)",
+        ] {
+            assert!(
+                matches!(convert(cel, &options), Err(Error::InvalidFieldName(_))),
+                "{dialect:?}: {cel}"
+            );
+        }
+    }
+    // Past the limit on PostgreSQL (63), MySQL (64) and BigQuery (300).
+    for (dialect, at, at_sql) in [
+        (Dialect::PostgreSql, 63, "t.{c}->>'k' = 'v'"),
+        (Dialect::MySql, 64, "t.{c}->>'$.k' = 'v'"),
+        (Dialect::BigQuery, 300, "JSON_VALUE(t.{c}, '$.k') = 'v'"),
+    ] {
+        let c = format!("c{}", "x".repeat(at - 1));
+        assert_eq!(
+            convert(&format!(r#"t.{c}.k == "v""#), &json_column(dialect, &c)).unwrap(),
+            at_sql.replace("{c}", &c)
+        );
+        let past = format!("{c}x");
+        for cel in [
+            format!(r#"t.{past}.k == "v""#),
+            format!("has(t.{past}.a.b)"),
+        ] {
+            assert!(
+                matches!(
+                    convert(&cel, &json_column(dialect, &past)),
+                    Err(Error::InvalidFieldName(_))
+                ),
+                "{dialect:?}: {}",
+                past.len()
+            );
+        }
+    }
+    // No limit on SQLite: a 301-character JSON column converts.
+    let c = format!("c{}", "x".repeat(300));
+    assert_eq!(
+        convert(
+            &format!(r#"t.{c}.k == "v""#),
+            &json_column(Dialect::Sqlite, &c)
+        )
+        .unwrap(),
+        format!("json_extract(t.{c}, '$.k') = 'v'")
+    );
+    // A reserved key under an ordinary JSON column converts, by field, by
+    // index, nested and under has().
+    let sqlite = json_column(Dialect::Sqlite, "doc");
+    let pg = json_column(Dialect::PostgreSql, "doc");
+    let mysql = json_column(Dialect::MySql, "doc");
+    for (cel, options, sql) in [
+        (
+            r#"t.doc.update == "v""#,
+            &sqlite,
+            "json_extract(t.doc, '$.update') = 'v'",
+        ),
+        (
+            r#"t.doc["select"] == "v""#,
+            &sqlite,
+            "json_extract(t.doc, '$.select') = 'v'",
+        ),
+        (r#"t.doc["select"] == "v""#, &pg, "t.doc->>'select' = 'v'"),
+        (
+            r#"t.doc.specs.lateral == "v""#,
+            &pg,
+            "t.doc->'specs'->>'lateral' = 'v'",
+        ),
+        (r#"t["doc"].select == "v""#, &pg, "t.doc->>'select' = 'v'"),
+        (
+            r#"t.doc["a"].update == "v""#,
+            &mysql,
+            "t.doc->>'$.a.update' = 'v'",
+        ),
+        ("has(t.doc.update)", &pg, "t.doc ? 'update'"),
+        (
+            "has(t.doc.a.select)",
+            &sqlite,
+            "json_type(t.doc, '$.a.select') IS NOT NULL",
+        ),
+    ] {
+        assert_eq!(convert(cel, options).unwrap(), sql, "{cel}");
+    }
+}
+
+/// A chain that does not start at the table, `t.rows[0]["a"]["b"]` (the
+/// keys follow a numeric index), is not read as a JSON column: its first key
+/// is no column of `t`, even with schema validation.
+#[test]
+fn index_chains_after_a_list_index_are_not_columns() {
+    let cel = r#"t.rows[0]["a"]["b"] == 1"#;
+    for validate in [false, true] {
+        let on = |dialect: Dialect| {
+            Options::new()
+                .dialect(dialect)
+                .validate_schema(validate)
+                .schema(
+                    "t",
+                    Schema::new(vec![
+                        FieldSchema::new("rows", "record")
+                            .repeated()
+                            .with_schema(vec![
+                                FieldSchema::new("a", "record")
+                                    .with_schema(vec![FieldSchema::new("b", "int64")]),
+                            ]),
+                    ]),
+                )
+        };
+        for (dialect, sql) in [
+            (Dialect::Spark, "get(t.rows, 0).a.b = 1"),
+            (Dialect::PostgreSql, "t.rows[1].a.b = 1"),
+            (Dialect::DuckDb, "t.rows[1].a.b = 1"),
+            (Dialect::Sqlite, "json_extract(t.rows, '$[0]').a.b = 1"),
+        ] {
+            assert_eq!(
+                convert(cel, &on(dialect)).unwrap(),
+                sql,
+                "{dialect:?} {validate}"
+            );
+        }
+    }
+}
+
+/// SPEC.md, "Limits", "Column names": one limit per dialect.
+#[test]
+fn column_names_meet_the_dialect_limit() {
+    let name = |n: usize| format!("c{}", "x".repeat(n - 1));
+    for (dialect, limit) in [
+        (Dialect::PostgreSql, Some(63)),
+        (Dialect::MySql, Some(64)),
+        (Dialect::BigQuery, Some(300)),
+        (Dialect::OpenSearch, Some(50_000)),
+        (Dialect::Sqlite, None),
+        (Dialect::DuckDb, None),
+        (Dialect::Spark, None),
+    ] {
+        let options = Options::new().dialect(dialect).max_output_length(1_000_000);
+        let at = limit.unwrap_or(60_000);
+        assert!(
+            convert(&format!("{} == 1", name(at)), &options).is_ok(),
+            "{dialect:?} at {at}"
+        );
+        let past = convert(&format!("{} == 1", name(at + 1)), &options);
+        if limit.is_some() {
+            assert!(
+                matches!(past, Err(Error::InvalidFieldName(_))),
+                "{dialect:?} past {at}"
+            );
+        } else {
+            assert!(past.is_ok(), "{dialect:?} past {at}");
+        }
+    }
+}
+
 #[test]
 fn odd_input_fails_cleanly_or_converts() {
     let options = Options::new().json_variable("j", None).schema(

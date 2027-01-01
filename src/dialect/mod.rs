@@ -1151,34 +1151,32 @@ pub(crate) trait SqlDialect: Sync {
         util::validate_iteration_variable(name, self.max_alias_length(), reserved, label)
     }
 
+    /// The longest column name, in bytes; 0 for no limit (SPEC.md,
+    /// "Limits", "Column names"). A field name, the SQL name of a variable's
+    /// column after column aliases or a field of a row-typed variable, past
+    /// it is refused. A plain name is ASCII, so bytes and characters agree.
+    fn max_column_name_length(&self) -> usize;
+
     /// Validates a field name (a nested field).
     fn validate_field_name(&self, name: &str) -> R {
         self.validate_column_name(name)
     }
 
-    /// Validates a name written as a column: a plain name of at most 63
-    /// characters, not on the dialect's list of reserved words.
+    /// Validates a name written as a column: a plain name within the
+    /// dialect's column-name limit, not on the dialect's list of reserved
+    /// words.
     fn validate_column_name(&self, name: &str) -> R {
         let (reserved, _) = self.reserved_words();
-        util::validate_sql_field_name(
-            name,
-            reserved,
-            "SQL",
-            util::MAX_POSTGRESQL_IDENTIFIER_LENGTH,
-        )
+        util::validate_sql_field_name(name, reserved, "SQL", self.max_column_name_length())
     }
 
-    /// Validates a key of a JSON value or a map. A key is not a field name
-    /// (SPEC.md, "Reserved words"), but it is written bare in some forms, so
-    /// it meets the same checks as a column name.
+    /// Validates a key of a JSON value. A key is data inside a quoted string
+    /// or JSON path, not a field name (SPEC.md, "Reserved words", "JSON
+    /// keys"): no reserved word and no column-name limit applies to it. It
+    /// must still be a plain name, since it is written inside the path. A
+    /// dialect that writes a key bare (OpenSearch) checks it as a field name.
     fn validate_key_name(&self, name: &str) -> R {
-        let (reserved, _) = self.reserved_words();
-        util::validate_sql_field_name(
-            name,
-            reserved,
-            "SQL",
-            util::MAX_POSTGRESQL_IDENTIFIER_LENGTH,
-        )
+        util::validate_json_key(name)
     }
 
     // --- Capabilities ---

@@ -637,16 +637,32 @@ impl SqlDialect for OpenSearch {
         0
     }
 
+    /// OpenSearch: `index.mapping.field_name_length.limit`, 50,000 by default.
+    fn max_column_name_length(&self) -> usize {
+        50_000
+    }
+
     fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
         (RESERVED, "OpenSearch SQL")
     }
 
     fn validate_field_name(&self, name: &str) -> R {
         // Identifiers are never quoted, so only bare identifiers are accepted.
-        util::validate_sql_field_name(name, RESERVED, "OpenSearch SQL", 0)
+        util::validate_sql_field_name(
+            name,
+            RESERVED,
+            "OpenSearch SQL",
+            self.max_column_name_length(),
+        )
     }
 
     fn validate_column_name(&self, name: &str) -> R {
+        self.validate_field_name(name)
+    }
+
+    /// A key is written bare, as a segment of a dotted path, so it meets the
+    /// rules of a field name (SPEC.md, "Reserved words", "JSON keys").
+    fn validate_key_name(&self, name: &str) -> R {
         self.validate_field_name(name)
     }
 
