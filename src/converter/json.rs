@@ -565,7 +565,14 @@ impl Converter {
         )
     }
 
+    /// Writes the JSON value the keys are read from. A JSON column
+    /// `table.col` is written bare, so it is a column name (reserved words,
+    /// the dialect's column-name limit); only the keys inside the path are
+    /// exempt (SPEC.md, "Reserved words", "JSON keys").
     pub(super) fn write_json_base(&mut self, base: &JsonBase<'_>) -> R {
+        if let Some(column) = &base.column {
+            self.d.validate_column_name(column)?;
+        }
         self.visit(base.root)?;
         if let Some(column) = &base.column {
             self.w(".");

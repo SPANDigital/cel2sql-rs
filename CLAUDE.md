@@ -44,8 +44,12 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   (`validate_key_name`) is data inside a quoted path and meets no list and no
   length limit, only the plain-name check (`util::validate_json_key`; SPEC.md,
   "Reserved words", "JSON keys"), except on OpenSearch, which writes it bare
-  and checks it as a field name. A string index of a non-JSON value is
-  written bare and checked as a field name. A unit test compares them with `conformance/SPEC.md`; after
+  and checks it as a field name. A JSON column `t.col` is written bare, so
+  it is a column name (`write_json_base`, and the deep `has()` path in
+  `visit_has`, call `validate_column_name`). `t.doc["k"]` and `t["doc"].k`
+  on a JSON column are paths, as `t.doc.k` is (`member_index`,
+  `member_dot`). A string index of a non-JSON value is written bare and
+  checked as a field name. A unit test compares them with `conformance/SPEC.md`; after
   a sync that changes the appendix, regenerate them from it.
 - `src/re2.rs` — whether a pattern compiles as RE2: a port of Go's
   `regexp/syntax` checks (as Python's `_re2.py` and Java's `Re2Syntax`),

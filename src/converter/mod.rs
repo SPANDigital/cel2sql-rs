@@ -1598,7 +1598,14 @@ impl Converter {
         }
         if let Some(table) = table {
             if !self.is_comprehension_var(table) {
-                let first = first_field(obj, field);
+                // The column: the first key of the chain, through string
+                // indexes too (`t["doc"].k`, `t.doc["k"].j`).
+                let (chain_root, parts) = json::collect_json_chain(e);
+                let first = if ast::ident(chain_root).is_some() && parts.len() >= 2 {
+                    parts[0].as_str()
+                } else {
+                    first_field(obj, field)
+                };
                 self.validate_field_in_schema(table, first)?;
                 if self.is_field_json(table, first) {
                     return self.build_json_path(e);
@@ -1621,9 +1628,21 @@ impl Converter {
     fn member_index(&mut self, e: &IdedExpr, obj: &IdedExpr, index: &IdedExpr) -> R {
         let d = self.d;
         if let Some(key) = ast::string_literal(index) {
-            if self.is_json_variable_root(self.root_ident(obj)) {
+            let table = self.root_ident(obj);
+            if self.is_json_variable_root(table) {
                 self.d.validate_key_name(key)?;
                 return self.build_json_path(e);
+            }
+            // A key of a JSON column, `t.doc["k"]`: a path, as `t.doc.k` is
+            // in `member_dot`.
+            if let Some(table) = table.filter(|t| !self.is_comprehension_var(t)) {
+                let (_, parts) = json::collect_json_chain(e);
+                if parts.len() >= 2 {
+                    self.validate_field_in_schema(table, &parts[0])?;
+                    if self.is_field_json(table, &parts[0]) {
+                        return self.build_json_path(e);
+                    }
+                }
             }
             // Written bare after a dot: a field name.
             self.d.validate_field_name(key)?;

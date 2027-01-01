@@ -23,6 +23,12 @@ follows [Semantic Versioning](https://semver.org/).
   nested field).
 - A string index of a non-JSON value (`m["key"]`), written bare, is checked
   as a field name.
+- A JSON column of a table, written bare (`t.col`), is a column name: it
+  meets the dialect's reserved words and column-name limit in every form,
+  `has(t.col.a.b)` included (before, that form wrote the column unchecked).
+- A string index into a table's JSON column is a JSON path:
+  `t.doc["k"] == "v"` is `t.doc->>'k' = 'v'` on PostgreSQL (before,
+  `t.doc.k = 'v'`), and `t["doc"].k` and `t.doc["k"].j` likewise.
 
 ## [0.15.0] - 2026-12-31
 
