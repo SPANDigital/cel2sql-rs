@@ -282,6 +282,44 @@ fn json_columns_are_column_names() {
     }
 }
 
+/// A chain that does not start at the table, `t.rows[0]["a"]["b"]` (the
+/// keys follow a numeric index), is not read as a JSON column: its first key
+/// is no column of `t`, even with schema validation.
+#[test]
+fn index_chains_after_a_list_index_are_not_columns() {
+    let cel = r#"t.rows[0]["a"]["b"] == 1"#;
+    for validate in [false, true] {
+        let on = |dialect: Dialect| {
+            Options::new()
+                .dialect(dialect)
+                .validate_schema(validate)
+                .schema(
+                    "t",
+                    Schema::new(vec![
+                        FieldSchema::new("rows", "record")
+                            .repeated()
+                            .with_schema(vec![
+                                FieldSchema::new("a", "record")
+                                    .with_schema(vec![FieldSchema::new("b", "int64")]),
+                            ]),
+                    ]),
+                )
+        };
+        for (dialect, sql) in [
+            (Dialect::Spark, "get(t.rows, 0).a.b = 1"),
+            (Dialect::PostgreSql, "t.rows[1].a.b = 1"),
+            (Dialect::DuckDb, "t.rows[1].a.b = 1"),
+            (Dialect::Sqlite, "json_extract(t.rows, '$[0]').a.b = 1"),
+        ] {
+            assert_eq!(
+                convert(cel, &on(dialect)).unwrap(),
+                sql,
+                "{dialect:?} {validate}"
+            );
+        }
+    }
+}
+
 /// SPEC.md, "Limits", "Column names": one limit per dialect.
 #[test]
 fn column_names_meet_the_dialect_limit() {

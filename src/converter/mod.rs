@@ -1601,7 +1601,7 @@ impl Converter {
                 // The column: the first key of the chain, through string
                 // indexes too (`t["doc"].k`, `t.doc["k"].j`).
                 let (chain_root, parts) = json::collect_json_chain(e);
-                let first = if ast::ident(chain_root).is_some() && parts.len() >= 2 {
+                let first = if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     parts[0].as_str()
                 } else {
                     first_field(obj, field)
@@ -1636,8 +1636,10 @@ impl Converter {
             // A key of a JSON column, `t.doc["k"]`: a path, as `t.doc.k` is
             // in `member_dot`.
             if let Some(table) = table.filter(|t| !self.is_comprehension_var(t)) {
-                let (_, parts) = json::collect_json_chain(e);
-                if parts.len() >= 2 {
+                // Only when the chain starts at the table: `t.rows[0]["a"]`
+                // stops at the numeric index, and `a` is no column of `t`.
+                let (chain_root, parts) = json::collect_json_chain(e);
+                if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     self.validate_field_in_schema(table, &parts[0])?;
                     if self.is_field_json(table, &parts[0]) {
                         return self.build_json_path(e);
