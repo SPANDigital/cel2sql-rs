@@ -779,8 +779,9 @@ impl SqlDialect for Sqlite {
 /// `EXISTS (SELECT 1 FROM json_each(X) WHERE value = 'q')`. A value that
 /// names a bare column of `json_each`'s names (`key`, `value`, ...), which
 /// in the subquery would be `json_each`'s own, is compared outside it:
-/// `key IN (SELECT value FROM json_each(X) WHERE value IS NOT NULL)`. The
-/// NULL of a JSON null element is left out, so a value not found is false.
+/// `COALESCE(key IN (SELECT value FROM json_each(X) WHERE value IS NOT
+/// NULL), FALSE)`. The NULL of a JSON null element is left out, and a NULL
+/// value sought is not found: false, as under `EXISTS`.
 fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
     if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
         c.w("EXISTS (SELECT 1 FROM json_each(");
@@ -790,10 +791,12 @@ fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F)
         c.w(")");
         return Ok(());
     }
+    // COALESCE: a NULL value sought is not found, FALSE as under EXISTS.
+    c.w("COALESCE(");
     elem(c)?;
     c.w(&format!(" IN (SELECT {column} FROM json_each("));
     json(c)?;
-    c.w(&format!(") WHERE {column} IS NOT NULL)"));
+    c.w(&format!(") WHERE {column} IS NOT NULL), FALSE)"));
     Ok(())
 }
 

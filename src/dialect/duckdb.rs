@@ -451,8 +451,8 @@ impl SqlDialect for DuckDb {
         // and fails to parse. Compare the element as text.
         // A value that names a bare column of json_each's names (`key`,
         // `value`, ...) is compared outside the subquery, where it is not
-        // json_each's own; a JSON null element is left out, so a value not
-        // found is false.
+        // json_each's own; a JSON null element is left out, and COALESCE
+        // makes a NULL value sought not found, FALSE as under EXISTS.
         if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
             c.w("EXISTS (SELECT 1 FROM json_each(");
             array(c)?;
@@ -461,10 +461,11 @@ impl SqlDialect for DuckDb {
             c.w(")");
             return Ok(());
         }
+        c.w("COALESCE(");
         elem(c)?;
         c.w(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
         array(c)?;
-        c.w(") WHERE json_extract_string(value, '$') IS NOT NULL)");
+        c.w(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)");
         Ok(())
     }
 

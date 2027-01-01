@@ -4271,15 +4271,15 @@ fn a_sought_key_or_value_column_is_not_captured_by_json_each() {
     let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
     assert_eq!(
         at(Dialect::Sqlite, "key in page"),
-        "CASE WHEN json_type(page) = 'object' THEN key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL) END"
+        "CASE WHEN json_type(page) = 'object' THEN COALESCE(key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL), FALSE) END"
     );
     assert_eq!(
         at(Dialect::Sqlite, "value in tree.a"),
-        "CASE json_type(tree, '$.a') WHEN 'array' THEN value IN (SELECT value FROM json_each(json_extract(tree, '$.a')) WHERE value IS NOT NULL) WHEN 'object' THEN value IN (SELECT key FROM json_each(json_extract(tree, '$.a')) WHERE key IS NOT NULL) END"
+        "CASE json_type(tree, '$.a') WHEN 'array' THEN COALESCE(value IN (SELECT value FROM json_each(json_extract(tree, '$.a')) WHERE value IS NOT NULL), FALSE) WHEN 'object' THEN COALESCE(value IN (SELECT key FROM json_each(json_extract(tree, '$.a')) WHERE key IS NOT NULL), FALSE) END"
     );
     assert_eq!(
         at(Dialect::DuckDb, "value in tree.a"),
-        "CASE json_type(tree->'a') WHEN 'ARRAY' THEN value IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'a') WHERE json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN list_contains(json_keys(tree->'a'), value) END"
+        "CASE json_type(tree->'a') WHEN 'ARRAY' THEN COALESCE(value IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'a') WHERE json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT' THEN list_contains(json_keys(tree->'a'), value) END"
     );
     assert_eq!(
         at(Dialect::Sqlite, "name in page"),
@@ -4365,4 +4365,52 @@ fn a_typed_json_index_is_read_as_a_json_number() {
             .unwrap()
             .contains("SAFE_OFFSET(CASE WHEN t.age BETWEEN 0 AND 2147483647 THEN t.age END)")
     );
+}
+
+/// A NULL value sought outside the `json_each` subquery is not found,
+/// FALSE as under `EXISTS`, so its negation keeps the row; and a JSON
+/// column itself as a list index has no key path to test, and is refused.
+#[test]
+fn a_null_sought_column_is_not_found_and_a_whole_json_column_index_is_refused() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .json_variable("page", Some("string"))
+            .variables(["key", "value"])
+            .schema(
+                "t",
+                Schema::new(vec![FieldSchema::new("n", "jsonb").json(true)]),
+            )
+    };
+    assert_eq!(
+        convert("!(key in page)", &opts(Dialect::Sqlite)).unwrap(),
+        "NOT (CASE WHEN json_type(page) = 'object' THEN COALESCE(key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL), FALSE) END)"
+    );
+    assert!(
+        convert("key.lowerAscii() in page", &opts(Dialect::Sqlite))
+            .unwrap()
+            .contains("COALESCE(LOWER(key) IN (SELECT key FROM json_each(page)")
+    );
+    assert!(convert("value in tree.a", &opts(Dialect::DuckDb))
+        .unwrap()
+        .contains("THEN COALESCE(value IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'a') WHERE json_extract_string(value, '$') IS NOT NULL), FALSE) WHEN 'OBJECT'"));
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::MySql,
+        Dialect::Spark,
+    ] {
+        for cel in [r#"tree.labels[t.n] == "x""#, r#"tree.rows[t.n].a == "x""#] {
+            assert!(
+                matches!(
+                    convert(cel, &opts(dialect)),
+                    Err(Error::UnsupportedDialectFeature(_))
+                ),
+                "{dialect:?}: {cel}"
+            );
+        }
+    }
 }

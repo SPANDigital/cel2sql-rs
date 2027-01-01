@@ -75,9 +75,13 @@ follows [Semantic Versioning](https://semver.org/).
 - A value sought that names a bare column of `json_each`'s (`key`, `value`,
   ...), as `key in page` does with an outer column `key`, is compared
   outside the `json_each` subquery on SQLite and DuckDB
-  (`key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL)`); inside
-  it, `WHERE key = key` read `json_each`'s own column and matched every
+  (`COALESCE(key IN (SELECT key FROM json_each(page) WHERE key IS NOT
+  NULL), FALSE)`, a NULL value not found, as under `EXISTS`); inside it,
+  `WHERE key = key` read `json_each`'s own column and matched every
   non-empty object.
+- A JSON column itself as a list index (`tree.labels[t.n]`) fails with
+  `unsupported-dialect-feature`; it fell to the generic list index,
+  `(tree->>'labels')[t.n + 1]`, which is not valid SQL.
 - An index read from a JSON value whose type is declared int
   (`tree.labels[string_int_map.one]`) is read as a JSON number, checked and
   cast, as a `dyn` one is; an int computed from a JSON number is cast to an

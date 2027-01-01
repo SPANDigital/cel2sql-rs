@@ -85,7 +85,8 @@ impl Converter {
         // too, refused where it is written: its JSON type is not known.
         let found = self.is_int_expression(index)
             || self.is_json_text_access(index)
-            || self.is_untyped_json_list_index(index);
+            || self.is_untyped_json_list_index(index)
+            || self.is_json_column_itself(index);
         self.index_memo.borrow_mut().insert(key, found);
         found.then_some(Step::Computed(index))
     }
@@ -175,6 +176,14 @@ impl Converter {
                 c.root_jsonb = saved;
                 return result;
             }
+            // A JSON column itself: refused, as its JSON number has no key
+            // path to test and read.
+            if c.is_json_column_itself(index) {
+                return Err(Error::UnsupportedDialectFeature(format!(
+                    "a list index read from a whole JSON column is not supported by {}",
+                    d.display_name()
+                )));
+            }
             if c.is_untyped_json_list_index(index) {
                 return Err(Error::UnsupportedDialectFeature(format!(
                     "a list index read from an element of a JSON list is not supported by {}",
@@ -187,6 +196,21 @@ impl Converter {
             let from_json = c.reads_json_number(index);
             d.write_int_list_index(c, &mut |c: &mut Converter| c.visit(index), from_json)
         })
+    }
+
+    /// Whether `e` is a JSON column itself, `t.col`, not one declared
+    /// repeated.
+    fn is_json_column_itself(&self, e: &IdedExpr) -> bool {
+        let Some((obj, field)) = ast::select(e) else {
+            return false;
+        };
+        let Some(table) = ast::ident(obj) else {
+            return false;
+        };
+        !self.is_comprehension_var(table)
+            && !self.is_json_variable_root(Some(table))
+            && self.is_field_json(table, field)
+            && !self.is_field_array(table, field)
     }
 
     /// Whether `e` is a key read from JSON, one or more keys of a JSON
