@@ -175,24 +175,46 @@ and Python's schema-based decisions (`_converter.py`):
   `dyn` JSON variable or of a JSON loop element, at any depth, is a `dyn`
   value like a key of a JSON column: the JSON-null test, the numeric cast,
   and a JSON list under `size()`/`in`.
-- A list index between keys (`tree.rows[0].a.b`) is a step of the JSON
-  path: `collect_json_chain` gives it as the part `[0]`
-  (`util::index_step`/`step_index`; a key is a plain name, so never takes
-  that form). Path strings are built by `util::json_dot_path`
-  (`$.rows[0].a.b`; BigQuery's own `json_path` escapes); PostgreSQL and
-  DuckDB write `->0` (`arrow_step`), and PostgreSQL's `has()` of such a
-  path is the `->` chain, not `jsonb_extract_path` (which reads `'0'` as a
-  key); BigQuery writes a path with an index in it as one
-  `JSON_VALUE`/`JSON_QUERY`, keys alone nested; MySQL, which reads `[0]` of
-  a non-array as the value itself, makes every read through an index with
-  more steps after it only where each list is an array (`CASE WHEN
-  JSON_TYPE(x->'$.rows') = 'ARRAY' THEN ... END`, `guard_indexed_read`;
-  in the `has()` guard the tests join the object test); Spark's `has()`
-  after an index parses only the element (`get_json_object` up to the
-  index) under `CASE WHEN get_json_object(<parent path>) IS NOT NULL`;
-  OpenSearch refuses the step in `validate_key_name` with
-  `unsupported-dialect-feature`. An index at the top stays
-  `json_list_index`'s, with its element typing.
+- A list index between keys (`tree.rows[0].a.b`), or at the end of a
+  chain that reaches a key (`tree.grid[0][1]`, `doc.labels[0]`), is a step
+  of the JSON path. `path::Step` is typed: `Key(String)`, `Index(u32)`
+  (a literal index, `[1u]` and `[1.0]` included, in 0..2^31),
+  `Computed(&IdedExpr)` (an int expression or a JSON value read as an
+  index) and `Nothing` (a literal CEL fails on: negative, a fraction,
+  2^31 or more). A step's kind comes from the AST
+  (`Converter::index_step`, memoized in `index_memo`), never from the text
+  of a key; a key is a plain name. Path strings are built by
+  `path::write_path`/`write_quoted_path` (`$.rows[0].a.b`; around a
+  computed index `'$.rows[' || (K) || '].a'` on SQLite/DuckDB, `CONCAT(...)`
+  on MySQL, `concat(...)` on Spark); BigQuery splits the path at a computed
+  index (`JSON_QUERY_ARRAY(x, '$.rows')[SAFE_OFFSET(K)]`, then the rest as
+  one path, `split_at_computed`). `K` is written by
+  `Converter::write_computed_index` with the dialect's
+  `write_json_number_test`/`write_json_index_number` or
+  `write_int_list_index` (SPEC.md, "Computed list indexes", "An index into
+  a JSON list"). A read through a `Nothing` step is written `NULL`, with
+  the forms around it kept. PostgreSQL and DuckDB write `->0`/`->(K)`
+  (`write_arrow_step`); PostgreSQL's `has()` of such a path is the `->`
+  chain. PostgreSQL `jsonb` (`root_jsonb`) guards a trailing index and an
+  index followed by another index (`guarded_lists`, `write_guarded_read`:
+  `CASE WHEN jsonb_typeof(x->'grid') = 'array' THEN ... END`), and MySQL
+  every indexed list, the last too (`indexed_lists`, `guard_indexed_read`;
+  the root itself as `JSON_TYPE(x)`), as both read an index of a value
+  that is not a list (SPEC.md, "An index reads only a list"). Spark's
+  `has()` after an index parses only the element (`get_json_object` up to
+  the index) under `CASE WHEN get_json_object(<parent path>) IS NOT NULL`;
+  `has(x[i].f)` and `has()` of a key of a loop element fail there with
+  `unsupported-dialect-feature`; SQLite tests a loop element
+  `r.type = 'object'` first (`write_json_element_object_test`). OpenSearch
+  refuses every index step with `unsupported-dialect-feature`.
+- `x in <dyn JSON value>` (a `dyn` variable, a key chain of one or of a
+  JSON column, a loop element, an element of an untyped JSON list) is a
+  `CASE` on its JSON type, element membership for an array and key
+  membership for an object, NULL otherwise (`visit_in_dyn_json`,
+  `SqlDialect::write_dyn_membership`; Spark's `from_json` `ARRAY`/`MAP`
+  form); a `map` variable held in JSON takes the object branch only. The
+  key sought is a value, never a path step. A list whose type is declared
+  keeps the JSON list forms.
 - `has()` of a JSON key goes through `write_json_has`: at the top the plain
   form; away from it (under `NOT`, in a comparison, a list, ...) `CASE WHEN
   <parent is an object> THEN <form> END`, parenthesized under `NOT`

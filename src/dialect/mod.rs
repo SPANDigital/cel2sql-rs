@@ -38,15 +38,6 @@ pub(crate) enum DateKind {
     Timestamp,
 }
 
-/// A list index as a path step: 0 to 2^31 - 1, as the converter admits.
-pub(crate) fn index_step(index: i64) -> Result<Step, Error> {
-    u32::try_from(index)
-        .ok()
-        .filter(|&i| i <= i32::MAX as u32)
-        .map(Step::Index)
-        .ok_or_else(|| Error::InvalidArguments(format!("list index {index} is out of range")))
-}
-
 fn unsupported(what: &str, dialect: &dyn SqlDialect) -> Error {
     Error::UnsupportedDialectFeature(format!(
         "{what} is not supported by {}",
@@ -598,26 +589,6 @@ pub(crate) trait SqlDialect: Sync {
         self.json_path_steps(c, base, keys, false)
     }
 
-    /// Element `index` of the JSON list at `keys` (at least one) inside
-    /// `base`, as text: the index is part of the path (`'$.labels[0]'`).
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
-        if keys.is_empty() {
-            return self.write_json_root_index(c, base, index);
-        }
-        let mut keys = keys.to_vec();
-        keys.push(index_step(index)?);
-        self.write_json_path(c, base, &keys)
-    }
-
-    /// Element `index` of the JSON list `base` itself (a `dyn` variable, a
-    /// repeated JSON column), as text.
-    fn write_json_root_index(&self, _c: &mut Converter, _base: F, _index: i64) -> R {
-        Err(Error::UnsupportedDialectFeature(format!(
-            "an index into a list held in JSON is not supported by {}",
-            self.display_name()
-        )))
-    }
-
     /// One [`SqlDialect::write_json_field_access`] per key.
     fn json_path_steps(&self, c: &mut Converter, base: F, keys: &[Step], text: bool) -> R {
         let (last, init) = keys.split_last().expect("at least one key");
@@ -668,6 +639,27 @@ pub(crate) trait SqlDialect: Sync {
         true
     }
 
+    /// Whether `has()` of a key of the element of a comprehension over a
+    /// JSON list has an exact form. Spark reads the elements through
+    /// `from_json(..., 'ARRAY<STRING>')`, which gives a string holding JSON
+    /// text as it gives an object (SPEC.md, "has() on BigQuery and Spark").
+    fn json_has_on_loop_element(&self) -> bool {
+        true
+    }
+
+    /// Writes the test that the element of the comprehension over a JSON
+    /// list bound to `iter_var` is an object, and returns true; false, with
+    /// nothing written, where the dialect keeps a string element a JSON
+    /// string, under which no key is found (SPEC.md, "JSON key chains",
+    /// "has() on a loop element").
+    fn write_json_element_object_test(
+        &self,
+        _c: &mut Converter,
+        _iter_var: &str,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     /// True where the value at `parents` in `base` (`base` itself where
     /// there are none) is a JSON object; NULL or false where it is missing,
     /// NULL or of another type. Read as the JSON null test reads a value.
@@ -710,33 +702,86 @@ pub(crate) trait SqlDialect: Sync {
         ))
     }
 
-    /// True where element `index` of the JSON list at `keys` in `base` is
-    /// JSON null, NULL where it or the list is missing. By default the
-    /// index is a step of a path string (`$.labels[0]`), and an index into
-    /// `base` itself is [`SqlDialect::write_json_root_index_null_test`].
-    fn write_json_index_null_test(
+    // --- Computed list indexes (SPEC.md, "Computed list indexes", "An
+    // index into a JSON list") ---
+
+    /// The int `K` of a list index read from the JSON value at `keys` in
+    /// `base`: `CASE WHEN <JSON number> THEN CASE WHEN v BETWEEN 0 AND
+    /// 2147483647 AND v = FLOOR(v) THEN CAST(v AS <int>) END END`, NULL for
+    /// anything CEL fails on.
+    fn write_json_list_index_value(
         &self,
         c: &mut Converter,
         base: F,
         keys: &[Step],
-        index: i64,
         is_jsonb: bool,
     ) -> R {
-        if keys.is_empty() {
-            return self.write_json_root_index_null_test(c, base, index);
+        let start = c.len();
+        c.w("CASE WHEN ");
+        let tested = self.write_json_number_test(c, &mut *base, keys, is_jsonb)?;
+        if tested {
+            c.w(" THEN ");
+        } else {
+            c.take_from(start);
         }
-        let mut keys = keys.to_vec();
-        keys.push(index_step(index)?);
-        self.write_json_null_test(c, base, &keys, is_jsonb)
+        let mut v = |c: &mut Converter| self.write_json_index_number(c, &mut *base, keys);
+        c.w("CASE WHEN ");
+        v(c)?;
+        c.w(" BETWEEN 0 AND 2147483647 AND ");
+        v(c)?;
+        c.w(" = FLOOR(");
+        v(c)?;
+        c.w(") THEN CAST(");
+        v(c)?;
+        c.w(&format!(" AS {}) END", self.list_index_int_type()));
+        if tested {
+            c.w(" END");
+        }
+        Ok(())
     }
 
-    /// [`SqlDialect::write_json_index_null_test`] of an index into the JSON
-    /// list `base` itself (a `dyn` variable, a repeated JSON column).
-    fn write_json_root_index_null_test(&self, _c: &mut Converter, _base: F, _index: i64) -> R {
-        Err(unsupported(
-            "comparing a JSON value that may be null",
-            self.as_dyn(),
-        ))
+    /// True where the JSON value at `keys` in `base` is a number; returns
+    /// false, with nothing written, where the dialect needs no test (its
+    /// number is NULL for anything else).
+    fn write_json_number_test(
+        &self,
+        _c: &mut Converter,
+        _base: F,
+        _keys: &[Step],
+        _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        Err(unsupported("a list index read from JSON", self.as_dyn()))
+    }
+
+    /// The JSON number at `keys` in `base`, the `v` of
+    /// [`SqlDialect::write_json_list_index_value`].
+    fn write_json_index_number(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        self.write_json_number(c, &mut |c: &mut Converter| {
+            self.write_json_path(c, &mut *base, keys)
+        })
+    }
+
+    /// The integer type a list index read from JSON is cast to.
+    fn list_index_int_type(&self) -> &'static str {
+        "INTEGER"
+    }
+
+    /// The int `K` of a list index whose CEL type is int: `CASE WHEN i
+    /// BETWEEN 0 AND 2147483647 THEN i END`; with `cast`, an int computed
+    /// from a JSON number, `CAST(i AS <int>)` in the `THEN`.
+    fn write_int_list_index(&self, c: &mut Converter, index: F, cast: bool) -> R {
+        c.w("CASE WHEN ");
+        index(c)?;
+        c.w(" BETWEEN 0 AND 2147483647 THEN ");
+        if cast {
+            c.w("CAST(");
+            index(c)?;
+            c.w(&format!(" AS {})", self.list_index_int_type()));
+        } else {
+            index(c)?;
+        }
+        c.w(" END");
+        Ok(())
     }
 
     /// Whether `TRUE IN (...)`/`FALSE NOT IN (...)` need `(...) = TRUE` (MySQL).
@@ -809,6 +854,147 @@ pub(crate) trait SqlDialect: Sync {
     ) -> R;
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R;
+
+    /// Writes `elem in array`, a JSON list, for an `elem` that is not a
+    /// literal and may be NULL, where the usual form is not FALSE for a
+    /// NULL one, and returns true; false, with nothing written, where the
+    /// usual form is. MySQL's `JSON_OVERLAPS(JSON_ARRAY(NULL), X)` is TRUE
+    /// for a list holding a JSON null.
+    fn write_nullable_json_array_membership(
+        &self,
+        _c: &mut Converter,
+        _elem: F,
+        _array: F,
+    ) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    // --- Membership in a `dyn` value (SPEC.md, "JSON lists", "Membership
+    // in a `dyn` value") ---
+
+    /// `elem in X` for a JSON value `X` whose type is whichever it is when
+    /// the expression runs: a `CASE` on its JSON type, `list` (the
+    /// membership in a JSON list, COALESCEd already where it must be) for
+    /// an array, the test of the keys for an object, and NULL for anything
+    /// else, where CEL fails. With `object_only`, a `map` value held in
+    /// JSON: the object branch alone. `value` writes `X` as JSON, the value
+    /// at `keys` in `base`. `element` names the iteration variable where `X`
+    /// is the element of a comprehension over a JSON list itself. With
+    /// `null_false`, a value sought that is a column or a variable, never a
+    /// missing JSON value, each branch is FALSE for a NULL one, as CEL's
+    /// `null in x` is false.
+    #[allow(clippy::too_many_arguments)]
+    fn write_dyn_membership(
+        &self,
+        c: &mut Converter,
+        element: Option<&str>,
+        null_false: bool,
+        object_only: bool,
+        _top: bool,
+        is_jsonb: bool,
+        elem: F,
+        base: F,
+        keys: &[Step],
+        value: F,
+        list: F,
+    ) -> R {
+        let Some((array, object)) = self.json_type_names() else {
+            return Err(unsupported("membership in a JSON value", self.as_dyn()));
+        };
+        let mut type_of = |c: &mut Converter| -> R {
+            if let Some(var) = element {
+                if self.write_json_element_type(c, var)? {
+                    return Ok(());
+                }
+            }
+            self.write_json_type_of(c, is_jsonb, &mut *base, keys, &mut *value)
+        };
+        if object_only {
+            c.w("CASE WHEN ");
+            type_of(c)?;
+            c.w(&format!(" = '{object}' THEN "));
+            self.write_json_key_test(c, null_false, elem, value)?;
+            c.w(" END");
+            return Ok(());
+        }
+        c.w("CASE ");
+        type_of(c)?;
+        c.w(&format!(" WHEN '{array}' THEN "));
+        list(c)?;
+        c.w(&format!(" WHEN '{object}' THEN "));
+        self.write_json_key_test(c, null_false, elem, value)?;
+        c.w(" END");
+        Ok(())
+    }
+
+    /// Whether membership in a `dyn` JSON value has a form; where it has
+    /// none, `in` is written, or refused, as membership in a JSON list.
+    fn supports_dyn_membership(&self) -> bool {
+        self.json_type_names().is_some()
+    }
+
+    /// Whether `k in m`, for a `map` value held in JSON, is one function
+    /// call, which takes `NOT` with no parentheses.
+    fn dyn_map_membership_is_call(&self) -> bool {
+        false
+    }
+
+    /// The names the dialect's JSON type function gives an array and an
+    /// object; `None` where there is no membership in a JSON value.
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// The JSON type of the value `value` writes, the value at `keys` in
+    /// `base`: `JSON_TYPE(X)`.
+    fn write_json_type_of(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        _base: F,
+        _keys: &[Step],
+        value: F,
+    ) -> R {
+        c.w("JSON_TYPE(");
+        value(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    /// Writes the JSON type of the element of a comprehension over a JSON
+    /// list bound to `iter_var`, named as [`SqlDialect::json_type_names`]
+    /// names them, and returns true; false, with nothing written, where the
+    /// element's type is read from its value. SQLite's `json_each` gives a
+    /// string element holding JSON text in `value` as that text, which
+    /// `json_type` would parse, so it reads the `type` column.
+    fn write_json_element_type(&self, _c: &mut Converter, _iter_var: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    /// [`SqlDialect::write_json_key_membership`], COALESCEd to FALSE with
+    /// `null_false` where a NULL key would make it NULL.
+    fn write_json_key_test(&self, c: &mut Converter, null_false: bool, elem: F, value: F) -> R {
+        if null_false && !self.json_key_membership_is_null_safe() {
+            c.w("COALESCE(");
+            self.write_json_key_membership(c, elem, value)?;
+            c.w(", FALSE)");
+            return Ok(());
+        }
+        self.write_json_key_membership(c, elem, value)
+    }
+
+    /// Whether [`SqlDialect::write_json_key_membership`] is FALSE, not NULL,
+    /// for a NULL key: PostgreSQL's `X->NULL IS NOT NULL`, BigQuery's
+    /// `X[NULL] IS NOT NULL` and SQLite's `EXISTS` are.
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        false
+    }
+
+    /// Whether the JSON object `value` writes has the key `elem`, a value
+    /// and never a path.
+    fn write_json_key_membership(&self, _c: &mut Converter, _elem: F, _value: F) -> R {
+        Err(unsupported("membership in a JSON value", self.as_dyn()))
+    }
 
     // --- Dates and times ---
 
@@ -1087,6 +1273,14 @@ pub(crate) trait SqlDialect: Sync {
     /// A reference to the current element of a comprehension.
     fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
         c.w(iter_var);
+    }
+
+    /// Writes the element of a comprehension over a JSON list, bound as a
+    /// JSON value, as the text of a scalar, for a comparison (`r == "x"`
+    /// beside `"q" in r`), and returns true; false, with nothing written,
+    /// where the element is text already.
+    fn write_json_element_as_text(&self, _c: &mut Converter, _iter_var: &str) -> bool {
+        false
     }
 
     /// Whether the result of `map()`/`filter()` is read as a derived table

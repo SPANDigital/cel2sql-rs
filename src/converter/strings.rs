@@ -4,7 +4,7 @@
 use cel::IdedExpr;
 
 use super::Converter;
-use super::json::collect_json_chain;
+
 use super::timestamps::accessor_part;
 use crate::ast;
 use crate::dialect::{F, R};
@@ -721,19 +721,11 @@ impl Converter {
                 self.d.display_name()
             )));
         }
-        // One key of a JSON variable.
-        if self.is_json_variable_root(table) && ast::select(operand).is_none() {
-            let is_jsonb = self.json_root_is_jsonb(table);
-            return self.write_json_has(
-                e,
-                is_jsonb,
-                &mut |c: &mut Converter| c.visit(operand),
-                &[Step::Key(field.to_string())],
-            );
-        }
-        // Two or more keys of a JSON variable: the path itself is tested, as
-        // a key whose value is JSON null is present.
-        let (root_node, parts) = collect_json_chain(e);
+        // Two or more steps of a JSON variable, a key read off a list element
+        // included (`has(tree.rows[0].b)`): the path itself is tested, as a
+        // key whose value is JSON null is present (SPEC.md, "JSON key
+        // chains", "has() of a key of an element").
+        let (root_node, parts) = self.collect_json_chain(e);
         let root = ast::ident(root_node);
         if self.is_json_variable_root(root) && parts.len() >= 2 {
             let is_jsonb = self.json_root_is_jsonb(root);
@@ -742,6 +734,18 @@ impl Converter {
                 is_jsonb,
                 &mut |c: &mut Converter| c.visit(root_node),
                 &parts,
+                root,
+            );
+        }
+        // One key of a JSON variable.
+        if self.is_json_variable_root(table) && ast::select(operand).is_none() {
+            let is_jsonb = self.json_root_is_jsonb(table);
+            return self.write_json_has(
+                e,
+                is_jsonb,
+                &mut |c: &mut Converter| c.visit(operand),
+                &[Step::Key(field.to_string())],
+                ast::ident(operand),
             );
         }
         // A key of a JSON column: has(t.json.k).
@@ -754,6 +758,7 @@ impl Converter {
                         is_jsonb,
                         &mut |c: &mut Converter| c.visit(operand),
                         &[Step::Key(field.to_string())],
+                        None,
                     );
                 }
             }
@@ -775,6 +780,7 @@ impl Converter {
                             Ok(())
                         },
                         &parts[1..],
+                        None,
                     );
                 }
                 self.build_json_path(e)?;
@@ -792,12 +798,64 @@ impl Converter {
     /// object: `CASE WHEN <parent is an object> THEN <form> END` (SPEC.md,
     /// "JSON key chains", "`has()` where CEL fails"). At the top a FALSE
     /// selects no row as a NULL does, and the form stands alone.
-    fn write_json_has(&mut self, e: &IdedExpr, is_jsonb: bool, base: F, keys: &[Step]) -> R {
+    ///
+    /// `root` names the value the path starts from: where it is the
+    /// element of a comprehension over a JSON list, a dialect that reads
+    /// such an element as text tests its type first (SQLite's `json_each`
+    /// gives a string holding JSON text bare), or refuses (Spark) (SPEC.md,
+    /// "JSON key chains", "has() on a loop element").
+    fn write_json_has(
+        &mut self,
+        e: &IdedExpr,
+        is_jsonb: bool,
+        base: F,
+        keys: &[Step],
+        root: Option<&str>,
+    ) -> R {
         let d = self.d;
-        // Each step is checked before anything is written.
+        // Each step is checked before anything is written, and counts toward
+        // the depth limit, as under the other emitters.
+        self.check_chain_steps(keys.len())?;
         self.validate_steps(keys)?;
+        let element = root.filter(|r| self.json_element_vars.contains_key(*r));
+        if element.is_some() && !d.json_has_on_loop_element() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "has() of a key of an element of a JSON list is not supported by {}",
+                d.display_name()
+            )));
+        }
+        // A read through an index that reads nothing: NULL, as CEL fails.
+        if crate::path::reads_nothing(keys) {
+            self.w("NULL");
+            return Ok(());
+        }
         let start = self.len();
-        if !self.is_top(e) && d.json_has_needs_object_guard() {
+        let guarded = !self.is_top(e) && d.json_has_needs_object_guard();
+        let element_test = match element {
+            Some(var) => {
+                let test_start = self.len();
+                if d.write_json_element_object_test(self, var)? {
+                    Some(self.take_from(test_start))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
+        if let Some(test) = element_test {
+            self.w("CASE WHEN ");
+            self.w(&test);
+            if guarded && keys.len() > 1 {
+                self.w(" AND ");
+                d.write_json_object_test(self, &mut *base, &keys[..keys.len() - 1], is_jsonb)?;
+            }
+            self.w(" THEN ");
+            match keys {
+                [Step::Key(key)] => d.write_json_existence(self, is_jsonb, key, base)?,
+                _ => d.write_json_path_existence(self, is_jsonb, base, keys)?,
+            }
+            self.w(" END");
+        } else if guarded {
             d.write_json_has_guard(self, is_jsonb, base, keys)?;
         } else {
             match keys {

@@ -6,6 +6,115 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Every step of a chain counts toward the depth limit, a uint, double,
+  computed or reads-nothing index included, and a computed index counts its
+  own levels from where its step is: `has(tree.a.b[1u].c)` passed
+  `max_depth(3)`, and an index of 110 keys converted under the default
+  limit of 100.
+- The operands of `in` are checked against the depth limit too: a deep
+  chain inside a computed index of the list sought in
+  (`"x" in tree.rows[tree.n.a.a...].b.b...`) converted past the limit.
+- Nested membership converts in linear time: the test for a sought value
+  that `json_each` would capture rendered that value twice at each level,
+  so `(p ? "q" : "n") in page` nested 24 deep took minutes. The test now
+  reads the expression tree once.
+
+### Changed
+
+- The element of a comprehension over a JSON list, kept as JSON for a
+  membership test, is compared as a scalar by its text:
+  `tree.rows.exists(r, r == "x" || "q" in r)` wrote `r = 'x'` against a
+  jsonb element on PostgreSQL, which fails. PostgreSQL writes
+  `(r #>> '{}')`, DuckDB `json_extract_string(r, '$')`, MySQL
+  `JSON_UNQUOTE(r.value)` and BigQuery `JSON_VALUE(r)`.
+- SQLite's `json_each` row id names (`rowid`, `_rowid_`, `oid`) count as
+  columns it would capture.
+- A NULL column sought in a JSON value is not found: `in` is FALSE, not
+  NULL, in a JSON object's keys on MySQL, DuckDB and Spark, below the top.
+  On MySQL, a column sought in a JSON list is
+  `COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)`,
+  because `JSON_OVERLAPS(JSON_ARRAY(NULL), X)` is TRUE for a list holding
+  a JSON null. On Spark, the map branch is
+  `COALESCE(map_contains_key(M, v), CASE WHEN M IS NOT NULL THEN FALSE END)`.
+  A missing JSON value sought stays NULL, and a literal keeps the form the
+  suite pins.
+
+- The conformance suite is v0.34.0 (850 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 411 failing
+  units in 95 cases, all fixed below.
+- `x in <dyn JSON value>` (a `dyn` variable, a key of one or of a JSON
+  column, a loop element, an element of an untyped JSON list) is a `CASE`
+  on its JSON type, everywhere, the top included: element membership for an
+  array, key membership for an object, NULL for anything else, where CEL
+  fails. `"q" in tree.a` is `CASE jsonb_typeof(tree->'a') WHEN 'array' THEN
+  'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(tree->'a'))) WHEN
+  'object' THEN tree->'a'->'q' IS NOT NULL END` on PostgreSQL; MySQL tests
+  keys with `MEMBER OF(JSON_KEYS(X))`, SQLite with `json_each`'s `key`,
+  DuckDB with `json_keys`, BigQuery with `X['q'] IS NOT NULL`, Spark with
+  `map_contains_key(from_json(..., 'MAP<STRING, STRING>'))`. A `map`
+  variable held in JSON takes the object branch only. It was element
+  membership alone, false for a key of an object. OpenSearch still refuses.
+- A read at a list index that is the last step, or that another index
+  follows, is made only where the list is an array, on PostgreSQL (`jsonb`)
+  and MySQL, which read an index of a scalar or an object's key `"0"`:
+  `doc.labels[0] == "x"` is `CASE WHEN jsonb_typeof(doc->'labels') =
+  'array' THEN doc->'labels'->>0 END = 'x'` (was `doc->'labels'->>0 =
+  'x'`). MySQL tests every list it indexes; the null test, `has()`,
+  `size()` and `in` take the same read. Consecutive indexes are one path
+  (`$.grid[0][1]`).
+- A computed index into a list held in JSON is a step of the path:
+  `tree.rows[tree.n].a` reads the index as a JSON number checked to be
+  whole and in 0..2^31 - 1, then cast (`tree->'rows'->(CASE WHEN
+  jsonb_typeof(tree->'n') = 'number' THEN ... END)->>'a'`); an int index is
+  bounded the same way. An element of an untyped JSON list as an index
+  fails with `unsupported-dialect-feature`.
+- A literal list index that CEL fails on (negative, a fraction, 2^31 or
+  more) reads nothing: the read is written `NULL`, the forms around it
+  kept (`tree.rows[-1].a == "s"` is `NULL = 's'`). It was refused with
+  `invalid-arguments`, or written into the path. `[1u]` and `[1.0]` read
+  element 1 as a step of the path (they fell to the generic list index,
+  `(tree->>'rows')[1 + 1].a->>'b'` on PostgreSQL, which is not valid SQL).
+- `has(tree.rows[0].b)`, a key read directly off a list element, tests the
+  path (`tree->'rows'->0->'b' IS NOT NULL`; it was `->>0`, text, on
+  PostgreSQL, and MySQL read the element as text too).
+  It fails with `unsupported-dialect-feature` on Spark.
+- `has()` of a key of a loop element over a JSON list tests on SQLite that
+  the element is an object first (`CASE WHEN r.type = 'object' THEN ...
+  END`), as `json_each` gives a string holding JSON text as that text. On
+  Spark, which reads the elements as `ARRAY<STRING>`, it fails with
+  `unsupported-dialect-feature` (8 earlier Spark forms).
+- Spark's `from_json` whose outermost field is `_corrupt_record` names the
+  corrupt-record column `-` (`map('columnNameOfCorruptRecord', '-')`), as
+  `from_json` refuses that field otherwise.
+- Membership in the element of a comprehension over a JSON list itself
+  (`tree.rows.exists(r, "q" in r)`) reads the element as JSON and takes the
+  `CASE` on its JSON type; it read the element as text
+  (`jsonb_array_elements_text`, `'q' = ANY(r)`). SQLite tests the element's
+  type by `json_each`'s `type` column, since `json_type(r.value)` reparses a
+  string element: a plain string aborted the query (`malformed JSON`) and a
+  string holding an object's JSON matched. Spark refuses it with
+  `unsupported-dialect-feature`, as it refuses `has()` of a key of one. A
+  path below the element keeps its form.
+- A value sought that names a bare column of `json_each`'s (`key`, `value`,
+  ...), as `key in page` does with an outer column `key`, is compared
+  outside the `json_each` subquery on SQLite and DuckDB
+  (`COALESCE(key IN (SELECT key FROM json_each(page) WHERE key IS NOT
+  NULL), FALSE)`, a NULL value not found, as under `EXISTS`); inside it,
+  `WHERE key = key` read `json_each`'s own column and matched every
+  non-empty object.
+- A JSON column itself as a list index (`tree.labels[t.n]`) fails with
+  `unsupported-dialect-feature`; it fell to the generic list index,
+  `(tree->>'labels')[t.n + 1]`, which is not valid SQL.
+- An index read from a JSON value whose type is declared int
+  (`tree.labels[string_int_map.one]`) is read as a JSON number, checked and
+  cast, as a `dyn` one is; an int computed from a JSON number is cast to an
+  int once bounded. BigQuery's `SAFE_OFFSET` got a FLOAT64, and Spark's path
+  `$.labels[1.0]` read nothing.
+- Some OpenSearch refusals carry a new message (same error kind):
+  membership in a JSON value, `has()` and `size()` after a list index.
+
 ## [0.18.0] - 2027-01-01
 
 ### Security

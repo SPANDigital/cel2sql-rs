@@ -135,6 +135,19 @@ pub(crate) struct Converter {
     /// `is_int_expression` by (node id, iteration variables in scope), so
     /// that asking at every level of nested arithmetic stays linear.
     int_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Whether an index expression is a computed list index into JSON
+    /// (`index_step`), by (node id, iteration variables in scope): a chain
+    /// is collected many times, and its index once.
+    index_memo: RefCell<HashMap<(u64, usize), bool>>,
+    /// Whether the JSON value being read is `jsonb` on PostgreSQL, for the
+    /// test that a trailing list index reads a list (SPEC.md, "JSON key
+    /// chains", "An index reads only a list"). Set around each read.
+    pub(crate) root_jsonb: bool,
+    /// For the membership being written, whether the value sought names a
+    /// bare column of `json_each`'s names (`key`, `value`, ...), which a
+    /// `json_each` subquery would capture; decided from the AST by
+    /// [`Converter::names_json_each_column`].
+    pub(crate) sought_names_json_each_column: bool,
     /// The number of failure tests written (`write_failure_test`), and of
     /// JSON-null forms that are NULL where a value is missing (the two-values
     /// form, `AND e IS NOT NULL`), to tell whether a Spark `filter()`
@@ -199,6 +212,9 @@ impl Converter {
             json_int_cast: false,
             int_division_operand: false,
             int_memo: RefCell::new(HashMap::new()),
+            index_memo: RefCell::new(HashMap::new()),
+            root_jsonb: true,
+            sought_names_json_each_column: false,
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
             accumulator_names_memo: RefCell::new(HashMap::new()),
@@ -343,6 +359,33 @@ impl Converter {
         self.out.split_off(start)
     }
 
+    /// Whether `e` names, as a bare column, one of `json_each`'s column
+    /// names: an identifier, a column alias resolved, a JSON variable or an
+    /// iteration variable, of such a name (compared without regard to ASCII
+    /// case), anywhere in `e`. Read from the AST, once per membership.
+    pub(crate) fn names_json_each_column(&self, e: &IdedExpr) -> bool {
+        let mut found = false;
+        ast::walk(e, &mut |x| {
+            if found {
+                return;
+            }
+            if let Some(name) = ast::ident(x) {
+                let resolved = self
+                    .opts
+                    .column_aliases
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(name, |(_, column)| column.as_str());
+                found = [name, resolved].iter().any(|n| {
+                    util::JSON_EACH_COLUMNS
+                        .iter()
+                        .any(|c| c.eq_ignore_ascii_case(n))
+                });
+            }
+        });
+        found
+    }
+
     fn check_limits(&self) -> R {
         if self.depth > self.opts.max_depth {
             return Err(Error::LimitExceeded(format!(
@@ -365,15 +408,36 @@ impl Converter {
     /// "Limits", "Steps of a chain"). The walk stops as soon as the limit is
     /// passed.
     fn check_chain_depth(&self, e: &IdedExpr) -> R {
+        let exceeded = || {
+            Err(Error::LimitExceeded(format!(
+                "depth exceeds limit {}: a chain of fields and indexes",
+                self.opts.max_depth
+            )))
+        };
         let mut depth = self.depth;
         let mut cur = e;
-        while let Some(operand) = key_chains::step_operand(cur) {
+        loop {
+            // Every field and every index is a step, whatever the index: a
+            // uint, a double, a computed one, one that reads nothing. A
+            // computed index is written where its step is, so its own
+            // levels count from there (SPEC.md, "Limits", "Steps of a
+            // chain").
+            let operand = match &cur.expr {
+                cel::common::ast::Expr::Select(s) => &*s.operand,
+                _ => match ast::binary(cur, op::INDEX) {
+                    Some((obj, index)) => {
+                        let room = self.opts.max_depth.saturating_sub(depth);
+                        if ast::literal(index).is_none() && ast::height_capped(index, room) > room {
+                            return exceeded();
+                        }
+                        obj
+                    }
+                    None => break,
+                },
+            };
             depth += 1;
             if depth > self.opts.max_depth {
-                return Err(Error::LimitExceeded(format!(
-                    "depth exceeds limit {}: a chain of fields and indexes",
-                    self.opts.max_depth
-                )));
+                return exceeded();
             }
             cur = operand;
         }
@@ -650,7 +714,7 @@ impl Converter {
         }
         self.w("NOT ");
         let constant = self.constant_condition(x).is_some() && !self.is_json_value_in_empty_list(x);
-        if ast::is_complex_operator(x) && !constant {
+        if ast::is_complex_operator(x) && !constant && !self.is_dyn_membership_call(x) {
             self.w("(");
             self.mark_whole(x);
             self.visit_predicate(x)?;
@@ -681,6 +745,14 @@ impl Converter {
         self.relation_operands.insert(rhs.id);
 
         if f == op::IN {
+            // Each operand's chain, and a computed index in it, is checked
+            // against the depth limit from where it stands, one below the
+            // `in`: the membership forms write the operands without visiting
+            // each level.
+            self.deeper(|c| {
+                c.check_chain_depth(lhs)?;
+                c.check_chain_depth(rhs)
+            })?;
             // A duration in a list is a duration outside timestamp
             // arithmetic (SPEC.md, "Durations outside timestamp arithmetic").
             if !self.d.supports_duration_values()
@@ -880,10 +952,17 @@ impl Converter {
         whole: bool,
         top: bool,
     ) -> R {
-        if negated {
-            return self.write_negated_in(lhs, rhs);
-        }
-        self.visit_in(lhs, rhs, whole, top)
+        // Set for this membership's own forms; one nested in an operand sets
+        // its own, and this one is restored after it.
+        let captured = self.names_json_each_column(lhs);
+        let saved = std::mem::replace(&mut self.sought_names_json_each_column, captured);
+        let result = if negated {
+            self.write_negated_in(lhs, rhs)
+        } else {
+            self.visit_in(lhs, rhs, whole, top)
+        };
+        self.sought_names_json_each_column = saved;
+        result
     }
 
     /// `lhs <=> rhs` or `NOT (lhs <=> rhs)` of an element and `other`, the
@@ -1248,6 +1327,20 @@ impl Converter {
     /// A bytes literal compared with anything but a bytes literal is written
     /// untyped: the other operand types it.
     fn visit_comparison_operand(&mut self, e: &IdedExpr, other: &IdedExpr) -> R {
+        // The element of a comprehension over a JSON list, bound as JSON
+        // for a field or membership read elsewhere in the body, compared as
+        // a scalar: its text, not its JSON.
+        if let Some(var) = ast::ident(e).filter(|v| self.json_element_vars.contains_key(*v)) {
+            let d = self.d;
+            let mut written = false;
+            self.deeper(|c| {
+                written = d.write_json_element_as_text(c, var);
+                Ok(())
+            })?;
+            if written {
+                return Ok(());
+            }
+        }
         if let Some(l @ LiteralValue::Bytes(_)) = ast::literal(e) {
             if !ast::is_bytes_literal(other) {
                 return self.deeper(|c| c.literal(l, false));
@@ -1276,6 +1369,9 @@ impl Converter {
             return Ok(());
         }
         let is_list_literal = ast::list(rhs).is_some();
+        if !is_list_literal && self.visit_in_dyn_json(lhs, rhs, top)? {
+            return Ok(());
+        }
         if !is_list_literal && self.visit_in_json_array(lhs, rhs, top)? {
             return Ok(());
         }
@@ -1639,7 +1735,7 @@ impl Converter {
             if !self.is_comprehension_var(table) {
                 // The column: the first key of the chain, through string
                 // indexes too (`t["doc"].k`, `t.doc["k"].j`).
-                let (chain_root, parts) = json::collect_json_chain(e);
+                let (chain_root, parts) = self.collect_json_chain(e);
                 let first = if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     parts[0].name()
                 } else {
@@ -1677,7 +1773,7 @@ impl Converter {
             if let Some(table) = table.filter(|t| !self.is_comprehension_var(t)) {
                 // Only when the chain starts at the table: `t.rows[0]["a"]`
                 // stops at the numeric index, and `a` is no column of `t`.
-                let (chain_root, parts) = json::collect_json_chain(e);
+                let (chain_root, parts) = self.collect_json_chain(e);
                 if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
                     self.validate_field_in_schema(table, parts[0].name())?;
                     if self.is_field_json(table, parts[0].name()) {
@@ -1692,6 +1788,12 @@ impl Converter {
             self.w(key);
             return Ok(());
         }
+        // An index into a list held in JSON is a step of its path, a literal
+        // that reads nothing and a computed one included (SPEC.md, "JSON key
+        // chains", "List indexes that read nothing").
+        if self.json_list_index(e)? {
+            return Ok(());
+        }
         if let Some(i) = ast::int_literal(index) {
             if i < 0 {
                 return Err(Error::InvalidArguments(format!(
@@ -1702,9 +1804,6 @@ impl Converter {
                 return Err(Error::InvalidArguments(format!(
                     "list index {i} is too large"
                 )));
-            }
-            if self.json_list_index(e)? {
-                return Ok(());
             }
             if self.is_string_element(e, obj) {
                 let column = self.is_native_list_column(obj);
@@ -1944,7 +2043,7 @@ impl Converter {
                 }
                 // A value of a JSON variable whose values are strings, or a
                 // field of a table declared with a text type.
-                let (root, parts) = json::collect_json_chain(e);
+                let (root, parts) = self.collect_json_chain(e);
                 if let Some(r) = ast::ident(root) {
                     if self.is_json_variable_root(Some(r)) && !self.is_comprehension_var(r) {
                         return self

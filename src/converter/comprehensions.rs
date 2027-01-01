@@ -1366,17 +1366,20 @@ fn contains_comprehension(e: &IdedExpr) -> bool {
     found
 }
 
-/// Whether `body` reads a field of `var`: `var.f` or `var["f"]`, `has(var.f)`
+/// Whether `body` reads a field of `var`: `var.f` or `var["f"]`, `has(var.f)`,
+/// or tests membership in `var` itself, `"q" in var`;
 /// included.
 fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
     let mut found = false;
     for e in body {
         ast::walk(e, &mut |x| {
+            // A field of the variable, or membership in the variable itself
+            // (`"q" in r`), which tests its keys or its elements as JSON.
             let obj = match &x.expr {
                 cel::common::ast::Expr::Select(s) => Some(&*s.operand),
-                _ => match ast::binary(x, ast::op::INDEX) {
+                _ => match ast::binary(x, op::INDEX) {
                     Some((obj, key)) if ast::string_literal(key).is_some() => Some(obj),
-                    _ => None,
+                    _ => ast::binary(x, op::IN).map(|(_, rhs)| rhs),
                 },
             };
             if obj.and_then(ast::ident) == Some(var) {

@@ -17,10 +17,6 @@ fn quote_key(key: &str) -> String {
     format!("'{}'", key.replace('\'', "''"))
 }
 
-fn json_path(keys: &[Step]) -> String {
-    crate::path::json_dot_path(keys)
-}
-
 impl SqlDialect for DuckDb {
     fn int_division_operator(&self) -> Option<&'static str> {
         // / of two ints is a DOUBLE; // truncates, exactly beyond 2^53.
@@ -273,15 +269,30 @@ impl SqlDialect for DuckDb {
     ) -> R {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
-        // A list index is a number: tree->'rows'->0.
+        // A list index is a number: tree->'rows'->0; a computed one in
+        // parentheses, tree->'rows'->(K).
         match field {
             Step::Key(k) => c.w(&quote_key(k)),
             Step::Index(i) => c.w(&i.to_string()),
+            Step::Computed(e) => {
+                c.w("(");
+                c.write_computed_index(e)?;
+                c.w(")");
+            }
+            Step::Nothing => {
+                return Err(Error::InvalidArguments(
+                    "a list index that reads nothing has no path".into(),
+                ));
+            }
         }
         Ok(())
     }
 
     fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
         // 2.0 parses a->'k'->>'j' = 'v' as a->('k'->>('j' = 'v')): a chain of
         // more than one step is parenthesized.
         if keys.len() == 1 {
@@ -294,30 +305,16 @@ impl SqlDialect for DuckDb {
     }
 
     fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
         if keys.len() == 1 {
             return self.json_path_steps(c, base, keys, false);
         }
         c.w("(");
         self.json_path_steps(c, base, keys, false)?;
         c.w(")");
-        Ok(())
-    }
-
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        // One step: parenthesized as an operand where needed by the caller.
-        base(c)?;
-        c.w(&format!("->>{index}"));
-        Ok(())
-    }
-
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
-        if keys.is_empty() {
-            return self.write_json_root_index(c, base, index);
-        }
-        // A chain of more than one step, parenthesized: (doc->'labels'->>0).
-        c.w("(");
-        self.json_path_steps(c, base, keys, false)?;
-        c.w(&format!("->>{index})"));
         Ok(())
     }
 
@@ -343,7 +340,9 @@ impl SqlDialect for DuckDb {
     ) -> R {
         c.w("json_exists(");
         base(c)?;
-        c.w(&format!(", '{}')", json_path(keys)));
+        c.w(", ");
+        crate::path::write_quoted_path(c, keys, crate::path::Concat::Pipes)?;
+        c.w(")");
         Ok(())
     }
 
@@ -397,26 +396,48 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
-    fn write_json_index_null_test(
+    fn write_json_number_test(
         &self,
         c: &mut Converter,
         base: F,
         keys: &[Step],
-        index: i64,
         _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        c.w("json_type(");
+        self.write_json_path_as_json(c, base, keys)?;
+        c.w(") IN ('BIGINT', 'UBIGINT', 'DOUBLE')");
+        Ok(true)
+    }
+
+    fn write_json_element_as_text(&self, c: &mut Converter, iter_var: &str) -> bool {
+        c.w(&format!("json_extract_string({iter_var}, '$')"));
+        true
+    }
+
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        Some(("ARRAY", "OBJECT"))
+    }
+
+    fn write_json_type_of(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        _base: F,
+        _keys: &[Step],
+        value: F,
     ) -> R {
         c.w("json_type(");
-        if keys.is_empty() {
-            base(c)?;
-            c.w(&format!("->{index}"));
-        } else {
-            // A chain of more than one step, parenthesized, as
-            // write_json_path_index writes it.
-            c.w("(");
-            self.json_path_steps(c, base, keys, false)?;
-            c.w(&format!("->{index})"));
-        }
-        c.w(") = 'NULL'");
+        value(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
+        c.w("list_contains(json_keys(");
+        value(c)?;
+        c.w("), ");
+        elem(c)?;
+        c.w(")");
         Ok(())
     }
 
@@ -433,11 +454,23 @@ impl SqlDialect for DuckDb {
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         // json_each's value is JSON; a string compared with it is cast to JSON
         // and fails to parse. Compare the element as text.
-        c.w("EXISTS (SELECT 1 FROM json_each(");
-        array(c)?;
-        c.w(") WHERE json_extract_string(value, '$') = ");
+        // A value that names a bare column of json_each's names (`key`,
+        // `value`, ...) is compared outside the subquery, where it is not
+        // json_each's own; a JSON null element is left out, and COALESCE
+        // makes a NULL value sought not found, FALSE as under EXISTS.
+        if !c.sought_names_json_each_column {
+            c.w("EXISTS (SELECT 1 FROM json_each(");
+            array(c)?;
+            c.w(") WHERE json_extract_string(value, '$') = ");
+            elem(c)?;
+            c.w(")");
+            return Ok(());
+        }
+        c.w("COALESCE(");
         elem(c)?;
-        c.w(")");
+        c.w(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
+        array(c)?;
+        c.w(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)");
         Ok(())
     }
 

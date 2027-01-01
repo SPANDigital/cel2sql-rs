@@ -341,20 +341,16 @@ impl SqlDialect for Sqlite {
         c.w("json_array()");
     }
 
-    fn write_json_root_index(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("json_extract(");
-        base(c)?;
-        c.w(&format!(", '$[{index}]')"));
-        Ok(())
-    }
-
     fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // One path: json_extract of a key holding a string gives its text,
         // which an outer json_extract would read as JSON (SPEC.md, "JSON
-        // lists").
-        c.w("json_extract(");
-        base(c)?;
-        c.w(&format!(", '{}')", json_path(keys)));
+        // lists"). A read through an index that reads nothing is NULL.
+        if crate::path::reads_nothing(keys) {
+            c.w("NULL");
+            return Ok(());
+        }
+        write_path_call(c, "json_extract(", base, keys)?;
+        c.w(")");
         Ok(())
     }
 
@@ -369,10 +365,7 @@ impl SqlDialect for Sqlite {
         field: &Step,
         _is_final: bool,
     ) -> R {
-        c.w("json_extract(");
-        base(c)?;
-        c.w(&format!(", '${}')", crate::path::step_path(field)));
-        Ok(())
+        self.write_json_path(c, base, std::slice::from_ref(field))
     }
 
     fn write_json_existence(&self, c: &mut Converter, _is_jsonb: bool, field: &str, base: F) -> R {
@@ -390,10 +383,8 @@ impl SqlDialect for Sqlite {
         keys: &[Step],
     ) -> R {
         // json_type is 'null' for a JSON null and NULL only for no value.
-        let path = crate::path::json_dot_path(keys);
-        c.w("json_type(");
-        base(c)?;
-        c.w(&format!(", '{path}') IS NOT NULL"));
+        write_path_call(c, "json_type(", base, keys)?;
+        c.w(") IS NOT NULL");
         Ok(())
     }
 
@@ -417,6 +408,19 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    /// `r.type = 'object'`: `json_each` gives a string element holding
+    /// JSON text in `value` as its text, which `json_type(r.value, '$.a')`
+    /// would parse.
+    fn write_json_element_object_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+    ) -> Result<bool, Error> {
+        c.w(iter_var);
+        c.w(".type = 'object'");
+        Ok(true)
+    }
+
     fn write_json_object_test(
         &self,
         c: &mut Converter,
@@ -424,10 +428,11 @@ impl SqlDialect for Sqlite {
         parents: &[Step],
         _is_jsonb: bool,
     ) -> R {
-        c.w("json_type(");
-        base(c)?;
-        if !parents.is_empty() {
-            c.w(&format!(", '{}'", json_path(parents)));
+        if parents.is_empty() {
+            c.w("json_type(");
+            base(c)?;
+        } else {
+            write_path_call(c, "json_type(", base, parents)?;
         }
         c.w(") = 'object'");
         Ok(())
@@ -443,17 +448,69 @@ impl SqlDialect for Sqlite {
         // json_type of the path: 'null' for a JSON null, NULL if missing. One
         // path, since json_extract of a key holding a string gives its text,
         // which an outer call would read as JSON.
-        c.w("json_type(");
-        base(c)?;
-        c.w(&format!(", '{}') = 'null'", json_path(keys)));
+        if crate::path::reads_nothing(keys) {
+            c.w("json_type(NULL) = 'null'");
+            return Ok(());
+        }
+        write_path_call(c, "json_type(", base, keys)?;
+        c.w(") = 'null'");
         Ok(())
     }
 
-    fn write_json_root_index_null_test(&self, c: &mut Converter, base: F, index: i64) -> R {
-        c.w("json_type(");
-        base(c)?;
-        c.w(&format!(", '$[{index}]') = 'null'"));
+    fn write_json_number_test(
+        &self,
+        c: &mut Converter,
+        base: F,
+        keys: &[Step],
+        _is_jsonb: bool,
+    ) -> Result<bool, Error> {
+        write_path_call(c, "json_type(", base, keys)?;
+        c.w(") IN ('integer', 'real')");
+        Ok(true)
+    }
+
+    /// `json_extract(x, '$.n')`, a number already.
+    fn write_json_index_number(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        self.write_json_path(c, base, keys)
+    }
+
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
+    fn json_type_names(&self) -> Option<(&'static str, &'static str)> {
+        Some(("array", "object"))
+    }
+
+    /// `json_type(x, '$.a')`: the type of the value at the path, not of the
+    /// text `json_extract` gives for a string.
+    fn write_json_type_of(
+        &self,
+        c: &mut Converter,
+        _is_jsonb: bool,
+        base: F,
+        keys: &[Step],
+        _value: F,
+    ) -> R {
+        if keys.is_empty() {
+            c.w("json_type(");
+            base(c)?;
+        } else {
+            write_path_call(c, "json_type(", base, keys)?;
+        }
+        c.w(")");
         Ok(())
+    }
+
+    /// `r.type`, `'array'` or `'object'` for a list or an object element.
+    fn write_json_element_type(&self, c: &mut Converter, iter_var: &str) -> Result<bool, Error> {
+        c.w(iter_var);
+        c.w(".type");
+        Ok(true)
+    }
+
+    fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
+        write_json_each_membership(c, "key", elem, value)
     }
 
     fn write_json_array_membership(
@@ -467,12 +524,7 @@ impl SqlDialect for Sqlite {
     }
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
-        c.w("EXISTS (SELECT 1 FROM json_each(");
-        array(c)?;
-        c.w(") WHERE value = ");
-        elem(c)?;
-        c.w(")");
-        Ok(())
+        write_json_each_membership(c, "value", elem, array)
     }
 
     fn duration_resolution_ns(&self) -> i128 {
@@ -727,7 +779,37 @@ impl SqlDialect for Sqlite {
     }
 }
 
-/// The keys of a JSON path, joined by `.`, each quoted for a string literal.
-fn json_path(keys: &[Step]) -> String {
-    crate::path::json_dot_path(keys)
+/// Whether `elem` is a `column` (`key` or `value`) of `json_each(json)`:
+/// `EXISTS (SELECT 1 FROM json_each(X) WHERE value = 'q')`. A value that
+/// names a bare column of `json_each`'s names (`key`, `value`, ...), which
+/// in the subquery would be `json_each`'s own, is compared outside it:
+/// `COALESCE(key IN (SELECT value FROM json_each(X) WHERE value IS NOT
+/// NULL), FALSE)`. The NULL of a JSON null element is left out, and a NULL
+/// value sought is not found: false, as under `EXISTS`.
+fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
+    if !c.sought_names_json_each_column {
+        c.w("EXISTS (SELECT 1 FROM json_each(");
+        json(c)?;
+        c.w(&format!(") WHERE {column} = "));
+        elem(c)?;
+        c.w(")");
+        return Ok(());
+    }
+    // COALESCE: a NULL value sought is not found, FALSE as under EXISTS.
+    c.w("COALESCE(");
+    elem(c)?;
+    c.w(&format!(" IN (SELECT {column} FROM json_each("));
+    json(c)?;
+    c.w(&format!(") WHERE {column} IS NOT NULL), FALSE)"));
+    Ok(())
+}
+
+/// `f` (an open call), `base`, then the path of `keys`: `json_type(x,
+/// '$.a.b'`, the call left open; around a computed index the path is
+/// `'$.rows[' || (K) || '].a'` (SPEC.md, "Computed list indexes").
+fn write_path_call(c: &mut Converter, f: &str, base: F, keys: &[Step]) -> R {
+    c.w(f);
+    base(c)?;
+    c.w(", ");
+    crate::path::write_quoted_path(c, keys, crate::path::Concat::Pipes)
 }
