@@ -24,7 +24,9 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   NULL test of a list, concatenations, lists of lists), `mod.rs` (dispatch,
   logical operators, comparisons, `in`, arithmetic, fields, indexes,
   literals), `types.rs` (type inference without a checker: boolean, bytes,
-  NULL columns, list columns), `json.rs`, `names.rs` (iteration variables
+  NULL columns, list columns), `json.rs`, `key_chains.rs` (a string index
+  of a JSON value made the field of its name before conversion),
+  `names.rs` (iteration variables
   renamed where they differ only in case from a name they read),
   `strings.rs` (methods, functions,
   `has()`, casts, regex), `timestamps.rs`, `comprehensions.rs` (subqueries,
@@ -156,6 +158,27 @@ and Python's schema-based decisions (`_converter.py`):
   `SqlDialect::max_column_name_length` (SPEC.md, "Limits", "Column names"):
   PostgreSQL 63, MySQL 64, BigQuery 300, OpenSearch 50,000, none on SQLite,
   DuckDB and Spark; past it, `invalid-field-name`.
+- Key chains (SPEC.md, "JSON key chains"): before conversion, after the
+  renaming of iteration variables, `fold_key_chains` makes every index by a
+  string literal whose chain (through fields and string indexes) starts at
+  a JSON variable not bound by a comprehension, or at a table whose first
+  key is a JSON column, the field of its name. So `tree["a"]["b"]`,
+  `tree.a["b"]` and `product.metadata["specs"].color` are converted by the
+  field chain's code, in every context; there is no second path builder.
+  Each chain is classified once from its top (linear). An index after a
+  numeric index (`t.rows[0]["a"]`), on an iteration variable, or on a
+  non-JSON value keeps its form. A key of a `dyn` JSON variable
+  (`is_dyn_json_variable`), at any depth, is a `dyn` value like a key of a
+  JSON column: the JSON-null test, the numeric cast, and a JSON list under
+  `size()`/`in`. BigQuery folds a list index after a chain into the one
+  path (`JSON_VALUE(x, '$.a.l[0]')`).
+- Limits: each step of a chain of fields or indexes is one level of depth,
+  even when written as one JSON path (SPEC.md, "Limits", "Steps of a
+  chain"): `visit` checks the chain under each field or index node
+  (`check_chain_depth`, stopping as soon as the limit is passed), and
+  `emit_json_path` checks the keys below the current depth
+  (`check_chain_steps`) for chains written without a visit (`size()`, `in`,
+  comprehension ranges).
 - Limits: depth 100 and 50,000 bytes of SQL by default (`check_limits` on
   every visit and once at the end); in the parameterized conversion bound
   string and bytes values count toward the length (`param_text_length`).

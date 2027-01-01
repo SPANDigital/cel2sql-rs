@@ -92,9 +92,13 @@ impl Converter {
     /// read as a list under a key is, with the column in place of the path
     /// (SPEC.md, "JSON lists", "A JSON list that is a variable").
     pub(super) fn is_json_list_variable(&self, e: &IdedExpr) -> bool {
-        let Some(name) = ast::ident(e) else {
-            return false;
-        };
+        ast::ident(e).is_some_and(|name| self.is_dyn_json_variable(name))
+    }
+
+    /// Whether `name` is a JSON variable whose type says nothing of its
+    /// values (`dyn`), not hidden by an iteration variable: its keys, at any
+    /// depth, are `dyn` values (SPEC.md, "Missing keys and JSON null").
+    pub(super) fn is_dyn_json_variable(&self, name: &str) -> bool {
         !self.is_comprehension_var(name)
             && self
                 .opts
@@ -248,16 +252,21 @@ impl Converter {
     }
 
     /// Whether `e` is a JSON value of CEL type `dyn` read as text: a field of
-    /// a JSON column, or of an iteration variable over JSON objects; not a
-    /// value of a JSON variable.
+    /// a JSON column, of an iteration variable over JSON objects, or of a
+    /// `dyn` JSON variable (`tree.a.b`); not a value of a `map<K,V>`
+    /// variable, which has the type `V`.
     pub(super) fn is_json_text_access(&self, e: &IdedExpr) -> bool {
         // An element read by an index has its own path, and a declared type
         // where its list has one.
         if self.json_access_steps(e) == 0 || self.json_list_index_source(e).is_some() {
             return false;
         }
-        let root = ast::ident(collect_json_chain(e).0);
-        !matches!(root, Some(r) if !self.is_comprehension_var(r) && self.is_json_variable_root(Some(r)))
+        match ast::ident(collect_json_chain(e).0) {
+            Some(r) if !self.is_comprehension_var(r) && self.is_json_variable_root(Some(r)) => {
+                self.is_dyn_json_variable(r)
+            }
+            _ => true,
+        }
     }
 
     /// Whether `e` is read from a JSON key, which may be missing.
@@ -590,6 +599,8 @@ impl Converter {
         root_is_column: bool,
         as_json: bool,
     ) -> R {
+        // Each key is a step below the current depth, and the root one more.
+        self.check_chain_steps(parts.len())?;
         for part in parts {
             self.d.validate_key_name(part)?;
         }
@@ -650,7 +661,11 @@ impl Converter {
         }
         if self.is_json_variable_root(Some(root)) {
             let value_type = self.json_value_type(root, &parts).unwrap_or("");
-            if require_list && !(value_type.starts_with("list") || value_type == "dyn") {
+            if require_list
+                && !(value_type.starts_with("list")
+                    || value_type == "dyn"
+                    || self.is_dyn_json_variable(root))
+            {
                 return None;
             }
             return Some(JsonArraySource {

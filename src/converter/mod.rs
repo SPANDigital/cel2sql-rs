@@ -22,6 +22,7 @@
 
 mod comprehensions;
 mod json;
+mod key_chains;
 mod names;
 mod negation;
 mod null_lists;
@@ -220,6 +221,10 @@ impl Converter {
         // inside its comprehension takes a generated name.
         let renamed = self.rename_case_collisions(root);
         let root = renamed.as_ref().unwrap_or(root);
+        // A string index of a JSON value is the field of its name (SPEC.md,
+        // "JSON key chains").
+        let folded = self.fold_key_chains(root);
+        let root = folded.as_ref().unwrap_or(root);
         self.mark_whole(root);
         self.mark_top(root);
         self.visit_predicate(root)?;
@@ -354,6 +359,39 @@ impl Converter {
         Ok(())
     }
 
+    /// The depth limit along a chain of fields and indexes whose top is
+    /// `e`, at the current depth: each step is one level, and the root one
+    /// more, even where the chain is written as one JSON path (SPEC.md,
+    /// "Limits", "Steps of a chain"). The walk stops as soon as the limit is
+    /// passed.
+    fn check_chain_depth(&self, e: &IdedExpr) -> R {
+        let mut depth = self.depth;
+        let mut cur = e;
+        while let Some(operand) = key_chains::step_operand(cur) {
+            depth += 1;
+            if depth > self.opts.max_depth {
+                return Err(Error::LimitExceeded(format!(
+                    "depth exceeds limit {}: a chain of fields and indexes",
+                    self.opts.max_depth
+                )));
+            }
+            cur = operand;
+        }
+        Ok(())
+    }
+
+    /// As [`Converter::check_chain_depth`], for a chain of `steps` steps
+    /// below the current depth.
+    fn check_chain_steps(&self, steps: usize) -> R {
+        if self.depth.saturating_add(steps) > self.opts.max_depth {
+            return Err(Error::LimitExceeded(format!(
+                "depth exceeds limit {}: a chain of fields and indexes",
+                self.opts.max_depth
+            )));
+        }
+        Ok(())
+    }
+
     fn add_param(&mut self, value: Value) -> usize {
         self.param_text_length += match &value {
             Value::String(s) => s.len(),
@@ -404,6 +442,7 @@ impl Converter {
     pub(crate) fn visit(&mut self, e: &IdedExpr) -> R {
         self.depth += 1;
         self.check_limits()?;
+        self.check_chain_depth(e)?;
         let result = self.visit_inner(e);
         self.depth -= 1;
         result

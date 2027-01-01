@@ -3781,3 +3781,144 @@ fn suite_v0_30_0_names_and_reserved_words() {
         }
     }
 }
+
+/// SPEC.md, "JSON key chains": a string index of a JSON value is the field
+/// of its name, so a chain in any mix of the two forms gives the field
+/// chain's SQL in every context, on a `dyn` variable, a `jsonb` column and a
+/// `json` column.
+#[test]
+fn key_chains_give_the_field_chain() {
+    let options = |dialect: Dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .schema(
+                "t",
+                Schema::new(vec![
+                    FieldSchema::new("doc", "jsonb").json(true),
+                    FieldSchema::new("jdoc", "json").json(false),
+                ]),
+            )
+    };
+    let pairs = [
+        (r#"tree["a"]["b"] != "x""#, r#"tree.a.b != "x""#),
+        (r#"!(tree["a"].b == "x")"#, r#"!(tree.a.b == "x")"#),
+        (r#"tree.a["n"] > 4"#, "tree.a.n > 4"),
+        (r#"has(tree["a"].b)"#, "has(tree.a.b)"),
+        (r#"size(tree["a"]["l"]) == 0"#, "size(tree.a.l) == 0"),
+        (r#""q" in tree["a"].l"#, r#""q" in tree.a.l"#),
+        (
+            r#"tree["a"]["l"].exists(x, x == "p")"#,
+            r#"tree.a.l.exists(x, x == "p")"#,
+        ),
+        (r#"tree["a"]["l"][0] == "p""#, r#"tree.a.l[0] == "p""#),
+        (
+            r#"tree["a"]["b"].startsWith("x")"#,
+            r#"tree.a.b.startsWith("x")"#,
+        ),
+        (r#"t.doc["k"] != "v""#, r#"t.doc.k != "v""#),
+        (r#"t["doc"]["a"].b > 1"#, "t.doc.a.b > 1"),
+        (r#"has(t.doc["a"].b)"#, "has(t.doc.a.b)"),
+        (r#"t.jdoc["a"]["b"] != "x""#, r#"t.jdoc.a.b != "x""#),
+        (r#"size(t.jdoc["a"].l) > 0"#, "size(t.jdoc.a.l) > 0"),
+        (r#""x" in t.jdoc.a["l"]"#, r#""x" in t.jdoc.a.l"#),
+    ];
+    for dialect in [
+        Dialect::PostgreSql,
+        Dialect::MySql,
+        Dialect::Sqlite,
+        Dialect::DuckDb,
+        Dialect::BigQuery,
+        Dialect::Spark,
+        Dialect::OpenSearch,
+    ] {
+        for (index, field) in pairs {
+            let o = options(dialect);
+            let want = convert(field, &o).map_err(|e| e.kind());
+            assert_eq!(
+                convert(index, &o).map_err(|e| e.kind()),
+                want,
+                "{dialect:?} {index}"
+            );
+        }
+    }
+    // PostgreSQL's function family follows the root column.
+    assert_eq!(
+        convert(r#"t.jdoc["a"]["b"] != "x""#, &options(Dialect::PostgreSql)).unwrap(),
+        "CASE WHEN json_typeof(t.jdoc->'a'->'b') = 'null' THEN TRUE ELSE t.jdoc->'a'->>'b' != 'x' END"
+    );
+    // BigQuery folds a list index after a chain into the one path.
+    assert_eq!(
+        convert(r#"tree["a"]["l"][0] == "p""#, &options(Dialect::BigQuery)).unwrap(),
+        "JSON_VALUE(tree, '$.a.l[0]') = 'p'"
+    );
+}
+
+/// What key chains leave alone: an iteration variable that hides a JSON
+/// variable, a column alias, and a JSON column, which is still a column name
+/// when the chain reads it by index.
+#[test]
+fn key_chains_keep_names_and_columns() {
+    let options = Options::new()
+        .json_variable("tree", None)
+        .column_alias("alias", "real_col")
+        .schema(
+            "t",
+            Schema::new(vec![
+                FieldSchema::new("select", "jsonb").json(true),
+                FieldSchema::new(format!("c{}", "x".repeat(69)), "jsonb").json(true),
+            ]),
+        );
+    assert_eq!(
+        convert(r#"[{"a": 1}].exists(tree, tree["a"] == 1)"#, &options).unwrap(),
+        "EXISTS (SELECT 1 FROM UNNEST(ARRAY[ROW(1)]) AS tree WHERE tree.a = 1)"
+    );
+    assert_eq!(
+        convert(r#"alias["k"] == "x""#, &options).unwrap(),
+        "real_col.k = 'x'"
+    );
+    for cel in [
+        r#"t.select["a"] == "x""#,
+        r#"t["select"]["a"] == "x""#,
+        &format!(r#"t.c{}["a"] == "x""#, "x".repeat(69)),
+    ] {
+        assert!(
+            matches!(convert(cel, &options), Err(Error::InvalidFieldName(_))),
+            "{cel}"
+        );
+    }
+}
+
+/// SPEC.md, "Limits", "Steps of a chain": every step counts, in the field
+/// and the index form and under `has()`, `size()` and `in`; a long chain
+/// fails at once with the depth error.
+#[test]
+fn key_chain_steps_count_toward_the_depth_limit() {
+    let options = Options::new().json_variable("tree", None);
+    let chain = |n: usize, index: bool| {
+        let step = if index { r#"["a"]"# } else { ".a" };
+        format!("tree{}", step.repeat(n))
+    };
+    for index in [false, true] {
+        assert!(convert(&format!(r#"{} == "x""#, chain(98, index)), &options).is_ok());
+        for n in [99, 200, 10_000] {
+            for cel in [
+                format!(r#"{} == "x""#, chain(n, index)),
+                format!("size({}) > 0", chain(n, index)),
+                format!(r#""x" in {}"#, chain(n, index)),
+            ] {
+                let started = std::time::Instant::now();
+                let result = convert(&cel, &options);
+                assert!(
+                    matches!(result, Err(Error::LimitExceeded(_))),
+                    "{n} {index}: {result:?}"
+                );
+                assert!(started.elapsed() < std::time::Duration::from_secs(2));
+            }
+        }
+    }
+    assert!(matches!(
+        convert(&format!("has({})", chain(200, false)), &options),
+        Err(Error::LimitExceeded(_))
+    ));
+}

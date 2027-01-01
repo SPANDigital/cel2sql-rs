@@ -6,6 +6,32 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.32.0 (708 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 185 failing
+  units in 32 cases, all fixed below.
+- A string index of a JSON value is the field of its name (SPEC.md, "JSON
+  key chains"): `tree["a"]["b"]`, `tree.a["b"]`, `tree["a"].b` and
+  `product.metadata["specs"].color` give the SQL of the field chain
+  `tree.a.b` in every context, on JSON variables, `dyn` variables and
+  schema JSON columns: the JSON-null test under `!=` and negation
+  (`t.doc["k"] != "v"` included), the numeric cast, the `has()` forms that
+  tell a JSON null from a missing key, `size()` and `in` of a JSON list, and
+  OpenSearch `exists()` over a chain. An index after a numeric index
+  (`t.rows[0]["a"]`) keeps its form.
+- A key of a `dyn` JSON variable (`tree.a.b`) is a `dyn` value: `!=` takes
+  the JSON-null test, a comparison with a number the cast, and `size()` and
+  `in` read it as a JSON list.
+- BigQuery writes a list index after a chain in the one path:
+  `JSON_VALUE(tree, '$.a.labels[0]')`, not
+  `JSON_VALUE(JSON_QUERY(tree, '$.a'), '$.labels[0]')`.
+- Each step of a chain of fields or indexes counts one level toward the
+  depth limit, also when the chain is written as one JSON path (SPEC.md,
+  "Limits", "Steps of a chain"): `tree.a…a == "x"` converts with 98 keys
+  and fails with `limit-exceeded` with 99, in both forms. Before, a JSON
+  chain of any length converted.
+
 ## [0.16.0] - 2027-01-01
 
 ### Changed
