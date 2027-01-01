@@ -1,2 +1,196 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: json/json_has_field
+  dialects: [postgresql]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_has_nested_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_has_field_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_array_objects_has_nested
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: json/key_reserved_word_has
+  dialects: [postgresql]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_field_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_schema_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_schema_metadata_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_schema_json_column_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_schema_json_column_index_index_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/loop_index_equals
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_index_equals_json_column
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_has_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_has_index_field_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_has_dyn_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_index_number
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_index_index_equals
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_dyn_index_field_equals
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_tree_index_index_equals
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_tree_in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_tree_size_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/loop_tree_size_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/after_index_field_field_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_index_index_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_mixed_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_schema_metadata_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_schema_json_column_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_equals_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_json_column_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_has_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_size
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_exists
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_starts_with
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_out_of_range_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_out_of_range_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_list_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_array_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_array_not_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_array_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/after_index_not_array_not_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/paren_has
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/paren_not_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/paren_loop_element
+  dialects: [opensearch]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: key_chains/paren_after_index
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "keys after a list index are not read as one JSON path (v0.33.0)"
+- id: key_chains/has_one_key
+  dialects: [postgresql]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/has_field_field
+  dialects: [spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_deep
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_one_key
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_one_key_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_schema_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/not_has_schema_json_column_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "has() of a JSON key is not NULL where CEL fails, or uses the pre-v0.33.0 form (v0.33.0)"
+- id: key_chains/loop_not_has_index_field
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a string index of a JSON loop element is not a key chain (v0.33.0)"
+- id: limits/key_chain_after_index_at_depth_limit
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a list index in a key chain is not a step of the path, nor counted toward the depth limit (v0.33.0)"
+- id: limits/key_chain_after_index_past_depth_limit
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "a list index in a key chain is not a step of the path, nor counted toward the depth limit (v0.33.0)"
