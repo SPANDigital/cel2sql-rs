@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -15,10 +16,10 @@ fn quote_key(key: &str) -> String {
 
 /// One step of a JSON path after `->` or `->>`: a quoted key, or a list
 /// index as a number (`tree->'rows'->0`).
-fn arrow_step(step: &str) -> String {
-    match crate::util::step_index(step) {
-        Some(i) => i.to_string(),
-        None => quote_key(step),
+fn arrow_step(step: &Step) -> String {
+    match step {
+        Step::Key(k) => quote_key(k),
+        Step::Index(i) => i.to_string(),
     }
 }
 
@@ -262,7 +263,7 @@ impl SqlDialect for Postgres {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         is_final: bool,
     ) -> R {
         base(c)?;
@@ -277,7 +278,7 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
         if keys.is_empty() {
             return self.write_json_root_index(c, base, index);
         }
@@ -303,13 +304,12 @@ impl SqlDialect for Postgres {
         c: &mut Converter,
         is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         // `->` with an integer reads only an array; jsonb_extract_path would
         // read the index '0' as a key of an object (SPEC.md, "JSON key
         // chains", "A chain after a list index").
-        let has_index = keys.iter().any(|k| crate::util::step_index(k).is_some());
-        if !is_jsonb || has_index {
+        if !is_jsonb || crate::path::has_index(keys) {
             self.write_json_path_as_json(c, base, keys)?;
             c.w(" IS NOT NULL");
             return Ok(());
@@ -318,7 +318,7 @@ impl SqlDialect for Postgres {
         base(c)?;
         for key in keys {
             c.w(", ");
-            c.w(&quote_key(key));
+            c.w(&arrow_step(key));
         }
         c.w(") IS NOT NULL");
         Ok(())
@@ -328,7 +328,7 @@ impl SqlDialect for Postgres {
         &self,
         c: &mut Converter,
         base: F,
-        parents: &[String],
+        parents: &[Step],
         is_jsonb: bool,
     ) -> R {
         c.w(if is_jsonb {
@@ -345,13 +345,7 @@ impl SqlDialect for Postgres {
         Ok(())
     }
 
-    fn write_json_null_test(
-        &self,
-        c: &mut Converter,
-        base: F,
-        keys: &[String],
-        is_jsonb: bool,
-    ) -> R {
+    fn write_json_null_test(&self, c: &mut Converter, base: F, keys: &[Step], is_jsonb: bool) -> R {
         c.w(if is_jsonb {
             "jsonb_typeof("
         } else {
@@ -366,7 +360,7 @@ impl SqlDialect for Postgres {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         index: i64,
         is_jsonb: bool,
     ) -> R {

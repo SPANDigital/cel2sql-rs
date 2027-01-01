@@ -9,6 +9,7 @@ use super::timestamps::accessor_part;
 use crate::ast;
 use crate::dialect::{F, R};
 use crate::error::Error;
+use crate::path::Step;
 use crate::util;
 
 const TIMESTAMP_FIELD_NAMES: &[&str] = &["created_at", "updated_at", "timestamp", "ts"];
@@ -709,6 +710,17 @@ impl Converter {
     /// `has(operand.field)`: `IS NOT NULL`, or a test of a JSON key.
     pub(super) fn visit_has(&mut self, e: &IdedExpr, operand: &IdedExpr, field: &str) -> R {
         let table = self.root_ident(operand);
+        // has(x[i].f) over a list held in JSON, where the dialect has no
+        // exact form for it.
+        if !self.d.json_has_off_list_element()
+            && matches!(ast::binary(operand, ast::op::INDEX), Some((_, i)) if ast::string_literal(i).is_none())
+            && (self.is_json_variable_root(table) || self.json_list_index_source(operand).is_some())
+        {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "has() of a JSON key read directly off a list element is not supported by {}",
+                self.d.display_name()
+            )));
+        }
         // One key of a JSON variable.
         if self.is_json_variable_root(table) && ast::select(operand).is_none() {
             let is_jsonb = self.json_root_is_jsonb(table);
@@ -716,7 +728,7 @@ impl Converter {
                 e,
                 is_jsonb,
                 &mut |c: &mut Converter| c.visit(operand),
-                &[field.to_string()],
+                &[Step::Key(field.to_string())],
             );
         }
         // Two or more keys of a JSON variable: the path itself is tested, as
@@ -741,7 +753,7 @@ impl Converter {
                         e,
                         is_jsonb,
                         &mut |c: &mut Converter| c.visit(operand),
-                        &[field.to_string()],
+                        &[Step::Key(field.to_string())],
                     );
                 }
             }
@@ -749,7 +761,7 @@ impl Converter {
         if let Some(table) = table {
             if self.is_nested_json_field(operand, field) {
                 if parts.len() >= 3 {
-                    let column = parts[0].clone();
+                    let column = parts[0].name().to_string();
                     // Written bare: a column name, not a key.
                     self.d.validate_column_name(&column)?;
                     let is_jsonb = self.is_field_jsonb(table, &column);
@@ -780,18 +792,16 @@ impl Converter {
     /// object: `CASE WHEN <parent is an object> THEN <form> END` (SPEC.md,
     /// "JSON key chains", "`has()` where CEL fails"). At the top a FALSE
     /// selects no row as a NULL does, and the form stands alone.
-    fn write_json_has(&mut self, e: &IdedExpr, is_jsonb: bool, base: F, keys: &[String]) -> R {
+    fn write_json_has(&mut self, e: &IdedExpr, is_jsonb: bool, base: F, keys: &[Step]) -> R {
         let d = self.d;
-        // Each key is checked before anything is written.
-        for key in keys {
-            d.validate_key_name(key)?;
-        }
+        // Each step is checked before anything is written.
+        self.validate_steps(keys)?;
         let start = self.len();
         if !self.is_top(e) && d.json_has_needs_object_guard() {
             d.write_json_has_guard(self, is_jsonb, base, keys)?;
         } else {
             match keys {
-                [key] => d.write_json_existence(self, is_jsonb, key, base)?,
+                [Step::Key(key)] => d.write_json_existence(self, is_jsonb, key, base)?,
                 _ => d.write_json_path_existence(self, is_jsonb, base, keys)?,
             }
         }

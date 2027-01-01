@@ -21,6 +21,7 @@ pub(crate) mod sqlite;
 
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::util;
 
 pub(crate) type R = Result<(), Error>;
@@ -35,6 +36,15 @@ pub(crate) enum DateKind {
     DateTime,
     Time,
     Timestamp,
+}
+
+/// A list index as a path step: 0 to 2^31 - 1, as the converter admits.
+pub(crate) fn index_step(index: i64) -> Result<Step, Error> {
+    u32::try_from(index)
+        .ok()
+        .filter(|&i| i <= i32::MAX as u32)
+        .map(Step::Index)
+        .ok_or_else(|| Error::InvalidArguments(format!("list index {index} is out of range")))
 }
 
 fn unsupported(what: &str, dialect: &dyn SqlDialect) -> Error {
@@ -575,28 +585,27 @@ pub(crate) trait SqlDialect: Sync {
     // --- JSON ---
 
     /// One step into a JSON value: as text where `is_final`, else as JSON.
-    fn write_json_field_access(&self, c: &mut Converter, base: F, field: &str, is_final: bool)
+    fn write_json_field_access(&self, c: &mut Converter, base: F, step: &Step, is_final: bool)
     -> R;
 
     /// `keys` (at least one) in turn inside `base`; the last as text.
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         self.json_path_steps(c, base, keys, true)
     }
 
     /// `keys` (at least one) in turn inside `base`; the last kept as JSON.
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         self.json_path_steps(c, base, keys, false)
     }
 
     /// Element `index` of the JSON list at `keys` (at least one) inside
     /// `base`, as text: the index is part of the path (`'$.labels[0]'`).
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
         if keys.is_empty() {
             return self.write_json_root_index(c, base, index);
         }
         let mut keys = keys.to_vec();
-        let last = keys.last_mut().expect("at least one key");
-        last.push_str(&format!("[{index}]"));
+        keys.push(index_step(index)?);
         self.write_json_path(c, base, &keys)
     }
 
@@ -610,7 +619,7 @@ pub(crate) trait SqlDialect: Sync {
     }
 
     /// One [`SqlDialect::write_json_field_access`] per key.
-    fn json_path_steps(&self, c: &mut Converter, base: F, keys: &[String], text: bool) -> R {
+    fn json_path_steps(&self, c: &mut Converter, base: F, keys: &[Step], text: bool) -> R {
         let (last, init) = keys.split_last().expect("at least one key");
         if init.is_empty() {
             return self.write_json_field_access(c, base, last, text);
@@ -637,7 +646,7 @@ pub(crate) trait SqlDialect: Sync {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         self.write_json_path(c, base, keys)?;
         c.w(" IS NOT NULL");
@@ -651,6 +660,14 @@ pub(crate) trait SqlDialect: Sync {
         true
     }
 
+    /// Whether `has(x[i].f)`, a key read directly off an element of a list
+    /// held in JSON, has an exact form. Spark's reads the element as text,
+    /// and a string holding an object (`"{\"b\":null}"`) would list its
+    /// keys (SPEC.md, "has() on BigQuery and Spark").
+    fn json_has_off_list_element(&self) -> bool {
+        true
+    }
+
     /// True where the value at `parents` in `base` (`base` itself where
     /// there are none) is a JSON object; NULL or false where it is missing,
     /// NULL or of another type. Read as the JSON null test reads a value.
@@ -658,7 +675,7 @@ pub(crate) trait SqlDialect: Sync {
         &self,
         _c: &mut Converter,
         _base: F,
-        _parents: &[String],
+        _parents: &[Step],
         _is_jsonb: bool,
     ) -> R {
         Err(unsupported("has() of a JSON key", self.as_dyn()))
@@ -666,18 +683,12 @@ pub(crate) trait SqlDialect: Sync {
 
     /// `has()` of the JSON path `keys` (one or more) in `base` away from the
     /// top: `CASE WHEN <parent is an object> THEN <form> END`.
-    fn write_json_has_guard(
-        &self,
-        c: &mut Converter,
-        is_jsonb: bool,
-        base: F,
-        keys: &[String],
-    ) -> R {
+    fn write_json_has_guard(&self, c: &mut Converter, is_jsonb: bool, base: F, keys: &[Step]) -> R {
         c.w("CASE WHEN ");
         self.write_json_object_test(c, &mut *base, &keys[..keys.len() - 1], is_jsonb)?;
         c.w(" THEN ");
         match keys {
-            [key] => self.write_json_existence(c, is_jsonb, key, base)?,
+            [Step::Key(key)] => self.write_json_existence(c, is_jsonb, key, base)?,
             _ => self.write_json_path_existence(c, is_jsonb, base, keys)?,
         }
         c.w(" END");
@@ -690,7 +701,7 @@ pub(crate) trait SqlDialect: Sync {
         &self,
         _c: &mut Converter,
         _base: F,
-        _keys: &[String],
+        _keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         Err(unsupported(
@@ -707,7 +718,7 @@ pub(crate) trait SqlDialect: Sync {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         index: i64,
         is_jsonb: bool,
     ) -> R {
@@ -715,8 +726,7 @@ pub(crate) trait SqlDialect: Sync {
             return self.write_json_root_index_null_test(c, base, index);
         }
         let mut keys = keys.to_vec();
-        let last = keys.last_mut().expect("at least one key");
-        last.push_str(&format!("[{index}]"));
+        keys.push(index_step(index)?);
         self.write_json_null_test(c, base, &keys, is_jsonb)
     }
 
@@ -1217,6 +1227,12 @@ pub(crate) trait SqlDialect: Sync {
     /// dialect that writes a key bare (OpenSearch) checks it as a field name.
     fn validate_key_name(&self, name: &str) -> R {
         util::validate_json_key(name)
+    }
+
+    /// Checks a list index as a step of a JSON path (SPEC.md, "JSON key
+    /// chains", "A chain after a list index"); OpenSearch has none.
+    fn validate_path_index(&self) -> R {
+        Ok(())
     }
 
     // --- Capabilities ---

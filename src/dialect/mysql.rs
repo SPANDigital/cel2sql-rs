@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -20,22 +21,22 @@ fn no_split() -> Error {
 }
 
 /// The keys as one MySQL JSON path body, each `'` doubled.
-fn json_path(keys: &[String]) -> String {
-    crate::util::json_dot_path(keys)
+fn json_path(keys: &[Step]) -> String {
+    crate::path::json_dot_path(keys)
 }
 
 /// The number of leading keys up to each list index with more steps after
 /// it: the lists the path indexes.
-fn indexed_lists(keys: &[String]) -> Vec<usize> {
+fn indexed_lists(keys: &[Step]) -> Vec<usize> {
     (0..keys.len().saturating_sub(1))
-        .filter(|&i| crate::util::step_index(&keys[i]).is_some())
+        .filter(|&i| keys[i].is_index())
         .collect()
 }
 
 /// `JSON_TYPE(x->'$.rows') = 'ARRAY' AND ...`: each list the path indexes
 /// is an array. MySQL reads `[0]` of a value that is not an array as the
 /// value itself (SPEC.md, "JSON key chains", "A chain after a list index").
-fn write_array_tests(c: &mut Converter, base: F, keys: &[String], lists: &[usize]) -> R {
+fn write_array_tests(c: &mut Converter, base: F, keys: &[Step], lists: &[usize]) -> R {
     for (n, &i) in lists.iter().enumerate() {
         if n > 0 {
             c.w(" AND ");
@@ -53,7 +54,7 @@ fn write_array_tests(c: &mut Converter, base: F, keys: &[String], lists: &[usize
 fn guard_indexed_read(
     c: &mut Converter,
     base: F,
-    keys: &[String],
+    keys: &[Step],
     read: &mut dyn FnMut(&mut Converter, F) -> R,
 ) -> R {
     let lists = indexed_lists(keys);
@@ -69,7 +70,7 @@ fn guard_indexed_read(
 }
 
 /// `JSON_CONTAINS_PATH(x, 'one', '$.a.b')`.
-fn write_contains_path(c: &mut Converter, base: F, keys: &[String]) -> R {
+fn write_contains_path(c: &mut Converter, base: F, keys: &[Step]) -> R {
     c.w("JSON_CONTAINS_PATH(");
     base(c)?;
     c.w(&format!(", 'one', '{}')", json_path(keys)));
@@ -424,11 +425,11 @@ impl SqlDialect for MySql {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         is_final: bool,
     ) -> R {
         base(c)?;
-        let step = crate::util::json_step_path(field);
+        let step = crate::path::step_path(field);
         c.w(&if is_final {
             format!("->>'${step}'")
         } else {
@@ -437,7 +438,7 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // -> and ->> take a column on the left, so a nested access is one path.
         guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
             base(c)?;
@@ -446,7 +447,7 @@ impl SqlDialect for MySql {
         })
     }
 
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
             base(c)?;
             c.w(&format!("->'{}'", json_path(keys)));
@@ -466,7 +467,7 @@ impl SqlDialect for MySql {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         guard_indexed_read(c, base, keys, &mut |c: &mut Converter, base: F| {
             write_contains_path(c, base, keys)
@@ -481,7 +482,7 @@ impl SqlDialect for MySql {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         let parents = &keys[..keys.len() - 1];
         let lists = indexed_lists(keys);
@@ -525,7 +526,7 @@ impl SqlDialect for MySql {
         &self,
         c: &mut Converter,
         base: F,
-        parents: &[String],
+        parents: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("JSON_TYPE(");
@@ -542,7 +543,7 @@ impl SqlDialect for MySql {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("JSON_TYPE(");

@@ -24,6 +24,7 @@ use cel::common::ast::{Expr, SelectExpr};
 use super::Converter;
 use super::names::{children, children_mut};
 use crate::ast::{self, op};
+use crate::error::Error;
 
 /// The operand of `e` if `e` is a step of a chain: a field (a `has()` test
 /// included), an index by a string literal, or a list index by an int
@@ -63,8 +64,11 @@ fn step_key(e: &IdedExpr) -> Option<&str> {
 
 impl Converter {
     /// `root` with every string index of a JSON value made the field of its
-    /// name, or `None` where there is none.
-    pub(super) fn fold_key_chains(&self, root: &IdedExpr) -> Option<IdedExpr> {
+    /// name, or `None` where there is none. Each key is checked as a plain
+    /// name before it is folded: a field is never made of a key such as
+    /// `"[0]"`, `"a'b"` or `"a.b"`, which fails with `invalid-field-name`
+    /// (SPEC.md, "JSON keys").
+    pub(super) fn fold_key_chains(&self, root: &IdedExpr) -> Result<Option<IdedExpr>, Error> {
         let mut indexes = HashSet::new();
         // Each node with the names bound around it, shared by its operands:
         // each name, and whether its values are JSON values.
@@ -76,14 +80,14 @@ impl Converter {
                 // and the chain is left as it is.
                 let first_key = steps.last().and_then(|s| step_key(s));
                 if first_key.is_some() && self.chain_reads_json(cur, first_key, &scope) {
-                    indexes.extend(
-                        steps
-                            .iter()
-                            .filter(
-                                |s| matches!(&s.expr, Expr::Call(c) if string_index(c).is_some()),
-                            )
-                            .map(|s| s.id),
-                    );
+                    for s in &steps {
+                        if let Expr::Call(c) = &s.expr {
+                            if let Some(key) = string_index(c) {
+                                self.d.validate_key_name(key)?;
+                                indexes.insert(s.id);
+                            }
+                        }
+                    }
                 }
                 // The key of an index is a literal: only the root is left.
                 stack.push((cur, scope));
@@ -112,7 +116,7 @@ impl Converter {
             }
         }
         if indexes.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut folded = root.clone();
         let mut stack = vec![&mut folded];
@@ -130,7 +134,7 @@ impl Converter {
             }
             stack.extend(children_mut(e));
         }
-        Some(folded)
+        Ok(Some(folded))
     }
 
     /// Whether a chain whose root is `root` and whose first key is

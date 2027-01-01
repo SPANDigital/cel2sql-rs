@@ -29,6 +29,7 @@ mod dialect;
 mod error;
 #[cfg(feature = "opensearch-mapping")]
 pub mod opensearch_mapping;
+mod path;
 mod re2;
 mod reserved;
 mod schema;

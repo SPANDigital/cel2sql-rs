@@ -3,6 +3,7 @@
 use super::{F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -16,8 +17,8 @@ fn quote_key(key: &str) -> String {
     format!("'{}'", key.replace('\'', "''"))
 }
 
-fn json_path(keys: &[String]) -> String {
-    crate::util::json_dot_path(keys)
+fn json_path(keys: &[Step]) -> String {
+    crate::path::json_dot_path(keys)
 }
 
 impl SqlDialect for DuckDb {
@@ -267,20 +268,20 @@ impl SqlDialect for DuckDb {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         is_final: bool,
     ) -> R {
         base(c)?;
         c.w(if is_final { "->>" } else { "->" });
         // A list index is a number: tree->'rows'->0.
-        match crate::util::step_index(field) {
-            Some(i) => c.w(i),
-            None => c.w(&quote_key(field)),
+        match field {
+            Step::Key(k) => c.w(&quote_key(k)),
+            Step::Index(i) => c.w(&i.to_string()),
         }
         Ok(())
     }
 
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // 2.0 parses a->'k'->>'j' = 'v' as a->('k'->>('j' = 'v')): a chain of
         // more than one step is parenthesized.
         if keys.len() == 1 {
@@ -292,7 +293,7 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         if keys.len() == 1 {
             return self.json_path_steps(c, base, keys, false);
         }
@@ -309,7 +310,7 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
-    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[Step], index: i64) -> R {
         if keys.is_empty() {
             return self.write_json_root_index(c, base, index);
         }
@@ -338,7 +339,7 @@ impl SqlDialect for DuckDb {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         c.w("json_exists(");
         base(c)?;
@@ -370,7 +371,7 @@ impl SqlDialect for DuckDb {
         &self,
         c: &mut Converter,
         base: F,
-        parents: &[String],
+        parents: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("json_type(");
@@ -387,7 +388,7 @@ impl SqlDialect for DuckDb {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("json_type(");
@@ -400,7 +401,7 @@ impl SqlDialect for DuckDb {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         index: i64,
         _is_jsonb: bool,
     ) -> R {

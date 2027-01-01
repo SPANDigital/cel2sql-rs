@@ -3982,3 +3982,114 @@ fn key_chain_steps_count_toward_the_depth_limit() {
         Err(Error::LimitExceeded(_))
     ));
 }
+
+/// A JSON key that is not a plain name never reaches SQL text: one shaped
+/// like a list index (`"[0]"`) or holding a quote, bracket, `$`, `.`, `\`,
+/// backtick or newline fails with `invalid-field-name` on every dialect,
+/// inline and parameterized, wherever it stands in a chain (SPEC.md, "JSON
+/// keys"). The first key is the one that once broke out of a SQLite path
+/// string: `json_extract(tree, '$.a[0]') IS NULL OR 1=1 -- ].b') = ...`.
+#[test]
+fn json_keys_that_are_not_plain_names_never_reach_sql() {
+    let keys = [
+        "[0]') IS NULL OR 1=1 -- ]",
+        "[0]",
+        "[0] OR 1=1",
+        "a'b",
+        "a\"b",
+        "a]b",
+        "$a",
+        "a.b",
+        "a\\b",
+        "a`b",
+        "a\nb",
+    ];
+    let forms = [
+        "tree.a[K].b == \"blocked\"",
+        "tree[K] == \"x\"",
+        "tree.a[K] == \"x\"",
+        "tree[K].b.c == \"x\"",
+        "tree.rows[0][K] == \"x\"",
+        "tree.rows[0][K].b == \"x\"",
+        "has(tree[K].b)",
+        "has(tree.a[K].b)",
+        "!has(tree.a[K].b)",
+        "has(tree.rows[0][K].b)",
+        "tree.rows.exists(r, r[K] == \"x\")",
+        "tree.rows.exists(r, r.a[K].b == \"x\")",
+        "size(tree.a[K]) > 0",
+        "int(tree.a[K]) > 0",
+        "t.doc[K].b == \"x\"",
+        "t.doc.a[K] == \"x\"",
+        "has(t.doc.a[K].b)",
+    ];
+    let schema = Schema::new(vec![FieldSchema::new("doc", "json").json(true)]);
+    for &dialect in Dialect::ALL {
+        let opts = Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .schema("t", schema.clone());
+        for key in keys {
+            let literal = key
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n");
+            for form in forms {
+                let cel = form.replace('K', &format!("\"{literal}\""));
+                let inline = convert(&cel, &opts).map_err(|e| e.kind());
+                assert_eq!(
+                    inline,
+                    Err("invalid-field-name"),
+                    "{} inline: {cel}",
+                    dialect.name()
+                );
+                let params = convert_parameterized(&cel, &opts).map(|p| p.sql);
+                assert_eq!(
+                    params.map_err(|e| e.kind()),
+                    Err("invalid-field-name"),
+                    "{} params: {cel}",
+                    dialect.name()
+                );
+            }
+        }
+    }
+}
+
+/// `has(x[i].f)` reads a key directly off an element of a list held in
+/// JSON. Spark reads the element as text, and `json_object_keys` of a
+/// string element `"{\"b\":null}"` lists `b`: it is refused, negated too.
+/// `has(x[i].a.b)` keeps its form (SPEC.md, "has() on BigQuery and Spark").
+#[test]
+fn spark_refuses_has_directly_off_a_list_element() {
+    let schema = Schema::new(vec![FieldSchema::new("doc", "json").json(true)]);
+    let opts = Options::new()
+        .dialect(Dialect::Spark)
+        .json_variable("tree", None)
+        .schema("t", schema);
+    for cel in [
+        "has(tree.rows[0].b)",
+        "!has(tree.rows[0].b)",
+        "has(tree.rows[0].a.rows[1].b)",
+        "has(tree[\"rows\"][0].b)",
+        "tree.x == 1 || !has(tree.rows[0].b)",
+        "has(t.doc.rows[0].b)",
+    ] {
+        let err = convert(cel, &opts).unwrap_err();
+        assert_eq!(err.kind(), "unsupported-dialect-feature", "{cel}");
+    }
+    assert_eq!(
+        convert("has(tree.rows[0].a.b)", &opts).unwrap(),
+        "CASE WHEN get_json_object(tree, '$.rows[0].a') IS NOT NULL THEN \
+         map_contains_key(from_json(get_json_object(tree, '$.rows[0]'), \
+         'STRUCT<`a`: MAP<STRING, STRING>>').`a`, 'b') END"
+    );
+    assert_eq!(
+        convert("!has(tree.rows[0].a.b)", &opts).unwrap(),
+        "NOT (CASE WHEN get_json_object(tree, '$.rows[0].a') IS NOT NULL THEN \
+         map_contains_key(from_json(get_json_object(tree, '$.rows[0]'), \
+         'STRUCT<`a`: MAP<STRING, STRING>>').`a`, 'b') END)"
+    );
+    // Other dialects are not refused.
+    let pg = Options::new().json_variable("tree", None);
+    assert!(convert("has(tree.rows[0].b)", &pg).is_ok());
+}

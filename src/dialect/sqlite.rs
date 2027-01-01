@@ -3,6 +3,7 @@
 use super::{DateKind, F, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
+use crate::path::Step;
 use crate::reserved;
 use crate::util;
 
@@ -347,7 +348,7 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
-    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         // One path: json_extract of a key holding a string gives its text,
         // which an outer json_extract would read as JSON (SPEC.md, "JSON
         // lists").
@@ -357,7 +358,7 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
-    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[String]) -> R {
+    fn write_json_path_as_json(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
         self.write_json_path(c, base, keys)
     }
 
@@ -365,12 +366,12 @@ impl SqlDialect for Sqlite {
         &self,
         c: &mut Converter,
         base: F,
-        field: &str,
+        field: &Step,
         _is_final: bool,
     ) -> R {
         c.w("json_extract(");
         base(c)?;
-        c.w(&format!(", '${}')", crate::util::json_step_path(field)));
+        c.w(&format!(", '${}')", crate::path::step_path(field)));
         Ok(())
     }
 
@@ -386,10 +387,10 @@ impl SqlDialect for Sqlite {
         c: &mut Converter,
         _is_jsonb: bool,
         base: F,
-        keys: &[String],
+        keys: &[Step],
     ) -> R {
         // json_type is 'null' for a JSON null and NULL only for no value.
-        let path = crate::util::json_dot_path(keys);
+        let path = crate::path::json_dot_path(keys);
         c.w("json_type(");
         base(c)?;
         c.w(&format!(", '{path}') IS NOT NULL"));
@@ -420,7 +421,7 @@ impl SqlDialect for Sqlite {
         &self,
         c: &mut Converter,
         base: F,
-        parents: &[String],
+        parents: &[Step],
         _is_jsonb: bool,
     ) -> R {
         c.w("json_type(");
@@ -436,7 +437,7 @@ impl SqlDialect for Sqlite {
         &self,
         c: &mut Converter,
         base: F,
-        keys: &[String],
+        keys: &[Step],
         _is_jsonb: bool,
     ) -> R {
         // json_type of the path: 'null' for a JSON null, NULL if missing. One
@@ -727,6 +728,6 @@ impl SqlDialect for Sqlite {
 }
 
 /// The keys of a JSON path, joined by `.`, each quoted for a string literal.
-fn json_path(keys: &[String]) -> String {
-    crate::util::json_dot_path(keys)
+fn json_path(keys: &[Step]) -> String {
+    crate::path::json_dot_path(keys)
 }

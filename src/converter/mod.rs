@@ -223,7 +223,7 @@ impl Converter {
         let root = renamed.as_ref().unwrap_or(root);
         // A string index of a JSON value is the field of its name (SPEC.md,
         // "JSON key chains").
-        let folded = self.fold_key_chains(root);
+        let folded = self.fold_key_chains(root)?;
         let root = folded.as_ref().unwrap_or(root);
         self.mark_whole(root);
         self.mark_top(root);
@@ -1641,7 +1641,7 @@ impl Converter {
                 // indexes too (`t["doc"].k`, `t.doc["k"].j`).
                 let (chain_root, parts) = json::collect_json_chain(e);
                 let first = if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
-                    parts[0].as_str()
+                    parts[0].name()
                 } else {
                     first_field(obj, field)
                 };
@@ -1679,8 +1679,8 @@ impl Converter {
                 // stops at the numeric index, and `a` is no column of `t`.
                 let (chain_root, parts) = json::collect_json_chain(e);
                 if ast::ident(chain_root) == Some(table) && parts.len() >= 2 {
-                    self.validate_field_in_schema(table, &parts[0])?;
-                    if self.is_field_json(table, &parts[0]) {
+                    self.validate_field_in_schema(table, parts[0].name())?;
+                    if self.is_field_json(table, parts[0].name()) {
                         return self.build_json_path(e);
                     }
                 }
@@ -1958,7 +1958,7 @@ impl Converter {
                         && parts.len() == 1
                         && self
                             .schema(r)
-                            .and_then(|sc| sc.find_field(&parts[0]))
+                            .and_then(|sc| sc.find_field(parts[0].name()))
                             .is_some_and(is_text_field)
                     {
                         return true;

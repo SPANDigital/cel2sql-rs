@@ -6,7 +6,25 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- A string key shaped like a list index, `tree.a["[0]') IS NULL OR 1=1 --
+  ]"].b`, was taken for one and written unescaped into the JSON path
+  (`json_extract(tree, '$.a[0]') IS NULL OR 1=1 -- ].b')` on SQLite, which
+  selects every row), on every dialect but OpenSearch. This came with the
+  list-index steps below and was never released. A path step now has a
+  type, a key or a list index, and an index is never encoded as text. Each
+  string key of a JSON chain is checked as a plain name before it becomes a
+  field, so a key holding brackets, quotes, `$`, `.`, `\`, a backtick or a
+  newline fails with `invalid-field-name`, inline and parameterized. Only
+  verified integer indexes are written as they are.
+
 ### Changed
+
+- `has(x[i].f)` and `!has(x[i].f)`, a key read directly off an element of a
+  list held in JSON, fail with `unsupported-dialect-feature` on Spark: its
+  form listed the keys of a string element holding an object
+  (`"{\"b\":null}"`). `has(x[i].a.b)` keeps its form.
 
 - The conformance suite is v0.33.0 (781 cases); every case passes on all
   seven dialects (`gaps.yaml` is empty). The sync recorded 272 failing
