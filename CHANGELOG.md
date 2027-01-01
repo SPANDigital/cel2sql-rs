@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
 ### Security
 
 - Every step of a chain counts toward the depth limit, a uint, double,
