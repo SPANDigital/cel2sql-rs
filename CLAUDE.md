@@ -39,9 +39,13 @@ the shared conformance suite (`SPANDigital/cel2sql-conformance`); its
   RE2 conversion and the regex guard.
 - `src/reserved.rs` — each dialect's reserved words: SPEC.md's appendix
   "Reserved words", word for word, sorted for a binary search. They are the
-  only lists: field names, column names (`validate_column_name`), JSON keys
-  (`validate_key_name`) and iteration variables are checked against the
-  dialect's own. A unit test compares them with `conformance/SPEC.md`; after
+  only lists: field names, column names (`validate_column_name`) and
+  iteration variables are checked against the dialect's own. A JSON key
+  (`validate_key_name`) is data inside a quoted path and meets no list and no
+  length limit, only the plain-name check (`util::validate_json_key`; SPEC.md,
+  "Reserved words", "JSON keys"), except on OpenSearch, which writes it bare
+  and checks it as a field name. A string index of a non-JSON value is
+  written bare and checked as a field name. A unit test compares them with `conformance/SPEC.md`; after
   a sync that changes the appendix, regenerate them from it.
 - `src/re2.rs` — whether a pattern compiles as RE2: a port of Go's
   `regexp/syntax` checks (as Python's `_re2.py` and Java's `Re2Syntax`),
@@ -102,7 +106,7 @@ and Python's schema-based decisions (`_converter.py`):
   form and whether or not the body reads it or the SQL writes it (OpenSearch's
   `(1 = 1 OR 1 = 1)` included). It is an alias, so it meets
   `SqlDialect::max_alias_length` (PostgreSQL 63, MySQL 256, BigQuery 300,
-  none elsewhere), not the column limit (MySQL 64), and the field-name rules:
+  none elsewhere), not the column limit, and the field-name rules:
   a plain name, not one of the dialect's reserved words
   (`SqlDialect::reserved_words`, the list `validate_field_name` uses). A CEL
   name that breaks them is refused with `invalid-field-name`, never renamed
@@ -144,6 +148,10 @@ and Python's schema-based decisions (`_converter.py`):
   `string` included; its operands go in `concat_operands`, and on MySQL an
   index there, or into a list of strings (`is_string_element`), is read as
   text (`write_string_list_index[_const]`).
+- Column names: a field or column name (after column aliases) meets
+  `SqlDialect::max_column_name_length` (SPEC.md, "Limits", "Column names"):
+  PostgreSQL 63, MySQL 64, BigQuery 300, OpenSearch 50,000, none on SQLite,
+  DuckDB and Spark; past it, `invalid-field-name`.
 - Limits: depth 100 and 50,000 bytes of SQL by default (`check_limits` on
   every visit and once at the end); in the parameterized conversion bound
   string and bytes values count toward the length (`param_text_length`).

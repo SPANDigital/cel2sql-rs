@@ -154,6 +154,65 @@ fn identifiers_are_validated() {
     assert!(convert(r#"m["not a key"] == 1"#, &Options::new()).is_err());
 }
 
+/// SPEC.md, "Reserved words", "JSON keys": a key is data inside a quoted
+/// path, so no reserved word and no column-name limit applies to it, except
+/// on OpenSearch, which writes it bare.
+#[test]
+fn json_keys_meet_no_word_or_length_check() {
+    let long = "k".repeat(100);
+    for dialect in [Dialect::PostgreSql, Dialect::MySql, Dialect::Sqlite] {
+        let options = Options::new()
+            .dialect(dialect)
+            .json_variable("page", Some("string"));
+        for cel in [
+            r#"page.update == "a""#.to_string(),
+            r#"page["select"] == "a""#.to_string(),
+            format!(r#"page.{long} == "a""#),
+        ] {
+            assert!(convert(&cel, &options).is_ok(), "{dialect:?}: {cel}");
+        }
+        assert!(convert(r#"page["not a key"] == "a""#, &options).is_err());
+    }
+    let os = Options::new()
+        .dialect(Dialect::OpenSearch)
+        .json_variable("page", Some("string"));
+    assert!(matches!(
+        convert(r#"page["select"] == "a""#, &os),
+        Err(Error::InvalidFieldName(_))
+    ));
+}
+
+/// SPEC.md, "Limits", "Column names": one limit per dialect.
+#[test]
+fn column_names_meet_the_dialect_limit() {
+    let name = |n: usize| format!("c{}", "x".repeat(n - 1));
+    for (dialect, limit) in [
+        (Dialect::PostgreSql, Some(63)),
+        (Dialect::MySql, Some(64)),
+        (Dialect::BigQuery, Some(300)),
+        (Dialect::OpenSearch, Some(50_000)),
+        (Dialect::Sqlite, None),
+        (Dialect::DuckDb, None),
+        (Dialect::Spark, None),
+    ] {
+        let options = Options::new().dialect(dialect).max_output_length(1_000_000);
+        let at = limit.unwrap_or(60_000);
+        assert!(
+            convert(&format!("{} == 1", name(at)), &options).is_ok(),
+            "{dialect:?} at {at}"
+        );
+        let past = convert(&format!("{} == 1", name(at + 1)), &options);
+        if limit.is_some() {
+            assert!(
+                matches!(past, Err(Error::InvalidFieldName(_))),
+                "{dialect:?} past {at}"
+            );
+        } else {
+            assert!(past.is_ok(), "{dialect:?} past {at}");
+        }
+    }
+}
+
 #[test]
 fn odd_input_fails_cleanly_or_converts() {
     let options = Options::new().json_variable("j", None).schema(

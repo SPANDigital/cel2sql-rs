@@ -6,6 +6,24 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- The conformance suite is v0.31.0 (655 cases); every case passes on all
+  seven dialects (`gaps.yaml` is empty). The sync recorded 32 failing units
+  in 8 cases, all fixed below.
+- A JSON key is no longer checked against the dialect's reserved words or a
+  length limit on the six SQL dialects: it is data inside a quoted path
+  (`page.update`, `page["select"]`, `product.metadata.specs.lateral` now
+  convert on MySQL, SQLite, DuckDB, BigQuery, PostgreSQL and Spark). It must
+  still be a plain name. OpenSearch, which writes a key bare, checks it as a
+  field name, as before.
+- A column or field name meets its dialect's own length limit: PostgreSQL
+  63, MySQL 64, BigQuery 300, OpenSearch 50,000, none on SQLite, DuckDB and
+  Spark. Before, 63 on every dialect but OpenSearch (and 128 on Spark for a
+  nested field).
+- A string index of a non-JSON value (`m["key"]`), written bare, is checked
+  as a field name.
+
 ## [0.15.0] - 2026-12-31
 
 ### Changed

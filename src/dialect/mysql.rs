@@ -673,12 +673,17 @@ impl SqlDialect for MySql {
         256
     }
 
+    /// MySQL: 64 characters (Reference Manual, "Identifier Length Limits").
+    fn max_column_name_length(&self) -> usize {
+        64
+    }
+
     fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
         (RESERVED, "MySQL")
     }
 
     fn validate_field_name(&self, name: &str) -> R {
-        util::validate_sql_field_name(name, RESERVED, "MySQL", 64)
+        util::validate_sql_field_name(name, RESERVED, "MySQL", self.max_column_name_length())
     }
 
     fn supports_native_arrays(&self) -> bool {

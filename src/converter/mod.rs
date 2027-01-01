@@ -1621,10 +1621,12 @@ impl Converter {
     fn member_index(&mut self, e: &IdedExpr, obj: &IdedExpr, index: &IdedExpr) -> R {
         let d = self.d;
         if let Some(key) = ast::string_literal(index) {
-            self.d.validate_key_name(key)?;
             if self.is_json_variable_root(self.root_ident(obj)) {
+                self.d.validate_key_name(key)?;
                 return self.build_json_path(e);
             }
+            // Written bare after a dot: a field name.
+            self.d.validate_field_name(key)?;
             self.visit(obj)?;
             self.w(".");
             self.w(key);

@@ -568,6 +568,11 @@ impl SqlDialect for Postgres {
         util::MAX_POSTGRESQL_IDENTIFIER_LENGTH
     }
 
+    /// PostgreSQL: 63 bytes (NAMEDATALEN - 1).
+    fn max_column_name_length(&self) -> usize {
+        util::MAX_POSTGRESQL_IDENTIFIER_LENGTH
+    }
+
     fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
         (reserved::POSTGRESQL, "SQL")
     }

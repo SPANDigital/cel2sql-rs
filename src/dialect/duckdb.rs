@@ -580,12 +580,17 @@ impl SqlDialect for DuckDb {
         0
     }
 
+    /// DuckDB: none documented.
+    fn max_column_name_length(&self) -> usize {
+        0
+    }
+
     fn reserved_words(&self) -> (&'static [&'static str], &'static str) {
         (RESERVED, "DuckDB")
     }
 
     fn validate_field_name(&self, name: &str) -> R {
-        util::validate_sql_field_name(name, RESERVED, "DuckDB", 0)
+        util::validate_sql_field_name(name, RESERVED, "DuckDB", self.max_column_name_length())
     }
 
     fn supports_native_arrays(&self) -> bool {

@@ -9,9 +9,6 @@ use crate::util;
 /// Apache Spark SQL (3.x and 4.x), with `?` placeholders and native arrays.
 pub(crate) struct Spark;
 
-/// The Spark/Hive identifier limit.
-const MAX_IDENTIFIER_LENGTH: usize = 128;
-
 /// SPEC.md's reserved words for the dialect (appendix "Reserved words").
 const RESERVED: &[&str] = reserved::SPARK;
 
@@ -709,12 +706,18 @@ impl SqlDialect for Spark {
         c.w("struct(");
     }
 
+    /// None: Spark documents no identifier limit (SPEC.md, "Limits").
     fn max_identifier_length(&self) -> usize {
-        MAX_IDENTIFIER_LENGTH
+        0
     }
 
     /// None: Spark 3.5.3 and 4.3.0 took lambda names of 1,000 characters.
     fn max_alias_length(&self) -> usize {
+        0
+    }
+
+    /// Spark: none (3.5.3 and 4.3.0 took a 1,000-character column).
+    fn max_column_name_length(&self) -> usize {
         0
     }
 
@@ -723,7 +726,7 @@ impl SqlDialect for Spark {
     }
 
     fn validate_field_name(&self, name: &str) -> R {
-        util::validate_sql_field_name(name, RESERVED, "Spark SQL", MAX_IDENTIFIER_LENGTH)
+        util::validate_sql_field_name(name, RESERVED, "Spark SQL", self.max_column_name_length())
     }
 
     fn supports_native_arrays(&self) -> bool {
