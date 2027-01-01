@@ -254,6 +254,23 @@ impl SqlDialect for BigQuery {
         Ok(())
     }
 
+    /// `JSON_VALUE(x, '$.a.labels[0]')`: the keys and the index are one
+    /// path (SPEC.md, "JSON key chains", a list index after a chain).
+    fn write_json_path_index(&self, c: &mut Converter, base: F, keys: &[String], index: i64) -> R {
+        if keys.is_empty() {
+            return self.write_json_root_index(c, base, index);
+        }
+        let path = keys
+            .iter()
+            .map(|k| escape_key(k))
+            .collect::<Vec<_>>()
+            .join(".");
+        c.w("JSON_VALUE(");
+        base(c)?;
+        c.w(&format!(", '$.{path}[{index}]')"));
+        Ok(())
+    }
+
     fn write_json_field_access(
         &self,
         c: &mut Converter,

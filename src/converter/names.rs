@@ -158,7 +158,7 @@ fn each_node<'a>(root: &'a IdedExpr, f: &mut dyn FnMut(&'a IdedExpr)) {
 }
 
 /// The operands of `e`.
-fn children(e: &IdedExpr) -> Vec<&IdedExpr> {
+pub(super) fn children(e: &IdedExpr) -> Vec<&IdedExpr> {
     match &e.expr {
         Expr::Select(s) => vec![&s.operand],
         Expr::Call(c) => c.target.as_deref().into_iter().chain(&c.args).collect(),
@@ -187,7 +187,7 @@ fn entries(entries: &[cel::common::ast::IdedEntryExpr]) -> Vec<&IdedExpr> {
 }
 
 /// The operands of `e`, to change.
-fn children_mut(e: &mut IdedExpr) -> Vec<&mut IdedExpr> {
+pub(super) fn children_mut(e: &mut IdedExpr) -> Vec<&mut IdedExpr> {
     match &mut e.expr {
         Expr::Select(s) => vec![&mut *s.operand],
         Expr::Call(c) => c
