@@ -51,7 +51,8 @@ fn write_key_operand(c: &mut Converter, elem: F) -> R {
     Ok(())
 }
 
-/// Whether `s` is one string literal (`'a''b'`) or a placeholder (`$1`).
+/// Whether `s` is one string literal (`'a''b'`) or a placeholder (`$1`):
+/// a number after `->` would index a list.
 fn is_literal_or_placeholder(s: &str) -> bool {
     if let Some(digits) = s.strip_prefix('$') {
         return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
@@ -464,7 +465,7 @@ impl SqlDialect for Postgres {
 
     /// `CAST(i AS INTEGER)`: `->` of `jsonb` takes an int4, and `jsonb ->
     /// bigint` does not exist.
-    fn write_int_list_index(&self, c: &mut Converter, index: F) -> R {
+    fn write_int_list_index(&self, c: &mut Converter, index: F, _cast: bool) -> R {
         c.w("CASE WHEN ");
         index(c)?;
         c.w(" BETWEEN 0 AND 2147483647 THEN CAST(");

@@ -152,8 +152,12 @@ impl Converter {
     pub(crate) fn write_computed_index(&mut self, index: &IdedExpr) -> R {
         self.deeper(|c| {
             let d = c.d;
-            if c.is_json_text_access(index) {
+            // A value read from JSON, its declared type int or none: read
+            // as a JSON number, checked and cast, not as the text `->>`
+            // gives or a FLOAT64 (SPEC.md, "An index into a JSON list").
+            if c.is_json_text_access(index) || c.is_json_key_read(index) {
                 let (base, keys, is_jsonb) = c.json_value_path(index);
+                c.check_chain_steps(keys.len())?;
                 c.validate_steps(&keys)?;
                 if keys.is_empty() || crate::path::reads_nothing(&keys) {
                     return Err(Error::UnsupportedDialectFeature(format!(
@@ -177,8 +181,32 @@ impl Converter {
                     d.display_name()
                 )));
             }
-            d.write_int_list_index(c, &mut |c: &mut Converter| c.visit(index))
+            // An int computed from a JSON number (`m.one + 1`) is a number of
+            // the dialect's JSON number type, a FLOAT64 or a DOUBLE: it is
+            // cast to an int once bounded.
+            let from_json = c.reads_json_number(index);
+            d.write_int_list_index(c, &mut |c: &mut Converter| c.visit(index), from_json)
         })
+    }
+
+    /// Whether `e` is a key read from JSON, one or more keys of a JSON
+    /// variable or column, whatever its declared type; an element read at
+    /// a list index has its own path and is not.
+    fn is_json_key_read(&self, e: &IdedExpr) -> bool {
+        (self.json_access_steps(e) > 0 || self.is_json_number_access(e))
+            && self.json_list_index_source(e).is_none()
+            && is_json_step(e)
+    }
+
+    /// Whether any value below `e` is read from JSON.
+    fn reads_json_number(&self, e: &IdedExpr) -> bool {
+        let mut found = false;
+        ast::walk(e, &mut |x| {
+            if !found && self.is_json_value(x) {
+                found = true;
+            }
+        });
+        found
     }
 
     /// Whether the JSON value at the root of a chain is `jsonb` on
@@ -1012,6 +1040,19 @@ impl Converter {
             return Ok(false);
         };
         let d = self.d;
+        // The element of a comprehension over a JSON list itself: SQLite
+        // reads its type from `json_each`'s `type`, and Spark, which reads
+        // the elements as `ARRAY<STRING>` and so a string holding JSON text
+        // as the value it holds, refuses, as it refuses `has()` of a key of
+        // one (SPEC.md, "has() on BigQuery and Spark").
+        let element = ast::ident(root_node)
+            .filter(|r| parts.is_empty() && self.json_element_vars.contains_key(*r));
+        if element.is_some() && !d.json_has_on_loop_element() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "membership in an element of a JSON list is not supported by {}",
+                d.display_name()
+            )));
+        }
         // Each step is one below the value, itself one below the `in`, as
         // where the value is visited.
         self.check_chain_steps(parts.len().saturating_add(1))?;
@@ -1079,6 +1120,7 @@ impl Converter {
         self.deeper(|c| {
             d.write_dyn_membership(
                 c,
+                element,
                 object_only,
                 top,
                 is_jsonb,

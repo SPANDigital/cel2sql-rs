@@ -4217,3 +4217,152 @@ fn computed_and_bad_json_list_indexes() {
     );
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// Membership in the element of a comprehension over a JSON list itself:
+/// the element is JSON, not text, and the membership is the `CASE` on its
+/// JSON type; SQLite reads the element's type from `json_each`'s `type`, as
+/// `json_type(r.value)` would parse a string element's text; Spark, whose
+/// elements are `ARRAY<STRING>`, refuses. A path below the element keeps
+/// its form (`key_chains/loop_tree_in_field_field`).
+#[test]
+fn membership_in_a_json_loop_element_itself() {
+    let opts = |dialect| Options::new().dialect(dialect).json_variable("tree", None);
+    let cel = r#"tree.rows.exists(r, "q" in r)"#;
+    assert_eq!(
+        convert(cel, &opts(Dialect::PostgreSql)).unwrap(),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r WHERE CASE jsonb_typeof(r) WHEN 'array' THEN 'q' = ANY(ARRAY(SELECT jsonb_array_elements_text(r))) WHEN 'object' THEN r->'q' IS NOT NULL END)"
+    );
+    assert_eq!(
+        convert(cel, &opts(Dialect::Sqlite)).unwrap(),
+        "EXISTS (SELECT 1 FROM json_each(json_extract(tree, '$.rows')) AS r WHERE CASE r.type WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE value = 'q') WHEN 'object' THEN EXISTS (SELECT 1 FROM json_each(r.value) WHERE key = 'q') END)"
+    );
+    assert!(
+        convert(
+            r#"tree.rows.exists(r, has(r.a) || "a" in r)"#,
+            &opts(Dialect::Sqlite)
+        )
+        .unwrap()
+        .contains("OR CASE r.type WHEN 'array'")
+    );
+    assert!(matches!(
+        convert(cel, &opts(Dialect::Spark)),
+        Err(Error::UnsupportedDialectFeature(_))
+    ));
+    assert!(convert(
+        r#"tree.rows.exists(r, "q" in r.a.labels)"#,
+        &opts(Dialect::Spark)
+    )
+    .unwrap()
+    .starts_with("exists(from_json(get_json_object(tree, '$.rows'), 'ARRAY<STRING>'), r -> CASE WHEN from_json(r, "));
+}
+
+/// A value sought that names a bare `key` or `value` column is compared
+/// outside the `json_each` subquery, where those names are `json_each`'s
+/// own; a value that names no such column keeps the suite's form.
+#[test]
+fn a_sought_key_or_value_column_is_not_captured_by_json_each() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .json_variable("page", Some("string"))
+            .variables(["key", "value", "name"])
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    assert_eq!(
+        at(Dialect::Sqlite, "key in page"),
+        "CASE WHEN json_type(page) = 'object' THEN key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL) END"
+    );
+    assert_eq!(
+        at(Dialect::Sqlite, "value in tree.a"),
+        "CASE json_type(tree, '$.a') WHEN 'array' THEN value IN (SELECT value FROM json_each(json_extract(tree, '$.a')) WHERE value IS NOT NULL) WHEN 'object' THEN value IN (SELECT key FROM json_each(json_extract(tree, '$.a')) WHERE key IS NOT NULL) END"
+    );
+    assert_eq!(
+        at(Dialect::DuckDb, "value in tree.a"),
+        "CASE json_type(tree->'a') WHEN 'ARRAY' THEN value IN (SELECT json_extract_string(value, '$') FROM json_each(tree->'a') WHERE json_extract_string(value, '$') IS NOT NULL) WHEN 'OBJECT' THEN list_contains(json_keys(tree->'a'), value) END"
+    );
+    assert_eq!(
+        at(Dialect::Sqlite, "name in page"),
+        "CASE WHEN json_type(page) = 'object' THEN EXISTS (SELECT 1 FROM json_each(page) WHERE key = name) END"
+    );
+    // Bound values stay in the order they are written.
+    let got = convert_parameterized(r#"(key + "x") in tree.a"#, &opts(Dialect::Sqlite)).unwrap();
+    assert_eq!(got.params.len(), 2, "{}", got.sql);
+}
+
+/// SPEC.md, "Limits", "Steps of a chain": a computed index counts its own
+/// levels from where its step is, and every index is a step, whatever its
+/// kind, under `has()` too.
+#[test]
+fn computed_and_uint_indexes_count_toward_the_depth_limit() {
+    let options = Options::new().json_variable("tree", None);
+    let cel = format!(r#"tree.rows[tree.n{}].b == "x""#, ".a".repeat(110));
+    assert!(matches!(
+        convert(&cel, &options),
+        Err(Error::LimitExceeded(_))
+    ));
+    let small = Options::new().json_variable("tree", None).max_depth(3);
+    for cel in [
+        "has(tree.a.b[1u].c)",
+        "has(tree.a.b[1.0].c)",
+        "has(tree.a.b[-1].c)",
+        "has(tree.a.b[tree.n].c)",
+    ] {
+        assert!(
+            matches!(convert(cel, &small), Err(Error::LimitExceeded(_))),
+            "{cel}"
+        );
+    }
+    assert!(
+        convert(
+            "has(tree.a.b[1u].c)",
+            &Options::new().json_variable("tree", None)
+        )
+        .is_ok()
+    );
+}
+
+/// An index read from a JSON value whose type is declared int is read as a
+/// JSON number, checked and cast, as a `dyn` one is; an int computed from
+/// one is cast once bounded. BigQuery's `SAFE_OFFSET` takes an INT64, and
+/// Spark's path `$.labels[1.0]` reads nothing.
+#[test]
+fn a_typed_json_index_is_read_as_a_json_number() {
+    let opts = |dialect| {
+        Options::new()
+            .dialect(dialect)
+            .json_variable("tree", None)
+            .json_variable("string_int_map", Some("int"))
+    };
+    let at = |dialect, cel: &str| convert(cel, &opts(dialect)).unwrap();
+    assert_eq!(
+        at(
+            Dialect::BigQuery,
+            r#"tree.labels[string_int_map.one] == "x""#
+        ),
+        "JSON_VALUE(JSON_QUERY_ARRAY(tree, '$.labels')[SAFE_OFFSET(CASE WHEN JSON_TYPE(JSON_QUERY(string_int_map, '$.one')) = 'number' THEN CASE WHEN CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) BETWEEN 0 AND 2147483647 AND CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) = FLOOR(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64)) THEN CAST(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) AS INT64) END END)]) = 'x'"
+    );
+    assert!(
+        at(Dialect::Spark, r#"tree.labels[string_int_map.one] == "x""#)
+            .contains("from_json(string_int_map, 'STRUCT<`one`: DOUBLE>').`one` AS INT)")
+    );
+    assert!(
+        at(
+            Dialect::BigQuery,
+            r#"tree.labels[string_int_map.one + 1] == "x""#
+        )
+        .contains(
+            "THEN CAST(CAST(JSON_VALUE(string_int_map, '$.one') AS FLOAT64) + 1 AS INT64) END"
+        )
+    );
+    // An int that reads no JSON keeps the suite's form.
+    let t = Options::new()
+        .dialect(Dialect::BigQuery)
+        .json_variable("tree", None)
+        .schema("t", Schema::new(vec![FieldSchema::new("age", "bigint")]));
+    assert!(
+        convert(r#"tree.rows[t.age].a == "x""#, &t)
+            .unwrap()
+            .contains("SAFE_OFFSET(CASE WHEN t.age BETWEEN 0 AND 2147483647 THEN t.age END)")
+    );
+}

@@ -6,6 +6,14 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- Every step of a chain counts toward the depth limit, a uint, double,
+  computed or reads-nothing index included, and a computed index counts its
+  own levels from where its step is: `has(tree.a.b[1u].c)` passed
+  `max_depth(3)`, and an index of 110 keys converted under the default
+  limit of 100.
+
 ### Changed
 
 - The conformance suite is v0.34.0 (850 cases); every case passes on all
@@ -55,6 +63,26 @@ follows [Semantic Versioning](https://semver.org/).
 - Spark's `from_json` whose outermost field is `_corrupt_record` names the
   corrupt-record column `-` (`map('columnNameOfCorruptRecord', '-')`), as
   `from_json` refuses that field otherwise.
+- Membership in the element of a comprehension over a JSON list itself
+  (`tree.rows.exists(r, "q" in r)`) reads the element as JSON and takes the
+  `CASE` on its JSON type; it read the element as text
+  (`jsonb_array_elements_text`, `'q' = ANY(r)`). SQLite tests the element's
+  type by `json_each`'s `type` column, since `json_type(r.value)` reparses a
+  string element: a plain string aborted the query (`malformed JSON`) and a
+  string holding an object's JSON matched. Spark refuses it with
+  `unsupported-dialect-feature`, as it refuses `has()` of a key of one. A
+  path below the element keeps its form.
+- A value sought that names a bare column of `json_each`'s (`key`, `value`,
+  ...), as `key in page` does with an outer column `key`, is compared
+  outside the `json_each` subquery on SQLite and DuckDB
+  (`key IN (SELECT key FROM json_each(page) WHERE key IS NOT NULL)`); inside
+  it, `WHERE key = key` read `json_each`'s own column and matched every
+  non-empty object.
+- An index read from a JSON value whose type is declared int
+  (`tree.labels[string_int_map.one]`) is read as a JSON number, checked and
+  cast, as a `dyn` one is; an int computed from a JSON number is cast to an
+  int once bounded. BigQuery's `SAFE_OFFSET` got a FLOAT64, and Spark's path
+  `$.labels[1.0]` read nothing.
 - Some OpenSearch refusals carry a new message (same error kind):
   membership in a JSON value, `has()` and `size()` after a list index.
 

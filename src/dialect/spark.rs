@@ -556,6 +556,7 @@ impl SqlDialect for Spark {
     fn write_dyn_membership(
         &self,
         c: &mut Converter,
+        _element: Option<&str>,
         object_only: bool,
         top: bool,
         _is_jsonb: bool,

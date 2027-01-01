@@ -498,13 +498,15 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    /// `r.type`, `'array'` or `'object'` for a list or an object element.
+    fn write_json_element_type(&self, c: &mut Converter, iter_var: &str) -> Result<bool, Error> {
+        c.w(iter_var);
+        c.w(".type");
+        Ok(true)
+    }
+
     fn write_json_key_membership(&self, c: &mut Converter, elem: F, value: F) -> R {
-        c.w("EXISTS (SELECT 1 FROM json_each(");
-        value(c)?;
-        c.w(") WHERE key = ");
-        elem(c)?;
-        c.w(")");
-        Ok(())
+        write_json_each_membership(c, "key", elem, value)
     }
 
     fn write_json_array_membership(
@@ -518,12 +520,7 @@ impl SqlDialect for Sqlite {
     }
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
-        c.w("EXISTS (SELECT 1 FROM json_each(");
-        array(c)?;
-        c.w(") WHERE value = ");
-        elem(c)?;
-        c.w(")");
-        Ok(())
+        write_json_each_membership(c, "value", elem, array)
     }
 
     fn duration_resolution_ns(&self) -> i128 {
@@ -776,6 +773,28 @@ impl SqlDialect for Sqlite {
     fn supports_jsonb(&self) -> bool {
         false
     }
+}
+
+/// Whether `elem` is a `column` (`key` or `value`) of `json_each(json)`:
+/// `EXISTS (SELECT 1 FROM json_each(X) WHERE value = 'q')`. A value that
+/// names a bare column of `json_each`'s names (`key`, `value`, ...), which
+/// in the subquery would be `json_each`'s own, is compared outside it:
+/// `key IN (SELECT value FROM json_each(X) WHERE value IS NOT NULL)`. The
+/// NULL of a JSON null element is left out, so a value not found is false.
+fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
+    if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
+        c.w("EXISTS (SELECT 1 FROM json_each(");
+        json(c)?;
+        c.w(&format!(") WHERE {column} = "));
+        elem(c)?;
+        c.w(")");
+        return Ok(());
+    }
+    elem(c)?;
+    c.w(&format!(" IN (SELECT {column} FROM json_each("));
+    json(c)?;
+    c.w(&format!(") WHERE {column} IS NOT NULL)"));
+    Ok(())
 }
 
 /// `f` (an open call), `base`, then the path of `keys`: `json_type(x,

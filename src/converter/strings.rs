@@ -813,7 +813,9 @@ impl Converter {
         root: Option<&str>,
     ) -> R {
         let d = self.d;
-        // Each step is checked before anything is written.
+        // Each step is checked before anything is written, and counts toward
+        // the depth limit, as under the other emitters.
+        self.check_chain_steps(keys.len())?;
         self.validate_steps(keys)?;
         let element = root.filter(|r| self.json_element_vars.contains_key(*r));
         if element.is_some() && !d.json_has_on_loop_element() {

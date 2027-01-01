@@ -449,11 +449,22 @@ impl SqlDialect for DuckDb {
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         // json_each's value is JSON; a string compared with it is cast to JSON
         // and fails to parse. Compare the element as text.
-        c.w("EXISTS (SELECT 1 FROM json_each(");
-        array(c)?;
-        c.w(") WHERE json_extract_string(value, '$') = ");
+        // A value that names a bare column of json_each's names (`key`,
+        // `value`, ...) is compared outside the subquery, where it is not
+        // json_each's own; a JSON null element is left out, so a value not
+        // found is false.
+        if !c.writes_bare_column(&mut *elem, crate::util::JSON_EACH_COLUMNS)? {
+            c.w("EXISTS (SELECT 1 FROM json_each(");
+            array(c)?;
+            c.w(") WHERE json_extract_string(value, '$') = ");
+            elem(c)?;
+            c.w(")");
+            return Ok(());
+        }
         elem(c)?;
-        c.w(")");
+        c.w(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
+        array(c)?;
+        c.w(") WHERE json_extract_string(value, '$') IS NOT NULL)");
         Ok(())
     }
 

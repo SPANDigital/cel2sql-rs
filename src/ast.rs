@@ -342,6 +342,66 @@ pub(crate) fn is_empty_list(e: &IdedExpr) -> bool {
     matches!(comprehension(e), Some(c) if c.kind.gives_list() && is_empty_list(c.range))
 }
 
+/// The expressions directly below `e`.
+fn children(e: &IdedExpr) -> Vec<&IdedExpr> {
+    match &e.expr {
+        Expr::Call(c) => c
+            .target
+            .as_deref()
+            .into_iter()
+            .chain(c.args.iter())
+            .collect(),
+        Expr::Comprehension(c) => {
+            let v: Vec<&IdedExpr> = vec![
+                &c.iter_range,
+                &c.accu_init,
+                &c.loop_cond,
+                &c.loop_step,
+                &c.result,
+            ];
+            v
+        }
+        Expr::List(l) => l.elements.iter().collect(),
+        Expr::Map(m) => m
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.expr {
+                cel::common::ast::EntryExpr::MapEntry(me) => Some([&me.key, &me.value]),
+                _ => None,
+            })
+            .flatten()
+            .collect(),
+        Expr::Struct(s) => s
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.expr {
+                cel::common::ast::EntryExpr::StructField(sf) => Some(&sf.value),
+                _ => None,
+            })
+            .collect(),
+        Expr::Select(s) => vec![&s.operand],
+        _ => Vec::new(),
+    }
+}
+
+/// The number of levels of `e`, one for a leaf, counted only up to
+/// `limit + 1`: without recursion, and stopping below that depth, so a deep
+/// expression is measured in time linear in what is looked at.
+pub(crate) fn height_capped(e: &IdedExpr, limit: usize) -> usize {
+    let mut max = 0;
+    let mut stack = vec![(e, 1usize)];
+    while let Some((x, d)) = stack.pop() {
+        max = max.max(d);
+        if max > limit {
+            break;
+        }
+        for child in children(x) {
+            stack.push((child, d + 1));
+        }
+    }
+    max
+}
+
 /// Calls `f` on `e` and every expression below it.
 pub(crate) fn walk(e: &IdedExpr, f: &mut dyn FnMut(&IdedExpr)) {
     f(e);

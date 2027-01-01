@@ -353,6 +353,29 @@ impl Converter {
         self.out.split_off(start)
     }
 
+    /// Whether what `f` writes names one of `columns` as a bare column
+    /// ([`util::names_bare_column`]); what it wrote, and the values it
+    /// bound, are taken back.
+    pub(crate) fn writes_bare_column(
+        &mut self,
+        f: &mut dyn FnMut(&mut Converter) -> R,
+        columns: &[&str],
+    ) -> Result<bool, Error> {
+        let mark = (
+            self.out.len(),
+            self.params.len(),
+            self.param_count,
+            self.param_text_length,
+        );
+        f(self)?;
+        let found = util::names_bare_column(&self.out[mark.0..], columns);
+        self.out.truncate(mark.0);
+        self.params.truncate(mark.1);
+        self.param_count = mark.2;
+        self.param_text_length = mark.3;
+        Ok(found)
+    }
+
     fn check_limits(&self) -> R {
         if self.depth > self.opts.max_depth {
             return Err(Error::LimitExceeded(format!(
@@ -375,15 +398,36 @@ impl Converter {
     /// "Limits", "Steps of a chain"). The walk stops as soon as the limit is
     /// passed.
     fn check_chain_depth(&self, e: &IdedExpr) -> R {
+        let exceeded = || {
+            Err(Error::LimitExceeded(format!(
+                "depth exceeds limit {}: a chain of fields and indexes",
+                self.opts.max_depth
+            )))
+        };
         let mut depth = self.depth;
         let mut cur = e;
-        while let Some(operand) = key_chains::step_operand(cur) {
+        loop {
+            // Every field and every index is a step, whatever the index: a
+            // uint, a double, a computed one, one that reads nothing. A
+            // computed index is written where its step is, so its own
+            // levels count from there (SPEC.md, "Limits", "Steps of a
+            // chain").
+            let operand = match &cur.expr {
+                cel::common::ast::Expr::Select(s) => &*s.operand,
+                _ => match ast::binary(cur, op::INDEX) {
+                    Some((obj, index)) => {
+                        let room = self.opts.max_depth.saturating_sub(depth);
+                        if ast::literal(index).is_none() && ast::height_capped(index, room) > room {
+                            return exceeded();
+                        }
+                        obj
+                    }
+                    None => break,
+                },
+            };
             depth += 1;
             if depth > self.opts.max_depth {
-                return Err(Error::LimitExceeded(format!(
-                    "depth exceeds limit {}: a chain of fields and indexes",
-                    self.opts.max_depth
-                )));
+                return exceeded();
             }
             cur = operand;
         }

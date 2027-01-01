@@ -767,12 +767,19 @@ pub(crate) trait SqlDialect: Sync {
     }
 
     /// The int `K` of a list index whose CEL type is int: `CASE WHEN i
-    /// BETWEEN 0 AND 2147483647 THEN i END`.
-    fn write_int_list_index(&self, c: &mut Converter, index: F) -> R {
+    /// BETWEEN 0 AND 2147483647 THEN i END`; with `cast`, an int computed
+    /// from a JSON number, `CAST(i AS <int>)` in the `THEN`.
+    fn write_int_list_index(&self, c: &mut Converter, index: F, cast: bool) -> R {
         c.w("CASE WHEN ");
         index(c)?;
         c.w(" BETWEEN 0 AND 2147483647 THEN ");
-        index(c)?;
+        if cast {
+            c.w("CAST(");
+            index(c)?;
+            c.w(&format!(" AS {})", self.list_index_int_type()));
+        } else {
+            index(c)?;
+        }
         c.w(" END");
         Ok(())
     }
@@ -857,11 +864,13 @@ pub(crate) trait SqlDialect: Sync {
     /// an array, the test of the keys for an object, and NULL for anything
     /// else, where CEL fails. With `object_only`, a `map` value held in
     /// JSON: the object branch alone. `value` writes `X` as JSON, the value
-    /// at `keys` in `base`.
+    /// at `keys` in `base`. `element` names the iteration variable where `X`
+    /// is the element of a comprehension over a JSON list itself.
     #[allow(clippy::too_many_arguments)]
     fn write_dyn_membership(
         &self,
         c: &mut Converter,
+        element: Option<&str>,
         object_only: bool,
         _top: bool,
         is_jsonb: bool,
@@ -874,16 +883,24 @@ pub(crate) trait SqlDialect: Sync {
         let Some((array, object)) = self.json_type_names() else {
             return Err(unsupported("membership in a JSON value", self.as_dyn()));
         };
+        let mut type_of = |c: &mut Converter| -> R {
+            if let Some(var) = element {
+                if self.write_json_element_type(c, var)? {
+                    return Ok(());
+                }
+            }
+            self.write_json_type_of(c, is_jsonb, &mut *base, keys, &mut *value)
+        };
         if object_only {
             c.w("CASE WHEN ");
-            self.write_json_type_of(c, is_jsonb, base, keys, &mut *value)?;
+            type_of(c)?;
             c.w(&format!(" = '{object}' THEN "));
             self.write_json_key_membership(c, elem, value)?;
             c.w(" END");
             return Ok(());
         }
         c.w("CASE ");
-        self.write_json_type_of(c, is_jsonb, base, keys, &mut *value)?;
+        type_of(c)?;
         c.w(&format!(" WHEN '{array}' THEN "));
         list(c)?;
         c.w(&format!(" WHEN '{object}' THEN "));
@@ -924,6 +941,16 @@ pub(crate) trait SqlDialect: Sync {
         value(c)?;
         c.w(")");
         Ok(())
+    }
+
+    /// Writes the JSON type of the element of a comprehension over a JSON
+    /// list bound to `iter_var`, named as [`SqlDialect::json_type_names`]
+    /// names them, and returns true; false, with nothing written, where the
+    /// element's type is read from its value. SQLite's `json_each` gives a
+    /// string element holding JSON text in `value` as that text, which
+    /// `json_type` would parse, so it reads the `type` column.
+    fn write_json_element_type(&self, _c: &mut Converter, _iter_var: &str) -> Result<bool, Error> {
+        Ok(false)
     }
 
     /// Whether the JSON object `value` writes has the key `elem`, a value
