@@ -6,6 +6,42 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Conformance suite v0.35.0.
+
+### Security
+
+- The columns of a loop source have private names, so a loop column can no
+  longer capture an outer column of the same name: SQLite's `json_each`
+  columns are read through `(SELECT value AS "$value", type AS "$type"
+  FROM json_each(X))`, MySQL's `JSON_TABLE` column is `` `$value` ``, and
+  PostgreSQL names the column `AS r(r)`. `tree.rows.exists(r, key in r)` on
+  SQLite read `json_each`'s `key`, not the outer column. Where the argument
+  of `json_each` reads an unqualified column named like one of its columns,
+  SQLite writes `(SELECT X AS "$json"), json_each("$json")`; this is decided
+  from the AST, and `$` cannot appear in a CEL name or column alias.
+
+### Changed
+
+- A NULL column sought in a JSON list holding a JSON null is found
+  (`null in [null]`): MySQL's v0.34 `COALESCE(v MEMBER OF(X), ...)` list
+  form is reverted to `JSON_OVERLAPS(JSON_ARRAY(v), X)`. A column or a number
+  sought in a `dyn` list is compared type-exactly (PostgreSQL
+  `X @> jsonb_build_array(v)`, SQLite `"$type" IN (...)`, DuckDB and
+  BigQuery a `CASE` on each element's JSON type); a NULL column sought in an
+  object is FALSE (below the top `CASE WHEN v IS NULL THEN FALSE ...`), and
+  a number sought in an object is FALSE. A value sought that may fail stays
+  NULL in a map: PostgreSQL, SQLite and BigQuery add `v IS NOT NULL` to the
+  guard. Spark refuses a column or a number sought in a `dyn` value.
+- A loop element of an untyped JSON list compared with a value is guarded
+  by its JSON type: `r == 1` is false, not a cast error, where the element
+  is a string or an object. Spark refuses these comparisons.
+- Computed indexes: `double(i)` and `dyn(i)` indexes, and an index read
+  through another computed index (`tree.grid[0][tree.ix[tree.n]]`), convert;
+  a list under `size()`, `in` and loops at a computed index is read as JSON
+  on MySQL; `has()` through an index that reads nothing keeps its guard.
+- A negative or overflowing literal index into a native list column is a
+  NULL read, not an `invalid-arguments` error (OpenSearch refuses).
+
 ## [0.19.0] - 2027-01-01
 
 ### Security
