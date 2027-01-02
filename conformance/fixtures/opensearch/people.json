@@ -48,6 +48,17 @@
       "id": {
         "type": "long"
       },
+      "key": {
+        "type": "object",
+        "properties": {
+          "e": {
+            "type": "keyword"
+          },
+          "k": {
+            "type": "keyword"
+          }
+        }
+      },
       "labels": {
         "type": "keyword"
       },
@@ -73,6 +84,9 @@
         "type": "keyword"
       },
       "matrix": {
+        "type": "keyword"
+      },
+      "mixed": {
         "type": "keyword"
       },
       "name": {
@@ -170,6 +184,9 @@
       "tags": {
         "type": "keyword"
       },
+      "token": {
+        "type": "keyword"
+      },
       "tree": {
         "type": "object",
         "properties": {
@@ -214,6 +231,9 @@
           "grid": {
             "type": "keyword"
           },
+          "ix": {
+            "type": "double"
+          },
           "labels": {
             "type": "keyword"
           },
@@ -246,6 +266,9 @@
       },
       "updated_at": {
         "type": "date"
+      },
+      "value": {
+        "type": "keyword"
       }
     }
   },

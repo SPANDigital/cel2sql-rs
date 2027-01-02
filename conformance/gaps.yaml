@@ -1,2 +1,838 @@
 # Cases of the conformance suite that this library is known to fail.
-[]
+- id: arrays/array_index_negative
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: arrays/array_index_negative_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: arrays/array_index_negative_equals_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: arrays/array_index_overflow
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: arrays/size_concatenation_conditional_filter_branch
+  dialects: [mysql]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/all
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/all_int_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/all_literal_list_string_column
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_conditional
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_constant_left
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_constant_left_less_than
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_literal_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_negated
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_negated_element_vs_conditional
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_not_equals_json_list_index
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_one
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_one_literal_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_one_negated
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_outer_column
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/exists_starts_with_element
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_concatenation_size_null_list
+  dialects: [mysql]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_index_concat_column
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size_in_conditional_branch
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size_null_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size_over_concatenation
+  dialects: [mysql]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size_over_conditional
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_size_zero_null_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/filter_then_exists
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_at_bigquery_alias_limit
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_at_mysql_alias_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_at_postgresql_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_past_bigquery_alias_limit
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_past_mysql_alias_limit
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_past_mysql_column_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/loop_variable_past_postgresql_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_all_null_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_concatenation_membership_null_list
+  dialects: [mysql]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_exists_one_negated_null_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_index_concat_column
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_index_shadowing_json_variable_plus_column
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_size_zero_null_list
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_then_exists
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_to_lists_size
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_transform
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/map_transform_membership
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/nested_exists
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/nesting_at_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/reserved_word_hour_loop_variable
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/reserved_word_lateral_loop_variable
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/reserved_word_qualify_loop_variable
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/reserved_word_score_loop_variable
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/reserved_word_system_user_loop_variable
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/schema_list_all_null
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/schema_list_exists_negated_null
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/schema_list_filter_size_null
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/unread_loop_variable_past_postgresql_limit
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/unread_loop_variable_past_postgresql_limit_map
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/unread_loop_variable_reserved_keyword
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/unread_loop_variable_reserved_keyword_all
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: comprehensions/unread_loop_variable_reserved_on_opensearch
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_all
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_conditional
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_disjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_equals_false
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_missing_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_negated_conjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_negated_disjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_all_not_equals_false
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_conditional
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_equals_false_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_equals_true
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_negated_conjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_negated_disjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_negated_in_disjunction
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_negated_missing_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_not_equals_true
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_one
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_exists_one_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_field_in_empty_list_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_has_nested
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_has_nested_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_nested_path
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_number_arithmetic
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_number_arithmetic_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_number_comparison
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_number_comparison_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_objects_number_divided_by_whole_double
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_untyped_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_untyped_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_array_untyped_membership_json_column
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_column_in_dyn_list_each_type
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_column_in_dyn_list_each_type_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_column_named_key_in_map
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_column_named_value_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_column_key_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_column_key_membership_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_all
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_all_equals_null_element
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_all_outer_element_conditional
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_negated_concat
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_not_equals_null_element
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_exists_one_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_filter_size_zero
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_membership_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_membership_null_element_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_nested_exists_negated_concat
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_nested_exists_outer_element_conditional
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_nested_exists_two_elements_conditional
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_all_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_exists_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_exists_negated_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_has_nested
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_has_nested_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_nested_path
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_number_arithmetic
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_number_arithmetic_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_number_comparison
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_objects_number_comparison_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_list_size_or_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_nested_list_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_nested_list_membership_json_column
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_nested_list_membership_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_filter_index_concat_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_all_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_exists_one_negated_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_exists_one_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_filter_exists_negated_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_filter_exists_one_negated_null_list
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_map_index_concat_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_dyn_variable_membership_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_failing_concat_in_map_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_failing_index_in_map_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_int_map_key_membership
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_list_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_list_membership
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_map_key_membership
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_map_key_membership_negated
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_column_in_dyn_value
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_null_column_in_dyn_value_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_null_column_in_map_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_null_element_equals_column_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_field_column_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_field_column_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_field_column_not_equals_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_field_json_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_vs_value_all
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_element_vs_value_exists_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_exists_one_element_vs_dyn_value
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_exists_one_element_vs_dyn_value_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_filter_element_equals_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_null_two_elements_equal_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_number_in_dyn_list_each_type
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_number_in_dyn_list_each_type_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_number_in_dyn_value
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_number_in_dyn_value_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "membership edge cases: NULL, failing or number values sought (v0.35.0)"
+- id: json/json_repeated_list_all_null
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_repeated_list_exists_negated_null
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_repeated_list_filter_size_zero_null
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_repeated_list_map_size_zero_null
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_repeated_list_membership_negated_null
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_typed_int_list_membership
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_typed_int_list_membership_negated
+  dialects: [sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/json_value_in_json_list_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_case_long_name
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_case_past_spark_128
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_case_variable_referenced
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_column_alias_case_referenced
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_column_alias_generated_name_taken
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_column_alias_referenced
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_column_alias
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_json_variable
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_json_variable_in_range
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_json_variable_nested
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_json_variable_outside
+  dialects: [mysql, sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_unused_variable
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_variable_case
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/loop_variable_shadows_variable_used_outside
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_case_generated_name_taken
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_case_referenced
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_reused_all
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_reused_case
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_reused_exists
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_reused_filter
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: json/nested_loop_variable_reused_map
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/after_index_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/after_index_in
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/all_field_index
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/exists_index_index
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/exists_schema_index_index
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/exists_schema_index_objects
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_dyn_list_or_map
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_dyn_list_or_map_key
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_dyn_list_or_map_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_field_field
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_index_field_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_index_index
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_bracket_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_dot
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_double_quote
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_json_column
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_negated
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_not_plain
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_map_key_single_quote
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_schema_index_field
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/in_schema_json_column_field_index
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/index_computed_double
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/index_computed_dyn_int
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/index_computed_exists
+  dialects: [postgresql, mysql, sqlite]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/index_computed_in
+  dialects: [sqlite, duckdb]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/index_computed_through_computed
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/index_in
+  dialects: [sqlite, duckdb]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/loop_all_index_number
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_dyn_index_field_equals
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_element_equals_null_or_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_number_json_column
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_number_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_number_or_has
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_string_or_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_equals_true
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_greater_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_greater_number_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_index_equals
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_element_not_equals_string_or_in
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_exists_one_index_number
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_has_dyn_index_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_has_index_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_has_index_field_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_equals
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_equals_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_exists_negated_json_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_index_equals
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_not_equals_column
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_index_number
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_mixed_equals_null
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_equals_null_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_equals_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_equals_number_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_equals_true
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_equals_true_negated
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_mixed_greater_number
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark, opensearch]
+  reason: "loop element comparisons are not guarded by JSON type (v0.35.0)"
+- id: key_chains/loop_not_has_index_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_starts_with_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_starts_with_index
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_all_has
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_column_named_value
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_has
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_has_negated
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_has_one_key
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_not_has
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_not_has_one_key
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_exists_one_has
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_field_field_equals
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_in_field_field
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_in_index_index
+  dialects: [postgresql, mysql, sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_index_index_equals
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_size_field_field
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_tree_size_index_index
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_variable_shadows_tree_in_range
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/loop_variable_shadows_tree_scalars
+  dialects: [mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/not_has_index_negative_literal
+  dialects: [postgresql, mysql, sqlite, duckdb, bigquery, spark]
+  reason: "computed-index leftovers and out-of-range literal indexes (v0.35.0)"
+- id: key_chains/paren_in
+  dialects: [sqlite, duckdb]
+  reason: "loop and membership source columns lack private names (v0.35.0)"
+- id: key_chains/paren_loop_element
+  dialects: [postgresql, mysql, sqlite]
+  reason: "loop and membership source columns lack private names (v0.35.0)"

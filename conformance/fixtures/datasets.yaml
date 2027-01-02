@@ -160,7 +160,35 @@ people:
     # row 8, for two indexes in a row; n is 1, -1, 0.5, 0, 2147483648, the
     # string "0", 1e19 and JSON null on rows 1 to 8, for a computed index.
     # OpenSearch's documents of rows 5 to 8 hold no rows, labels or grid.
+    # From v0.35.0, for a loop element compared with a value of another type
+    # and used as a list (SPEC.md, "JSON key chains", "Loop elements compared
+    # with a value"): rows on row 6 is [{}, [x, y]], on row 7 the list
+    # [1, 5, "1", true] and on row 8 [null]; and ix is [1, 0] on row 1, for an
+    # index read through another computed index.
     tree: jsonb
+    # Two JSON values held in variables of type dyn, named as columns of a
+    # loop source are (SPEC.md, "Columns of a loop source"): key is
+    # {k: title, e: a}, {k: nope, e: b}, {k: qualify, e: a} and
+    # {k: title, e: a} on rows 1, 2, 3 and 7; value is [q, z], [z],
+    # {q: x}, {q: x}, [x] and [null, x] on rows 1, 2, 3, 7, 8 and 29, the last
+    # three where mark is NULL, for a NULL column sought in a JSON value
+    # (SPEC.md, "JSON lists", "Membership in a dyn value"). NULL elsewhere.
+    # key is a reserved word of MySQL, whose DDL leaves the column out
+    # (SPEC.md, "Reserved words"). OpenSearch's documents of rows 3 and 7 hold
+    # no value, which is an object there and a list on the other rows.
+    key: jsonb
+    value: jsonb
+    # A string column and a dyn JSON list of one element of each JSON type,
+    # for a column or a number sought where the text of an element is the
+    # text of the value sought (SPEC.md, "JSON lists", "A value sought that is
+    # not a string literal"): token is "1", "{}", "true", "1.0" and "1" on
+    # rows 1 to 5, and mixed is [1], [{}], [true], [1.0], ["1"] and [null] on
+    # rows 1 to 6, 1.0 written with its decimal point in every DDL; also for
+    # loop elements compared with a value (SPEC.md, "JSON key chains"). NULL
+    # elsewhere. OpenSearch's documents hold no mixed, whose
+    # elements have no one mapping.
+    token: string
+    mixed: jsonb
   rows:
     # `data` is set on rows 1, 2, 3 and 22 only: two bytes that are not UTF-8,
     # no bytes, four ASCII bytes, and three characters in four bytes.
@@ -178,7 +206,8 @@ people:
         len300_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 1,
         len301_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 1,
         tree: { a: { b: x, n: 5, labels: [p, q], c: { d: deep } }, rows: [{ a: { b: r, n: 3, labels: [q] } }],
-          cells: [{ a: { b: r } }], labels: [x, y], n: 1, grid: [[a, b], [c]] } }
+          cells: [{ a: { b: r } }], labels: [x, y], n: 1, grid: [[a, b], [c]], ix: [1, 0] },
+        key: { k: title, e: a }, value: [q, z], token: "1", mixed: [1], opensearch: { mixed: null } }
     - { id: 2, name: Bob, age: 17, adult: false, height: 1.8, salary: 0.0, active: false, null_var: present,
         created_at: "2024-01-01T00:30:00Z", data: "", string_list: [], tags: [dev], scores: [55],
         page: { update: now, select: "yes", score: high, qualify: top }, string_int_map: {},
@@ -192,7 +221,8 @@ people:
         len300_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 2,
         len301_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 2,
         tree: { a: { b: y, n: 12, labels: [], c: { d: null } }, rows: [{ a: { b: s, n: 8, labels: [] } }, { a: { b: r } }],
-          cells: [{ a: { n: 1 } }], labels: [], n: -1, grid: [[d]] } }
+          cells: [{ a: { n: 1 } }], labels: [], n: -1, grid: [[d]] },
+        key: { k: nope, e: b }, value: [z], token: "{}", mixed: [{}], opensearch: { mixed: null } }
     - { id: 3, name: Carol, age: 45, adult: true, height: 1.7, salary: 120000.0, active: true, null_var: null,
         created_at: "2023-12-31T23:30:00Z", data: "74657374", string_list: [unique], tags: [], scores: [],
         page: { title: about, select: "no", qualify: low }, string_int_map: { one: 1, two: 2 },
@@ -205,7 +235,8 @@ people:
         len65_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 3,
         len300_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 3,
         len301_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx: 3,
-        tree: { a: { b: null, n: 1, labels: [q], c: {} }, rows: [{ a: { b: null, labels: [p] } }], labels: [null, x], n: 0.5 } }
+        tree: { a: { b: null, n: 1, labels: [q], c: {} }, rows: [{ a: { b: null, labels: [p] } }], labels: [null, x], n: 0.5 },
+        key: { k: qualify, e: a }, value: { q: x }, token: "true", mixed: [true], opensearch: { value: null, mixed: null } }
     # The rows below exist for the escaping cases. Row 4's name ends a quoted
     # literal early on any database that treats a backslash as an escape
     # character, unless the backslash itself is escaped.
@@ -213,19 +244,20 @@ people:
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
         doc: { other: [x] }, mark: "a{x}", updated_at: "2024-05-01T08:00:07.123Z",
         string_uint_map: { big: 9223372036854775808 }, nums_doc: { other: [1] }, slots: [y],
-        tree: { a: { n: 20, c: { d: deep } }, rows: [{ a: { n: 1 } }], n: 0 } }
+        tree: { a: { n: 20, c: { d: deep } }, rows: [{ a: { n: 1 } }], n: 0 }, token: "1.0", mixed: [1.0], opensearch: { mixed: null } }
     - { id: 5, name: "123", age: 21, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
-        mark: "[b]", tree: { z: 1, n: 2147483648, rows: ['{}', '{"a":{}}'] }, opensearch: { tree: { z: 1, n: 2147483648 } } }
+        mark: "[b]", tree: { z: 1, n: 2147483648, rows: ['{}', '{"a":{}}'] }, token: "1", mixed: ["1"], opensearch: { tree: { z: 1, n: 2147483648 }, mixed: null } }
     - { id: 6, name: ddd, age: 22, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
-        mark: "a{2,x}", tree: { a: 5, cells: { a: { b: r } }, labels: '["x"]', n: "0", rows: [{}] }, opensearch: { tree: {} } }
+        mark: "a{2,x}", tree: { a: 5, cells: { a: { b: r } }, labels: '["x"]', n: "0", rows: [{}, [x, y]] }, mixed: [null], opensearch: { tree: {}, mixed: null } }
     - { id: 7, name: "50%_off", age: 23, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
-        tree: { a: '{"b":null}', cells: { "0": { a: { b: r } } }, labels: { "0": x, "a.b": x, "a\"b": x, "a'b": x, "[0]": x }, n: 1.0e+19, grid: { "0": [b] } }, opensearch: { tree: {} } }
+        tree: { a: '{"b":null}', cells: { "0": { a: { b: r } } }, labels: { "0": x, "a.b": x, "a\"b": x, "a'b": x, "[0]": x }, n: 1.0e+19, grid: { "0": [b] }, rows: [1, 5, "1", true] },
+        key: { k: title, e: a }, value: { q: x }, opensearch: { tree: {}, value: null } }
     - { id: 8, name: "it's", age: 24, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
-        tree: { a: null, cells: [{ a: { b: null } }, 5], labels: x, n: null, grid: b }, opensearch: { tree: { a: null } } }
+        tree: { a: null, cells: [{ a: { b: null } }, 5], labels: x, n: null, grid: b, rows: [null] }, value: [x], opensearch: { tree: { a: null } } }
     - { id: 9, name: "x' OR 1=1 -- tail", age: 25, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
         created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {},
         tree: [a], opensearch: { tree: null } }
@@ -292,7 +324,7 @@ people:
     # A name and an age that are NULL, which is CEL's null: null == "a" is
     # false and null != "a" true, where SQL's = and != give NULL.
     - { id: 29, age: null, adult: true, height: 1.6, salary: 1.0, active: true, null_var: null,
-        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {} }
+        created_at: "2024-06-01T12:00:00Z", string_list: [], tags: [], scores: [], page: {}, string_int_map: {}, value: [null, x] }
 
 # The table behind the `product` environment, whose one variable is a row of
 # it. `metadata`, `tags`, `items` and `keywords` are JSONB on PostgreSQL, and
