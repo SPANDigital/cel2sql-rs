@@ -6,7 +6,7 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Conformance suite v0.35.0.
+Conformance suite v0.35.1.
 
 ### Security
 
@@ -51,6 +51,9 @@ Conformance suite v0.35.0.
   the same name no longer changes how the outer element is read, and the
   outer element's form is restored after the inner loop; PostgreSQL types
   a bound number in `jsonb_build_array($1::numeric)`.
+- DuckDB tests a value sought that may fail in the guard of a map
+  (`AND v IS NOT NULL`): `list_contains` of a NULL is false in an empty list
+  on DuckDB 2.0.1 (suite v0.35.1).
 
 ## [0.19.0] - 2027-01-01
 

@@ -5984,7 +5984,7 @@
 
 - id: json/json_failing_index_in_map_negated
   note: |-
-    A value sought in a map that fails in CEL where its SQL is NULL: an index past the end of a list (cel-go: "index out of bounds: 999"). The membership must be NULL there, never FALSE, so the negation selects no row CEL fails on. MySQL's MEMBER OF, DuckDB's list_contains and Spark's map_contains_key are NULL for a NULL value sought; IS NOT NULL on PostgreSQL's -> and BigQuery's subscript, and SQLite's EXISTS, are false, and there the guard of the map tests the value sought too: without it PostgreSQL selected every row (16 and 17) (SPEC.md, "JSON lists", "Membership in a dyn value").
+    A value sought in a map that fails in CEL where its SQL is NULL: an index past the end of a list (cel-go: "index out of bounds: 999"). The membership must be NULL there, never FALSE, so the negation selects no row CEL fails on. MySQL's MEMBER OF and Spark's map_contains_key are NULL for a NULL value sought; IS NOT NULL on PostgreSQL's -> and BigQuery's subscript, and SQLite's EXISTS, are false, and DuckDB's list_contains(json_keys(page), NULL) is NULL on 1.4.5, 1.5.6 and 2.0.0 but false on 2.0.1 where the object is empty, so on those four the guard of the map tests the value sought too: without it PostgreSQL selected every row (16 and 17). From v0.35.1 the DuckDB guard tests it (SPEC.md, "JSON lists", "Membership in a dyn value").
   cel: '!(string_list[999] in page)'
   env: default
   requires: [json]
@@ -5996,7 +5996,7 @@
     sqlite: |-
       NOT (CASE WHEN json_type(page) = 'object' AND json_extract(string_list, '$[999]') IS NOT NULL THEN EXISTS (SELECT 1 FROM (SELECT key AS "$key" FROM json_each(page)) WHERE "$key" = json_extract(string_list, '$[999]')) END)
     duckdb: |-
-      NOT (CASE WHEN json_type(page) = 'OBJECT' THEN list_contains(json_keys(page), string_list[1000]) END)
+      NOT (CASE WHEN json_type(page) = 'OBJECT' AND string_list[1000] IS NOT NULL THEN list_contains(json_keys(page), string_list[1000]) END)
     bigquery: |-
       NOT (CASE WHEN JSON_TYPE(page) = 'object' AND string_list[SAFE_OFFSET(999)] IS NOT NULL THEN page[string_list[SAFE_OFFSET(999)]] IS NOT NULL END)
     spark: |-
@@ -6010,7 +6010,7 @@
 
 - id: json/json_failing_concat_in_map_negated
   note: |-
-    A value sought in a map that fails in CEL where its SQL is NULL: a concatenation with a NULL column (cel-go on row 29, whose name is NULL: "no such overload: _+_"). The membership must be NULL there, never FALSE, so the negation selects no row CEL fails on. MySQL's MEMBER OF, DuckDB's list_contains and Spark's map_contains_key are NULL for a NULL value sought; IS NOT NULL on PostgreSQL's -> and BigQuery's subscript, and SQLite's EXISTS, are false, and there the guard of the map tests the value sought too: without it PostgreSQL selected every row (16 and 17) (SPEC.md, "JSON lists", "Membership in a dyn value").
+    A value sought in a map that fails in CEL where its SQL is NULL: a concatenation with a NULL column (cel-go on row 29, whose name is NULL: "no such overload: _+_"). The membership must be NULL there, never FALSE, so the negation selects no row CEL fails on. MySQL's MEMBER OF and Spark's map_contains_key are NULL for a NULL value sought; IS NOT NULL on PostgreSQL's -> and BigQuery's subscript, and SQLite's EXISTS, are false, and DuckDB's list_contains(json_keys(page), NULL) is NULL on 1.4.5, 1.5.6 and 2.0.0 but false on 2.0.1 where the object is empty, so on those four the guard of the map tests the value sought too: without it PostgreSQL selected every row (16 and 17). From v0.35.1 the DuckDB guard tests it (SPEC.md, "JSON lists", "Membership in a dyn value").
   cel: |-
     !((name + "x") in page)
   env: default
@@ -6023,7 +6023,7 @@
     sqlite: |-
       NOT (CASE WHEN json_type(page) = 'object' AND name || 'x' IS NOT NULL THEN EXISTS (SELECT 1 FROM (SELECT key AS "$key" FROM json_each(page)) WHERE "$key" = name || 'x') END)
     duckdb: |-
-      NOT (CASE WHEN json_type(page) = 'OBJECT' THEN list_contains(json_keys(page), name || 'x') END)
+      NOT (CASE WHEN json_type(page) = 'OBJECT' AND name || 'x' IS NOT NULL THEN list_contains(json_keys(page), name || 'x') END)
     bigquery: |-
       NOT (CASE WHEN JSON_TYPE(page) = 'object' AND name || 'x' IS NOT NULL THEN page[name || 'x'] IS NOT NULL END)
     spark: |-

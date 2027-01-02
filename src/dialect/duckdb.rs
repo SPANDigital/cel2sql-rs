@@ -393,6 +393,14 @@ impl SqlDialect for DuckDb {
         })
     }
 
+    /// `list_contains(json_keys(X), NULL)` is false in an empty list on
+    /// 2.0.1 (NULL on 1.4.5, 1.5.6 and 2.0.0): a value sought that may fail
+    /// is tested in the guard (SPEC.md, "A value sought that is not a string
+    /// literal").
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
     fn write_json_element_kind_test(
         &self,
         c: &mut Converter,
