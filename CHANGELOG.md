@@ -6,6 +6,8 @@ follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-02
+
 Conformance suite v0.35.1.
 
 ### Security
