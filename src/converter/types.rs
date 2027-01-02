@@ -43,6 +43,26 @@ impl Converter {
         None
     }
 
+    /// Whether `e` is a column declared with a number type, an int or a
+    /// double family name.
+    pub(super) fn is_number_column(&self, e: &IdedExpr) -> bool {
+        self.declared_type(e).is_some_and(|t| {
+            INT_TYPE_NAMES.contains(&t.as_str())
+                || matches!(
+                    t.as_str(),
+                    "double"
+                        | "double precision"
+                        | "float"
+                        | "float4"
+                        | "float8"
+                        | "float64"
+                        | "real"
+                        | "numeric"
+                        | "decimal"
+                )
+        })
+    }
+
     /// The value of `e` if it is the same whatever the row: a boolean
     /// literal, `x in []`, or `exists()`/`exists_one()`/`all()` over `[]`
     /// (SPEC.md, "Empty lists").

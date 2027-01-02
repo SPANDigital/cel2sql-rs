@@ -37,6 +37,9 @@ pub(crate) enum Sought {
     Column,
     /// A number literal.
     Number,
+    /// A column declared with a number type, whose NULL is CEL's `null`:
+    /// compared with JSON numbers and nulls only, and in no object's keys.
+    NumberColumn,
     /// An expression that may fail, NULL where it does.
     MayFail,
 }
@@ -984,7 +987,7 @@ pub(crate) trait SqlDialect: Sync {
         value: F,
     ) -> R {
         match sought {
-            Sought::Number => {
+            Sought::Number | Sought::NumberColumn => {
                 c.w("FALSE");
                 Ok(())
             }
@@ -1024,7 +1027,7 @@ pub(crate) trait SqlDialect: Sync {
     fn write_typed_json_array_membership(
         &self,
         _c: &mut Converter,
-        _number: bool,
+        _sought: Sought,
         _is_jsonb: bool,
         _elem: F,
         _array: F,
@@ -1083,6 +1086,13 @@ pub(crate) trait SqlDialect: Sync {
     /// type says nothing of its elements, bound as JSON to `iter_var`, is of
     /// the JSON type `kind`: `jsonb_typeof(r) = 'number'` (SPEC.md, "JSON
     /// key chains", "Loop elements compared with a value").
+    /// The test of a JSON type name, as `write_json_type_of` writes it, for
+    /// the JSON type `kind`: ` = 'number'`, ` IN ('integer', 'real')`.
+    /// `None` where the dialect has none.
+    fn json_kind_type_test(&self, _kind: JsonKind) -> Option<&'static str> {
+        None
+    }
+
     fn write_json_element_kind_test(
         &self,
         _c: &mut Converter,

@@ -4549,3 +4549,160 @@ fn a_null_column_sought_in_json_is_not_found() {
             .contains("THEN tree->>'$.k' MEMBER OF(JSON_KEYS(tree->'$.a')) END")
     );
 }
+
+/// Review items for suite v0.35.0 (A–K of the cross-library checklist).
+#[test]
+fn review_fixes_for_suite_v0_35_0() {
+    let sch = Schema::new(vec![
+        FieldSchema::new("value", "text").repeated(),
+        FieldSchema::new("name", "text"),
+        FieldSchema::new("age", "bigint"),
+        FieldSchema::new("j", "json").json(false),
+    ]);
+    let opts = |d| {
+        Options::new()
+            .dialect(d)
+            .json_variable("tree", None)
+            .schema("t", sch.clone())
+    };
+    let at = |d, cel: &str| convert(cel, &opts(d)).unwrap();
+    // A: an ordering with the element on the right is turned around.
+    assert!(
+        at(Dialect::PostgreSql, "tree.rows.exists(r, false < r)")
+            .contains("(r #>> '{}')::boolean > FALSE")
+    );
+    // B: a value sought that may fail is NULL in a list below the top.
+    assert!(
+        at(Dialect::PostgreSql, "!(t.value[999] in tree.a)")
+            .contains("WHEN 'array' THEN CASE WHEN t.value[1000] IS NOT NULL THEN COALESCE(")
+    );
+    assert!(at(Dialect::MySql, "!(t.value[999] in tree.a)").contains(
+        "WHEN 'ARRAY' THEN CASE WHEN t.value->>'$[999]' IS NOT NULL THEN JSON_OVERLAPS("
+    ));
+    assert!(
+        at(Dialect::Spark, "!(t.value[999] in tree.a)")
+            .contains("THEN CASE WHEN get(t.value, 999) IS NOT NULL THEN COALESCE(array_contains(")
+    );
+    // At the top a FALSE selects no row as NULL does: no guard.
+    assert!(
+        !at(Dialect::PostgreSql, "t.value[999] in tree.a").contains("WHEN 'array' THEN CASE WHEN")
+    );
+    // C: a number column matches JSON numbers (and a JSON null where it is
+    // NULL), never a string or an object key.
+    assert_eq!(
+        at(Dialect::Sqlite, "t.age in tree.a"),
+        r#"CASE json_type(tree, '$.a') WHEN 'array' THEN EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_extract(tree, '$.a'))) WHERE "$type" IN ('integer', 'real', 'null') AND "$value" IS t.age) WHEN 'object' THEN FALSE END"#
+    );
+    assert!(at(Dialect::DuckDb, "t.age in tree.a").contains(
+        r#"THEN ("$value"->>'$')::DOUBLE = t.age WHEN json_type("$value") = 'NULL' THEN t.age IS NULL ELSE FALSE END) WHEN 'OBJECT' THEN FALSE END"#
+    ));
+    assert!(at(Dialect::BigQuery, "t.age in tree.a").contains(
+        "WHEN JSON_TYPE(`$value`) = 'null' THEN t.age IS NULL WHEN JSON_TYPE(`$value`) = 'number' THEN CAST(JSON_VALUE(`$value`) AS FLOAT64) = t.age ELSE FALSE END) WHEN 'object' THEN FALSE END"
+    ));
+    assert_eq!(
+        at(Dialect::PostgreSql, "t.age in tree.a"),
+        "CASE jsonb_typeof(tree->'a') WHEN 'array' THEN tree->'a' @> jsonb_build_array(t.age) WHEN 'object' THEN FALSE END"
+    );
+    assert!(matches!(
+        convert("t.age in tree.a", &opts(Dialect::Spark)),
+        Err(Error::UnsupportedDialectFeature(_))
+    ));
+    // D: an index of a loop element compared with a number is guarded by
+    // the JSON type there.
+    assert_eq!(
+        at(Dialect::PostgreSql, "tree.rows.exists(r, r[0] == 1)"),
+        "EXISTS (SELECT 1 FROM jsonb_array_elements(tree->'rows') AS r(r) WHERE CASE WHEN jsonb_typeof(CASE WHEN jsonb_typeof(r) = 'array' THEN r->0 END) = 'number' THEN (CASE WHEN jsonb_typeof(r) = 'array' THEN r->>0 END)::numeric = 1 ELSE FALSE END)"
+    );
+    assert!(at(Dialect::Sqlite, "tree.rows.exists(r, r[0] != 1)").contains(
+        r#"WHERE CASE WHEN CASE WHEN r."$type" = 'array' THEN json_type(r."$value", '$[0]') END IN ('integer', 'real') THEN"#
+    ));
+    assert!(at(Dialect::Sqlite, "tree.rows.exists(r, r[0] != 1)").ends_with(" ELSE TRUE END)"));
+    assert!(at(Dialect::DuckDb, "tree.rows.exists(r, r[0] < 1)")
+        .contains("CASE WHEN json_type(r->0) IN ('BIGINT', 'UBIGINT', 'DOUBLE') THEN (r->>0)::DOUBLE < 1 END"));
+    // E: an index that reads nothing is a NULL read.
+    assert!(
+        at(
+            Dialect::PostgreSql,
+            r#"tree.rows.exists(r, r[2147483648] == "x")"#
+        )
+        .contains("WHERE NULL = 'x'")
+    );
+    // F: a derived table of map()/filter() names its column `$value` where
+    // the body reads a column named value.
+    let mysql = |cel: &str| {
+        convert(
+            cel,
+            &Options::new().dialect(Dialect::MySql).variables(["value"]),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        mysql(r#"["a"].map(x, x).exists(y, y == value)"#),
+        "(SELECT COUNT(*) FROM (SELECT x.`$value` AS `$value` FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x) AS y WHERE y.`$value` <=> value) > 0"
+    );
+    assert!(mysql(r#"["a"].map(x, x).exists(y, y == "b")"#).contains(" AS value FROM "));
+    // G: a JSON variable that is also a schema name, named like a json_each
+    // column.
+    let g = Options::new()
+        .dialect(Dialect::Sqlite)
+        .json_variable("value", None)
+        .schema(
+            "value",
+            Schema::new(vec![FieldSchema::new("items", "jsonb").json(true)]),
+        );
+    assert!(
+        convert(r#""x" in value.items"#, &g)
+            .unwrap()
+            .contains(r#"(SELECT json_extract(value, '$.items') AS "$json"), json_each("$json")"#)
+    );
+    // H: an inner loop variable of the same name is not the outer element.
+    for (d, want) in [
+        (
+            Dialect::PostgreSql,
+            "EXISTS (SELECT 1 FROM jsonb_array_elements_text(tree->'rows') AS r(r) WHERE EXISTS (SELECT 1 FROM UNNEST(ARRAY[1]) AS r WHERE r = 1) AND r = 'x')",
+        ),
+        (
+            Dialect::Spark,
+            "exists(from_json(get_json_object(tree, '$.rows'), 'ARRAY<STRING>'), r -> exists(array(1), r -> r = 1) AND r = 'x')",
+        ),
+    ] {
+        assert_eq!(
+            at(
+                d,
+                r#"tree.rows.exists(r, [1].exists(r, r == 1) && r == "x")"#
+            ),
+            want
+        );
+    }
+    // The outer element's form is back after the inner loop.
+    assert!(at(
+        Dialect::PostgreSql,
+        r#"tree.rows.exists(r, r == 1 && [1].exists(r, r == 1) && r == 2)"#
+    )
+    .ends_with("AND CASE WHEN jsonb_typeof(r) = 'number' THEN (r #>> '{}')::numeric = 2 ELSE FALSE END)"));
+    // I: a bound number in jsonb_build_array has a type.
+    assert!(
+        convert_parameterized("1 in tree.a", &opts(Dialect::PostgreSql))
+            .unwrap()
+            .sql
+            .contains("jsonb_build_array($1::numeric)")
+    );
+    assert!(at(Dialect::PostgreSql, "1 in tree.a").contains("jsonb_build_array(1)"));
+    // J: a `json` column is cast for `@>`.
+    assert!(
+        at(Dialect::PostgreSql, "1 in t.j.a").contains("(t.j->'a')::jsonb @> jsonb_build_array(1)")
+    );
+    // K: a native list column or alias named value is not json_each's.
+    assert_eq!(
+        at(Dialect::Sqlite, r#""q" in value"#),
+        r#"'q' IN (SELECT value FROM (SELECT value AS "$json"), json_each("$json"))"#
+    );
+    assert!(
+        convert(
+            r#""q" in v"#,
+            &opts(Dialect::Sqlite).column_alias("v", "value")
+        )
+        .unwrap()
+        .contains(r#"(SELECT value AS "$json"), json_each("$json")"#)
+    );
+}

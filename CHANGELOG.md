@@ -41,6 +41,16 @@ Conformance suite v0.35.0.
   on MySQL; `has()` through an index that reads nothing keeps its guard.
 - A negative or overflowing literal index into a native list column is a
   NULL read, not an `invalid-arguments` error (OpenSearch refuses).
+- Review fixes: a value sought that may fail is NULL in a `dyn` list below
+  the top too (`CASE WHEN v IS NOT NULL THEN ... END`); a column declared
+  with a number type is sought as a number (JSON numbers, and a JSON null
+  where it is NULL; never a string, never an object key); an index of a
+  loop element compared with a number is guarded by the JSON type there;
+  MySQL names a `map()`/`filter()` derived table's column `` `$value` ``
+  where the body reads a column named `value`; an inner loop variable of
+  the same name no longer changes how the outer element is read, and the
+  outer element's form is restored after the inner loop; PostgreSQL types
+  a bound number in `jsonb_build_array($1::numeric)`.
 
 ## [0.19.0] - 2027-01-01
 

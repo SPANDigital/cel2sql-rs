@@ -103,9 +103,17 @@ pub(crate) struct Converter {
     /// Iteration variables bound to the rows of a derived table of the
     /// result of `map()`/`filter()`, whose column is `value`.
     derived_table_vars: HashSet<String>,
+    /// Of `derived_table_vars`, those whose body reads a bare column named
+    /// `value`: the derived table's column is `` `$value` `` there.
+    derived_private_vars: HashSet<String>,
+    /// The outer bindings of each bound iteration variable's name.
+    binding_stack: Vec<SavedBinding>,
     /// Iteration variables bound, as JSON, to the elements of a JSON list
     /// whose type says nothing of its elements.
     dyn_element_vars: HashSet<String>,
+    /// Indexes into a `dyn` loop element whose comparison is being written
+    /// under its JSON type test.
+    dyn_index_guarded: HashSet<u64>,
     /// The variables of the Spark lambdas whose body is being written,
     /// innermost last, each with whether its body is in null-safe scope (see
     /// `in_null_safe_scope`).
@@ -185,6 +193,16 @@ pub(crate) struct Converter {
     expression_names: HashSet<String>,
 }
 
+/// What an iteration variable's name was bound to before a comprehension
+/// bound it again.
+struct SavedBinding {
+    json_element: Option<bool>,
+    fields: Option<Vec<FieldSchema>>,
+    derived: bool,
+    derived_private: bool,
+    dyn_element: bool,
+}
+
 impl Converter {
     pub(crate) fn new(opts: &Options, parameterize: bool) -> Result<Self, Error> {
         if opts.validate_schema && opts.schemas.is_empty() {
@@ -206,7 +224,10 @@ impl Converter {
             json_element_vars: HashMap::new(),
             iter_var_fields: HashMap::new(),
             derived_table_vars: HashSet::new(),
+            derived_private_vars: HashSet::new(),
+            binding_stack: Vec::new(),
             dyn_element_vars: HashSet::new(),
+            dyn_index_guarded: HashSet::new(),
             lambda_bindings: Vec::new(),
             whole: HashSet::new(),
             and_operands: HashSet::new(),
@@ -377,6 +398,13 @@ impl Converter {
         const ARGUMENT_COLUMNS: &[&str] = &[
             "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root",
         ];
+        self.reads_bare_column(e, ARGUMENT_COLUMNS)
+    }
+
+    /// Whether `e` reads an unqualified column, after column aliases, named
+    /// one of `names` (ignoring case), not a comprehension variable nor a
+    /// table; from the AST.
+    pub(crate) fn reads_bare_column(&self, e: &IdedExpr, names: &[&str]) -> bool {
         let mut found = false;
         ast::walk(e, &mut |x| {
             if found {
@@ -396,9 +424,7 @@ impl Converter {
                 .iter()
                 .find(|(n, _)| n == name)
                 .map_or(name, |(_, column)| column.as_str());
-            found = ARGUMENT_COLUMNS
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case(resolved));
+            found = names.iter().any(|c| c.eq_ignore_ascii_case(resolved));
         });
         found
     }
@@ -835,7 +861,7 @@ impl Converter {
 
         // An element of a JSON list whose type says nothing of it, compared
         // with a literal: made where its JSON type is the literal's.
-        if is_comparison(f) && self.write_dyn_element_comparison(f, lhs, rhs)? {
+        if is_comparison(f) && self.write_dyn_element_comparison(e, negated, f, lhs, rhs)? {
             return Ok(());
         }
 
@@ -991,10 +1017,18 @@ impl Converter {
     /// written, for any other comparison.
     fn write_dyn_element_comparison(
         &mut self,
+        e: &IdedExpr,
+        negated: bool,
         f: &str,
         lhs: &IdedExpr,
         rhs: &IdedExpr,
     ) -> Result<bool, Error> {
+        // An index into such an element compared with a number:
+        // the comparison is made where the JSON type there is the
+        // literal's, and is FALSE elsewhere, never a cast error.
+        if let Some(done) = self.write_dyn_element_index_comparison(e, negated, f, lhs, rhs)? {
+            return Ok(done);
+        }
         let is_element = |e: &IdedExpr| {
             ast::ident(e)
                 .filter(|v| self.dyn_element_vars.contains(*v) && self.is_comprehension_var(v))
@@ -1070,6 +1104,97 @@ impl Converter {
             Ok(())
         })?;
         Ok(true)
+    }
+
+    /// For [`Converter::write_dyn_element_comparison`]: `x[i] <op> literal`
+    /// where `x` is the element of a comprehension over an untyped JSON list
+    /// and the literal a number: `CASE WHEN <JSON type at x[i]>
+    /// THEN <comparison> ELSE FALSE END` (`ELSE TRUE` for `!=`, none for an
+    /// ordering). `None` where it does not apply.
+    fn write_dyn_element_index_comparison(
+        &mut self,
+        e: &IdedExpr,
+        negated: bool,
+        f: &str,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+    ) -> Result<Option<bool>, Error> {
+        let is_index = |c: &Self, e: &IdedExpr| {
+            ast::binary(e, op::INDEX).is_some_and(|(obj, index)| {
+                ast::ident(obj).is_some_and(|var| {
+                    ast::string_literal(index).is_none()
+                        && c.dyn_element_vars.contains(var)
+                        && c.is_comprehension_var(var)
+                        && !c.dyn_index_guarded.contains(&e.id)
+                })
+            })
+        };
+        let (indexed, other) = match (is_index(self, lhs), is_index(self, rhs)) {
+            (true, false) => (lhs, rhs),
+            (false, true) => (rhs, lhs),
+            _ => return Ok(None),
+        };
+        let kind = match ast::literal(other) {
+            Some(LiteralValue::Int(_) | LiteralValue::UInt(_) | LiteralValue::Double(_)) => {
+                JsonKind::Number
+            }
+            _ => return Ok(None),
+        };
+        let d = self.d;
+        let Some(type_test) = d.json_kind_type_test(kind) else {
+            return Ok(None);
+        };
+        let Some((root_node, parts, root_is_column, is_jsonb)) = self.json_element_path(indexed)
+        else {
+            return Ok(None);
+        };
+        if crate::path::reads_nothing(&parts) {
+            return Ok(None);
+        }
+        self.check_chain_steps(parts.len())?;
+        self.validate_steps(&parts)?;
+        let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
+        let var = ast::ident(root_node).unwrap_or_default().to_string();
+        let ordering = !(f == op::NOT_EQUALS || f == op::EQUALS);
+        // Under `negated` the comparison is written with the inverse
+        // operator.
+        let is_ne = (f == op::NOT_EQUALS) != negated;
+        self.failure_tests += 1;
+        self.dyn_index_guarded.insert(indexed.id);
+        let saved = std::mem::replace(&mut self.root_jsonb, is_jsonb);
+        let result = self.deeper(|c| {
+            c.w("CASE WHEN ");
+            // SQLite reads a string element as its text, which json_type
+            // would parse: the element is tested to be an array first.
+            let array_test = d.json_element_index_needs_array_test();
+            if array_test {
+                c.w("CASE WHEN ");
+                d.write_json_element_kind_test(c, &var, is_jsonb, JsonKind::Array)?;
+                c.w(" THEN ");
+            }
+            d.write_json_type_of(
+                c,
+                is_jsonb,
+                &mut |c: &mut Converter| c.write_json_base(&base),
+                &keys,
+                &mut |c: &mut Converter| c.write_json_read(&base, &keys, true, is_jsonb),
+            )?;
+            if array_test {
+                c.w(" END");
+            }
+            c.w(type_test);
+            c.w(" THEN ");
+            c.relation_operands(e, negated)?;
+            if !ordering {
+                c.w(if is_ne { " ELSE TRUE" } else { " ELSE FALSE" });
+            }
+            c.w(" END");
+            Ok(())
+        });
+        self.root_jsonb = saved;
+        self.dyn_index_guarded.remove(&indexed.id);
+        result?;
+        Ok(Some(true))
     }
 
     fn relation_in(

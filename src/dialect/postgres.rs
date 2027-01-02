@@ -1,6 +1,6 @@
 //! PostgreSQL.
 
-use super::{F, JsonKind, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -551,7 +551,7 @@ impl SqlDialect for Postgres {
     fn write_typed_json_array_membership(
         &self,
         c: &mut Converter,
-        _number: bool,
+        sought: Sought,
         is_jsonb: bool,
         elem: F,
         array: F,
@@ -564,9 +564,29 @@ impl SqlDialect for Postgres {
             c.w(")::jsonb");
         }
         c.w(" @> jsonb_build_array(");
+        // jsonb_build_array takes "any": a bound number has no type there,
+        // and cannot be prepared without one.
+        let start = c.len();
         elem(c)?;
+        let written = c.take_from(start);
+        let placeholder = written.len() > 1
+            && written.starts_with('$')
+            && written[1..].bytes().all(|b| b.is_ascii_digit());
+        c.w(&written);
+        if placeholder && sought == Sought::Number {
+            c.w("::numeric");
+        }
         c.w(")");
         Ok(())
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " = 'number'",
+            JsonKind::String => " = 'string'",
+            JsonKind::Bool => " = 'boolean'",
+            JsonKind::Array => " = 'array'",
+        })
     }
 
     fn write_json_element_kind_test(

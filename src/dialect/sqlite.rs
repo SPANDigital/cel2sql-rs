@@ -1,6 +1,6 @@
 //! SQLite.
 
-use super::{DateKind, F, JsonKind, R, SqlDialect};
+use super::{DateKind, F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -395,17 +395,21 @@ impl SqlDialect for Sqlite {
     fn write_typed_json_array_membership(
         &self,
         c: &mut Converter,
-        number: bool,
+        sought: Sought,
         _is_jsonb: bool,
         elem: F,
         array: F,
     ) -> R {
         c.w("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM ");
         write_json_each(c, array)?;
-        c.w(if number {
-            ") WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = "
-        } else {
-            ") WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS "
+        // A number column matches a JSON number by value and a JSON null
+        // where it is NULL (`IS`), never `true`, which json_each gives as 1.
+        c.w(match sought {
+            Sought::Number => ") WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = ",
+            Sought::NumberColumn => {
+                ") WHERE \"$type\" IN ('integer', 'real', 'null') AND \"$value\" IS "
+            }
+            _ => ") WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS ",
         });
         elem(c)?;
         c.w(")");
@@ -414,6 +418,15 @@ impl SqlDialect for Sqlite {
 
     fn key_membership_is_null_for_null_key(&self) -> bool {
         false
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " IN ('integer', 'real')",
+            JsonKind::String => " = 'text'",
+            JsonKind::Bool => " IN ('true', 'false')",
+            JsonKind::Array => " = 'array'",
+        })
     }
 
     fn write_json_element_kind_test(

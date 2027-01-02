@@ -1,6 +1,6 @@
 //! MySQL.
 
-use super::{F, JsonKind, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -549,6 +549,15 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+            JsonKind::String => " = 'STRING'",
+            JsonKind::Bool => " = 'BOOLEAN'",
+            JsonKind::Array => " = 'ARRAY'",
+        })
+    }
+
     fn write_json_element_kind_test(
         &self,
         c: &mut Converter,
@@ -701,7 +710,7 @@ impl SqlDialect for MySql {
     fn write_typed_json_array_membership(
         &self,
         c: &mut Converter,
-        _number: bool,
+        _sought: Sought,
         _is_jsonb: bool,
         elem: F,
         array: F,

@@ -577,7 +577,9 @@ impl SqlDialect for Spark {
         // array_contains is NULL for a NULL value, and ARRAY<STRING> reads 1
         // and "1" alike; a number in a map is false (SPEC.md, "JSON lists",
         // "A value sought that is not a string literal").
-        if sought == Sought::Number || (sought == Sought::Column && !object_only) {
+        if matches!(sought, Sought::Number | Sought::NumberColumn)
+            || (sought == Sought::Column && !object_only)
+        {
             return Err(Error::UnsupportedDialectFeature(
                 "a column or a number sought in a JSON value is not supported by Spark".into(),
             ));
@@ -631,6 +633,14 @@ impl SqlDialect for Spark {
         c.w("CASE WHEN ");
         write_from_json_field(c, &mut root, &names, "ARRAY<STRING>")?;
         c.w(" IS NOT NULL THEN ");
+        // A value sought that may fail is NULL in a list where it does, not
+        // FALSE (SPEC.md, "A value sought that is not a string literal").
+        let may_fail = sought == Sought::MayFail && !top;
+        if may_fail {
+            c.w("CASE WHEN ");
+            elem(c)?;
+            c.w(" IS NOT NULL THEN ");
+        }
         if !top {
             c.w("COALESCE(");
         }
@@ -641,6 +651,9 @@ impl SqlDialect for Spark {
         c.w(")");
         if !top {
             c.w(", FALSE)");
+        }
+        if may_fail {
+            c.w(" END");
         }
         c.w(" ELSE ");
         c.w("map_contains_key(");

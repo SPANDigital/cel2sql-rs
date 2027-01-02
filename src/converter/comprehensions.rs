@@ -5,6 +5,7 @@ use cel::IdedExpr;
 use cel::common::ast::LiteralValue;
 use std::rc::Rc;
 
+use super::SavedBinding;
 use super::{Converter, MAX_COMPREHENSION_DEPTH};
 use crate::ast::{self, Comp, CompKind, op};
 use crate::dialect::R;
@@ -121,11 +122,27 @@ impl Converter {
             .map(|f| f.schema.clone());
         let derived = self.d.comprehension_result_as_derived_table()
             && ast::comprehension(source).is_some_and(|c| c.kind.gives_list());
+        // The outer binding of the same name, restored by `unbind_iter_var`.
+        self.binding_stack.push(SavedBinding {
+            json_element: self.json_element_vars.get(var).copied(),
+            fields: self.iter_var_fields.get(var).cloned(),
+            derived: self.derived_table_vars.contains(var),
+            derived_private: self.derived_private_vars.contains(var),
+            dyn_element: self.dyn_element_vars.contains(var),
+        });
         *self.comprehension_vars.entry(var.to_string()).or_default() += 1;
         if derived {
             self.derived_table_vars.insert(var.to_string());
         } else {
             self.derived_table_vars.remove(var);
+        }
+        // A bare column `value` read in the body would be the derived
+        // table's own column: it is named `$value` there (SPEC.md, "Columns
+        // of a loop source").
+        if derived && body.iter().any(|b| self.reads_bare_column(b, &["value"])) {
+            self.derived_private_vars.insert(var.to_string());
+        } else {
+            self.derived_private_vars.remove(var);
         }
         match element_fields {
             Some(fields) => {
@@ -157,14 +174,34 @@ impl Converter {
         self.json_element_vars.remove(var);
         self.iter_var_fields.remove(var);
         self.derived_table_vars.remove(var);
+        self.derived_private_vars.remove(var);
         self.dyn_element_vars.remove(var);
+        // An outer comprehension's variable of the same name is as it was.
+        if let Some(saved) = self.binding_stack.pop() {
+            let name = var.to_string();
+            if let Some(b) = saved.json_element {
+                self.json_element_vars.insert(name.clone(), b);
+            }
+            if let Some(f) = saved.fields {
+                self.iter_var_fields.insert(name.clone(), f);
+            }
+            if saved.derived {
+                self.derived_table_vars.insert(name.clone());
+            }
+            if saved.derived_private {
+                self.derived_private_vars.insert(name.clone());
+            }
+            if saved.dyn_element {
+                self.dyn_element_vars.insert(name);
+            }
+        }
     }
 
     /// Whether the iteration variable `var` reads the rows of a derived
     /// table of the result of `map()`/`filter()` (MySQL), whose column is
     /// `value`.
     pub(crate) fn is_derived_table_var(&self, var: &str) -> bool {
-        self.derived_table_vars.contains(var)
+        self.derived_table_vars.contains(var) && !self.derived_private_vars.contains(var)
     }
 
     /// For `table.col`, a repeated JSON column whose elements are objects,
@@ -244,6 +281,7 @@ impl Converter {
         let element = self.json_element_vars.remove(var);
         let fields = self.iter_var_fields.remove(var);
         let derived = self.derived_table_vars.remove(var);
+        let derived_private = self.derived_private_vars.remove(var);
         let dyn_element = self.dyn_element_vars.remove(var);
         if let Some(n) = self.comprehension_vars.get_mut(var) {
             *n = n.saturating_sub(1);
@@ -258,6 +296,9 @@ impl Converter {
         }
         if derived {
             self.derived_table_vars.insert(var.to_string());
+        }
+        if derived_private {
+            self.derived_private_vars.insert(var.to_string());
         }
         if dyn_element {
             self.dyn_element_vars.insert(var.to_string());
@@ -302,7 +343,12 @@ impl Converter {
                 Some(t) => self.visit(t)?,
                 None => d.write_comprehension_element(self, inner.var),
             }
-            self.w(" AS value FROM ");
+            // MySQL, the one dialect with this form, quotes with backticks.
+            self.w(if self.derived_private_vars.contains(var) {
+                " AS `$value` FROM "
+            } else {
+                " AS value FROM "
+            });
             self.write_unnest_source(inner.range, inner.var)?;
             if let Some(p) = inner.pred {
                 self.w(" WHERE ");
@@ -1417,7 +1463,7 @@ fn contains_comprehension(e: &IdedExpr) -> bool {
 fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
     let mut found = false;
     for e in body {
-        ast::walk(e, &mut |x| {
+        ast::walk_unshadowed(e, var, &mut |x| {
             // A field of the variable, or membership in the variable itself
             // (`"q" in r`), which tests its keys or its elements as JSON.
             let obj = match &x.expr {
@@ -1444,7 +1490,7 @@ fn element_read_as_json(var: &str, body: &[&IdedExpr]) -> bool {
     let mut read = false;
     let mut found = false;
     for e in body {
-        ast::walk(e, &mut |x| {
+        ast::walk_unshadowed(e, var, &mut |x| {
             if is_var(x) {
                 read = true;
             }

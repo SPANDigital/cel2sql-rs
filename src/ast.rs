@@ -402,6 +402,63 @@ pub(crate) fn height_capped(e: &IdedExpr, limit: usize) -> usize {
     max
 }
 
+/// Calls `f` on `e` and every expression below it where the name `var`
+/// means the same: the body of a comprehension that binds `var` again is
+/// skipped, its range kept.
+pub(crate) fn walk_unshadowed(e: &IdedExpr, var: &str, f: &mut dyn FnMut(&IdedExpr)) {
+    if let Expr::Comprehension(c) = &e.expr {
+        if c.iter_var == var || c.accu_var == var || c.iter_var2.as_deref() == Some(var) {
+            f(e);
+            walk_unshadowed(&c.iter_range, var, f);
+            return;
+        }
+    }
+    f(e);
+    match &e.expr {
+        Expr::Call(c) => {
+            if let Some(t) = &c.target {
+                walk_unshadowed(t, var, f);
+            }
+            for a in &c.args {
+                walk_unshadowed(a, var, f);
+            }
+        }
+        Expr::Comprehension(c) => {
+            for x in [
+                &c.iter_range,
+                &c.accu_init,
+                &c.loop_cond,
+                &c.loop_step,
+                &c.result,
+            ] {
+                walk_unshadowed(x, var, f);
+            }
+        }
+        Expr::List(l) => {
+            for x in &l.elements {
+                walk_unshadowed(x, var, f);
+            }
+        }
+        Expr::Map(m) => {
+            for entry in &m.entries {
+                if let cel::common::ast::EntryExpr::MapEntry(me) = &entry.expr {
+                    walk_unshadowed(&me.key, var, f);
+                    walk_unshadowed(&me.value, var, f);
+                }
+            }
+        }
+        Expr::Struct(s) => {
+            for entry in &s.entries {
+                if let cel::common::ast::EntryExpr::StructField(sf) = &entry.expr {
+                    walk_unshadowed(&sf.value, var, f);
+                }
+            }
+        }
+        Expr::Select(s) => walk_unshadowed(&s.operand, var, f),
+        _ => {}
+    }
+}
+
 /// Calls `f` on `e` and every expression below it.
 pub(crate) fn walk(e: &IdedExpr, f: &mut dyn FnMut(&IdedExpr)) {
     f(e);

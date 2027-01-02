@@ -858,7 +858,7 @@ impl Converter {
     }
 
     /// The base and keys of a `(root, parts)` chain.
-    fn json_path_base<'e>(
+    pub(super) fn json_path_base<'e>(
         &self,
         root: &'e IdedExpr,
         parts: &[Step<'e>],
@@ -1234,6 +1234,8 @@ impl Converter {
             Sought::Number
         } else if ast::literal(lhs).is_some() {
             Sought::Text
+        } else if self.is_null_column(lhs) && self.is_number_column(lhs) {
+            Sought::NumberColumn
         } else if self.is_null_column(lhs) {
             Sought::Column
         } else if holds_membership_or_loop(lhs) {
@@ -1245,7 +1247,10 @@ impl Converter {
         } else {
             Sought::MayFail
         };
-        let typed = matches!(sought, Sought::Column | Sought::Number);
+        let typed = matches!(
+            sought,
+            Sought::Column | Sought::Number | Sought::NumberColumn
+        );
         let coalesce = !top && !typed && d.json_array_membership_needs_coalesce();
         // A value sought that may be missing: NULL there below the top,
         // where some forms are FALSE.
@@ -1272,7 +1277,16 @@ impl Converter {
             }
             Ok(())
         };
+        // A value sought that may fail is NULL in a list where it does, not
+        // FALSE or a match of a JSON null, below the top (SPEC.md, "A value
+        // sought that is not a string literal").
+        let may_fail = sought == Sought::MayFail && !top;
         let mut write_list = |c: &mut Converter| {
+            if may_fail {
+                c.w("CASE WHEN ");
+                c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false)?;
+                c.w(" IS NOT NULL THEN ");
+            }
             if coalesce {
                 c.w("COALESCE(");
             }
@@ -1295,18 +1309,15 @@ impl Converter {
             if json_elem {
                 d.write_json_value_in_json_array(c, Some(json_func), &mut elem, &mut value)?;
             } else if typed {
-                d.write_typed_json_array_membership(
-                    c,
-                    sought == Sought::Number,
-                    is_jsonb,
-                    &mut elem,
-                    &mut value,
-                )?;
+                d.write_typed_json_array_membership(c, sought, is_jsonb, &mut elem, &mut value)?;
             } else {
                 d.write_json_array_membership(c, json_func, &mut elem, &mut value)?;
             }
             if coalesce {
                 c.w(", FALSE)");
+            }
+            if may_fail {
+                c.w(" END");
             }
             Ok(())
         };

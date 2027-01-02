@@ -1,6 +1,6 @@
 //! DuckDB.
 
-use super::{F, JsonKind, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -354,7 +354,7 @@ impl SqlDialect for DuckDb {
     fn write_typed_json_array_membership(
         &self,
         c: &mut Converter,
-        number: bool,
+        sought: Sought,
         is_jsonb: bool,
         elem: F,
         array: F,
@@ -362,13 +362,19 @@ impl SqlDialect for DuckDb {
         c.w("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(");
         array(c)?;
         c.w(")) WHERE ");
-        if number {
+        if matches!(sought, Sought::Number | Sought::NumberColumn) {
             c.w("CASE WHEN ");
             self.write_json_element_kind_test(c, "\"$value\"", is_jsonb, JsonKind::Number)?;
             c.w(" THEN ");
             self.write_json_element_kind_value(c, "\"$value\"", JsonKind::Number)?;
             c.w(" = ");
             elem(c)?;
+            // A number column's NULL is CEL's null, found as a JSON null.
+            if sought == Sought::NumberColumn {
+                c.w(" WHEN json_type(\"$value\") = 'NULL' THEN ");
+                elem(c)?;
+                c.w(" IS NULL");
+            }
             c.w(" ELSE FALSE END)");
             return Ok(());
         }
@@ -376,6 +382,15 @@ impl SqlDialect for DuckDb {
         elem(c)?;
         c.w(")");
         Ok(())
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+            JsonKind::String => " = 'VARCHAR'",
+            JsonKind::Bool => " = 'BOOLEAN'",
+            JsonKind::Array => " = 'ARRAY'",
+        })
     }
 
     fn write_json_element_kind_test(
