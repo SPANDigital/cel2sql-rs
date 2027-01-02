@@ -1,6 +1,6 @@
 //! SQLite.
 
-use super::{DateKind, F, R, SqlDialect};
+use super::{DateKind, F, JsonKind, R, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -185,9 +185,9 @@ impl SqlDialect for Sqlite {
 
     fn write_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         elem(c)?;
-        c.w(" IN (SELECT value FROM json_each(");
-        array(c)?;
-        c.w("))");
+        c.w(" IN (SELECT value FROM ");
+        write_json_each(c, array)?;
+        c.w(")");
         Ok(())
     }
 
@@ -388,6 +388,87 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    /// `EXISTS (... WHERE "$type" IN ('integer', 'real') AND "$value" =
+    /// v)` for a number, where `json_each` gives `true` as 1 too, and
+    /// `"$type" IN ('text', 'null') AND "$value" IS v` for a column, since
+    /// it gives an object or an array as its JSON text.
+    fn write_typed_json_array_membership(
+        &self,
+        c: &mut Converter,
+        number: bool,
+        _is_jsonb: bool,
+        elem: F,
+        array: F,
+    ) -> R {
+        c.w("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\", type AS \"$type\" FROM ");
+        write_json_each(c, array)?;
+        c.w(if number {
+            ") WHERE \"$type\" IN ('integer', 'real') AND \"$value\" = "
+        } else {
+            ") WHERE \"$type\" IN ('text', 'null') AND \"$value\" IS "
+        });
+        elem(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn key_membership_is_null_for_null_key(&self) -> bool {
+        false
+    }
+
+    fn write_json_element_kind_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("{iter_var}.\"$type\" "));
+        c.w(match kind {
+            JsonKind::Number => "IN ('integer', 'real')",
+            JsonKind::String => "= 'text'",
+            JsonKind::Bool => "IN ('true', 'false')",
+            JsonKind::Array => "= 'array'",
+        });
+        Ok(())
+    }
+
+    fn write_json_element_kind_value(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _kind: JsonKind,
+    ) -> R {
+        c.w(&format!("{iter_var}.\"$value\""));
+        Ok(())
+    }
+
+    /// `r."$type" = 'true'`: `json_each` gives a boolean as 1 or 0.
+    fn write_json_element_bool_comparison(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        sql_op: &str,
+        value: bool,
+    ) -> R {
+        c.w(&format!("{iter_var}.\"$type\" {sql_op} '{value}'"));
+        Ok(())
+    }
+
+    fn write_json_element_null_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+    ) -> R {
+        c.w(&format!("{iter_var}.\"$type\" = 'null'"));
+        Ok(())
+    }
+
+    fn json_element_index_needs_array_test(&self) -> bool {
+        true
+    }
+
     fn write_json_array_elements(
         &self,
         c: &mut Converter,
@@ -408,16 +489,16 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
-    /// `r.type = 'object'`: `json_each` gives a string element holding
-    /// JSON text in `value` as its text, which `json_type(r.value, '$.a')`
-    /// would parse.
+    /// `r."$type" = 'object'`: `json_each` gives a string element holding
+    /// JSON text in `value` as its text, which `json_type(r."$value",
+    /// '$.a')` would parse.
     fn write_json_element_object_test(
         &self,
         c: &mut Converter,
         iter_var: &str,
     ) -> Result<bool, Error> {
         c.w(iter_var);
-        c.w(".type = 'object'");
+        c.w(".\"$type\" = 'object'");
         Ok(true)
     }
 
@@ -502,10 +583,10 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
-    /// `r.type`, `'array'` or `'object'` for a list or an object element.
+    /// `r."$type"`, `'array'` or `'object'` for a list or an object element.
     fn write_json_element_type(&self, c: &mut Converter, iter_var: &str) -> Result<bool, Error> {
         c.w(iter_var);
-        c.w(".type");
+        c.w(".\"$type\"");
         Ok(true)
     }
 
@@ -725,16 +806,19 @@ impl SqlDialect for Sqlite {
         Ok(())
     }
 
+    /// `(SELECT value AS "$value", type AS "$type" FROM json_each(X))`: the
+    /// columns take names no CEL name can be, so that no name read in the
+    /// predicate finds them (SPEC.md, "Columns of a loop source").
     fn write_unnest(&self, c: &mut Converter, source: F) -> R {
-        c.w("json_each(");
-        source(c)?;
+        c.w("(SELECT value AS \"$value\", type AS \"$type\" FROM ");
+        write_json_each(c, source)?;
         c.w(")");
         Ok(())
     }
 
     fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
         c.w(iter_var);
-        c.w(".value");
+        c.w(".\"$value\"");
     }
 
     fn write_array_subquery_open(&self, c: &mut Converter) {
@@ -779,28 +863,36 @@ impl SqlDialect for Sqlite {
     }
 }
 
-/// Whether `elem` is a `column` (`key` or `value`) of `json_each(json)`:
-/// `EXISTS (SELECT 1 FROM json_each(X) WHERE value = 'q')`. A value that
-/// names a bare column of `json_each`'s names (`key`, `value`, ...), which
-/// in the subquery would be `json_each`'s own, is compared outside it:
-/// `COALESCE(key IN (SELECT value FROM json_each(X) WHERE value IS NOT
-/// NULL), FALSE)`. The NULL of a JSON null element is left out, and a NULL
-/// value sought is not found: false, as under `EXISTS`.
-fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
-    if !c.sought_names_json_each_column {
-        c.w("EXISTS (SELECT 1 FROM json_each(");
+/// `json_each(X)`; where `X` reads a column named as one of `json_each`'s
+/// own, not qualified, which SQLite would read as its own hidden column,
+/// `X` is read through a derived table first: `(SELECT X AS "$json"),
+/// json_each("$json")` (SPEC.md, "Columns of a loop source").
+fn write_json_each(c: &mut Converter, json: F) -> R {
+    if c.json_each_arg_captured {
+        c.w("(SELECT ");
         json(c)?;
-        c.w(&format!(") WHERE {column} = "));
-        elem(c)?;
-        c.w(")");
+        c.w(" AS \"$json\"), json_each(\"$json\")");
         return Ok(());
     }
-    // COALESCE: a NULL value sought is not found, FALSE as under EXISTS.
-    c.w("COALESCE(");
-    elem(c)?;
-    c.w(&format!(" IN (SELECT {column} FROM json_each("));
+    c.w("json_each(");
     json(c)?;
-    c.w(&format!(") WHERE {column} IS NOT NULL), FALSE)"));
+    c.w(")");
+    Ok(())
+}
+
+/// Whether `elem` is a `column` (`key` or `value`) of `json_each(json)`:
+/// `EXISTS (SELECT 1 FROM (SELECT value AS "$value" FROM json_each(X))
+/// WHERE "$value" = 'q')`, the column named as no CEL name can be, so that
+/// a value sought that names a column `key` or `value` reads the outer one
+/// (SPEC.md, "Columns of a loop source").
+fn write_json_each_membership(c: &mut Converter, column: &str, elem: F, json: F) -> R {
+    c.w(&format!(
+        "EXISTS (SELECT 1 FROM (SELECT {column} AS \"${column}\" FROM "
+    ));
+    write_json_each(c, json)?;
+    c.w(&format!(") WHERE \"${column}\" = "));
+    elem(c)?;
+    c.w(")");
     Ok(())
 }
 

@@ -25,6 +25,31 @@ use crate::path::Step;
 use crate::util;
 
 pub(crate) type R = Result<(), Error>;
+
+/// What a membership in a JSON value seeks (SPEC.md, "JSON lists", "A value
+/// sought that is not a string literal").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sought {
+    /// A string literal or parameter, or a JSON value, compared with the
+    /// text of each element.
+    Text,
+    /// A column, whose NULL is CEL's `null`.
+    Column,
+    /// A number literal.
+    Number,
+    /// An expression that may fail, NULL where it does.
+    MayFail,
+}
+
+/// The JSON type a loop element is compared as (SPEC.md, "JSON key chains",
+/// "Loop elements compared with a value").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JsonKind {
+    Number,
+    String,
+    Bool,
+    Array,
+}
 /// A callback that writes one sub-expression.
 pub(crate) type F<'f> = &'f mut dyn FnMut(&mut Converter) -> R;
 
@@ -541,6 +566,11 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_list_index_const(&self, c: &mut Converter, array: F, index: i64) -> R;
 
+    /// Whether the dialect has a list index (OpenSearch has none).
+    fn supports_list_index(&self) -> bool {
+        true
+    }
+
     /// [`SqlDialect::write_list_index_const`] of a list of strings, the
     /// element read as text; `column` where the list is a list column.
     fn write_string_list_index_const(
@@ -761,6 +791,21 @@ pub(crate) trait SqlDialect: Sync {
         })
     }
 
+    /// The int `K` of a double list index `v`: `CASE WHEN v BETWEEN 0 AND
+    /// 2147483647 AND v = FLOOR(v) THEN CAST(v AS <int>) END`.
+    fn write_double_list_index(&self, c: &mut Converter, v: F) -> R {
+        c.w("CASE WHEN ");
+        v(c)?;
+        c.w(" BETWEEN 0 AND 2147483647 AND ");
+        v(c)?;
+        c.w(" = FLOOR(");
+        v(c)?;
+        c.w(") THEN CAST(");
+        v(c)?;
+        c.w(&format!(" AS {}) END", self.list_index_int_type()));
+        Ok(())
+    }
+
     /// The integer type a list index read from JSON is cast to.
     fn list_index_int_type(&self) -> &'static str {
         "INTEGER"
@@ -855,20 +900,6 @@ pub(crate) trait SqlDialect: Sync {
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R;
 
-    /// Writes `elem in array`, a JSON list, for an `elem` that is not a
-    /// literal and may be NULL, where the usual form is not FALSE for a
-    /// NULL one, and returns true; false, with nothing written, where the
-    /// usual form is. MySQL's `JSON_OVERLAPS(JSON_ARRAY(NULL), X)` is TRUE
-    /// for a list holding a JSON null.
-    fn write_nullable_json_array_membership(
-        &self,
-        _c: &mut Converter,
-        _elem: F,
-        _array: F,
-    ) -> Result<bool, Error> {
-        Ok(false)
-    }
-
     // --- Membership in a `dyn` value (SPEC.md, "JSON lists", "Membership
     // in a `dyn` value") ---
 
@@ -879,18 +910,19 @@ pub(crate) trait SqlDialect: Sync {
     /// else, where CEL fails. With `object_only`, a `map` value held in
     /// JSON: the object branch alone. `value` writes `X` as JSON, the value
     /// at `keys` in `base`. `element` names the iteration variable where `X`
-    /// is the element of a comprehension over a JSON list itself. With
-    /// `null_false`, a value sought that is a column or a variable, never a
-    /// missing JSON value, each branch is FALSE for a NULL one, as CEL's
-    /// `null in x` is false.
+    /// is the element of a comprehension over a JSON list itself. `sought`
+    /// says what `elem` is: a number is in no object, a column's NULL is in
+    /// no object below the top, and a value that may fail is NULL where it
+    /// does (SPEC.md, "JSON lists", "A value sought that is not a string
+    /// literal").
     #[allow(clippy::too_many_arguments)]
     fn write_dyn_membership(
         &self,
         c: &mut Converter,
         element: Option<&str>,
-        null_false: bool,
+        sought: Sought,
         object_only: bool,
-        _top: bool,
+        top: bool,
         is_jsonb: bool,
         elem: F,
         base: F,
@@ -912,8 +944,18 @@ pub(crate) trait SqlDialect: Sync {
         if object_only {
             c.w("CASE WHEN ");
             type_of(c)?;
-            c.w(&format!(" = '{object}' THEN "));
-            self.write_json_key_test(c, null_false, elem, value)?;
+            c.w(&format!(" = '{object}'"));
+            // A value sought that may fail is NULL where it does, where the
+            // test of the keys is FALSE for a NULL one.
+            let guarded =
+                sought == Sought::MayFail && !top && self.json_key_membership_is_null_safe();
+            if guarded {
+                c.w(" AND ");
+                elem(c)?;
+                c.w(" IS NOT NULL");
+            }
+            c.w(" THEN ");
+            self.write_dyn_key_branch(c, sought, top || guarded, elem, value)?;
             c.w(" END");
             return Ok(());
         }
@@ -922,9 +964,75 @@ pub(crate) trait SqlDialect: Sync {
         c.w(&format!(" WHEN '{array}' THEN "));
         list(c)?;
         c.w(&format!(" WHEN '{object}' THEN "));
-        self.write_json_key_test(c, null_false, elem, value)?;
+        self.write_dyn_key_branch(c, sought, top, elem, value)?;
         c.w(" END");
         Ok(())
+    }
+
+    /// The object branch of [`SqlDialect::write_dyn_membership`]: `FALSE`
+    /// for a number; for a column below the top `CASE WHEN c IS NULL THEN
+    /// FALSE ELSE <keys> END` where the test of the keys is NULL for a NULL
+    /// key; for a value that may fail below the top, NULL where it is, on
+    /// the dialects whose test is FALSE for a NULL key; else the test of the
+    /// keys.
+    fn write_dyn_key_branch(
+        &self,
+        c: &mut Converter,
+        sought: Sought,
+        top: bool,
+        elem: F,
+        value: F,
+    ) -> R {
+        match sought {
+            Sought::Number => {
+                c.w("FALSE");
+                Ok(())
+            }
+            Sought::Column if !top && self.key_membership_is_null_for_null_key() => {
+                c.w("CASE WHEN ");
+                elem(c)?;
+                c.w(" IS NULL THEN FALSE ELSE ");
+                self.write_json_key_membership(c, elem, value)?;
+                c.w(" END");
+                Ok(())
+            }
+            Sought::MayFail if !top && self.json_key_membership_is_null_safe() => {
+                c.w("CASE WHEN ");
+                elem(c)?;
+                c.w(" IS NOT NULL THEN ");
+                self.write_json_key_membership(c, elem, value)?;
+                c.w(" END");
+                Ok(())
+            }
+            _ => self.write_json_key_membership(c, elem, value),
+        }
+    }
+
+    /// Whether the test of the keys of an object is NULL, not FALSE, for a
+    /// NULL key, as CEL's `null in {...}` is false: PostgreSQL's
+    /// `X->NULL`, MySQL's `NULL MEMBER OF`, DuckDB's `list_contains` and
+    /// BigQuery's `X[NULL]` are NULL; SQLite's `EXISTS` is FALSE already.
+    fn key_membership_is_null_for_null_key(&self) -> bool {
+        true
+    }
+
+    /// The list branch of membership in a `dyn` value for a column or a
+    /// number sought, which compares JSON values of the same type only:
+    /// `X @> jsonb_build_array(v)` on PostgreSQL (SPEC.md, "JSON lists", "A
+    /// value sought that is not a string literal"). `array` writes `X` as
+    /// JSON.
+    fn write_typed_json_array_membership(
+        &self,
+        _c: &mut Converter,
+        _number: bool,
+        _is_jsonb: bool,
+        _elem: F,
+        _array: F,
+    ) -> R {
+        Err(unsupported(
+            "a column or a number sought in a JSON value",
+            self.as_dyn(),
+        ))
     }
 
     /// Whether membership in a `dyn` JSON value has a form; where it has
@@ -971,16 +1079,87 @@ pub(crate) trait SqlDialect: Sync {
         Ok(false)
     }
 
-    /// [`SqlDialect::write_json_key_membership`], COALESCEd to FALSE with
-    /// `null_false` where a NULL key would make it NULL.
-    fn write_json_key_test(&self, c: &mut Converter, null_false: bool, elem: F, value: F) -> R {
-        if null_false && !self.json_key_membership_is_null_safe() {
-            c.w("COALESCE(");
-            self.write_json_key_membership(c, elem, value)?;
-            c.w(", FALSE)");
-            return Ok(());
-        }
-        self.write_json_key_membership(c, elem, value)
+    /// The test that the element of a comprehension over a JSON list whose
+    /// type says nothing of its elements, bound as JSON to `iter_var`, is of
+    /// the JSON type `kind`: `jsonb_typeof(r) = 'number'` (SPEC.md, "JSON
+    /// key chains", "Loop elements compared with a value").
+    fn write_json_element_kind_test(
+        &self,
+        _c: &mut Converter,
+        _iter_var: &str,
+        _is_jsonb: bool,
+        _kind: JsonKind,
+    ) -> R {
+        Err(unsupported(
+            "a comparison of an element of a JSON list whose type is not declared",
+            self.as_dyn(),
+        ))
+    }
+
+    /// The value of such an element read as `kind` (a number, a string or a
+    /// boolean), where its JSON type is `kind`: `(r #>> '{}')::numeric`.
+    fn write_json_element_kind_value(
+        &self,
+        _c: &mut Converter,
+        _iter_var: &str,
+        _kind: JsonKind,
+    ) -> R {
+        Err(unsupported(
+            "a comparison of an element of a JSON list whose type is not declared",
+            self.as_dyn(),
+        ))
+    }
+
+    /// Such an element compared by `sql_op` with the boolean `value`, where
+    /// it is a JSON boolean: `(r #>> '{}')::boolean = TRUE`.
+    fn write_json_element_bool_comparison(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        sql_op: &str,
+        value: bool,
+    ) -> R {
+        self.write_json_element_kind_value(c, iter_var, JsonKind::Bool)?;
+        c.w(&format!(
+            " {sql_op} {}",
+            if value { "TRUE" } else { "FALSE" }
+        ));
+        Ok(())
+    }
+
+    /// The test that such an element is JSON null: `jsonb_typeof(r) =
+    /// 'null'`.
+    fn write_json_element_null_test(&self, c: &mut Converter, iter_var: &str, is_jsonb: bool) -> R {
+        let _ = (c, iter_var, is_jsonb);
+        Err(unsupported(
+            "a comparison of an element of a JSON list whose type is not declared",
+            self.as_dyn(),
+        ))
+    }
+
+    /// The test that the parent of a `has()` read through a list index that
+    /// reads nothing is an object, with `NULL` for the read: `jsonb_typeof(NULL)
+    /// = 'object'`; on Spark, which tests the parent by reading it,
+    /// `NULL IS NOT NULL`.
+    fn write_json_nothing_object_test(&self, c: &mut Converter, is_jsonb: bool) -> R {
+        self.write_json_object_test(
+            c,
+            &mut |c: &mut Converter| {
+                c.w("NULL");
+                Ok(())
+            },
+            &[],
+            is_jsonb,
+        )
+    }
+
+    /// Whether an index into such an element is read under a test that it
+    /// is an array, where the dialect's read is not NULL for any other value
+    /// and the read does not test it already (SQLite, whose `json_extract`
+    /// fails on a string element; PostgreSQL and MySQL test each list they
+    /// index).
+    fn json_element_index_needs_array_test(&self) -> bool {
+        false
     }
 
     /// Whether [`SqlDialect::write_json_key_membership`] is FALSE, not NULL,

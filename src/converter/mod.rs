@@ -37,7 +37,7 @@ use cel::IdedExpr;
 use cel::common::ast::{EntryExpr, Expr, LiteralValue};
 
 use crate::ast::{self, op};
-use crate::dialect::{F, R, SqlDialect};
+use crate::dialect::{F, JsonKind, R, SqlDialect};
 use crate::error::Error;
 use crate::schema::FieldSchema;
 use crate::util;
@@ -100,6 +100,12 @@ pub(crate) struct Converter {
     /// Iteration variables over a repeated field whose schema describes one
     /// element, and those fields.
     iter_var_fields: HashMap<String, Vec<FieldSchema>>,
+    /// Iteration variables bound to the rows of a derived table of the
+    /// result of `map()`/`filter()`, whose column is `value`.
+    derived_table_vars: HashSet<String>,
+    /// Iteration variables bound, as JSON, to the elements of a JSON list
+    /// whose type says nothing of its elements.
+    dyn_element_vars: HashSet<String>,
     /// The variables of the Spark lambdas whose body is being written,
     /// innermost last, each with whether its body is in null-safe scope (see
     /// `in_null_safe_scope`).
@@ -143,11 +149,11 @@ pub(crate) struct Converter {
     /// test that a trailing list index reads a list (SPEC.md, "JSON key
     /// chains", "An index reads only a list"). Set around each read.
     pub(crate) root_jsonb: bool,
-    /// For the membership being written, whether the value sought names a
-    /// bare column of `json_each`'s names (`key`, `value`, ...), which a
-    /// `json_each` subquery would capture; decided from the AST by
-    /// [`Converter::names_json_each_column`].
-    pub(crate) sought_names_json_each_column: bool,
+    /// Whether the argument of the `json_each` being written reads a column
+    /// named as one of `json_each`'s own, not qualified, which SQLite would
+    /// read as its own hidden column; decided from the AST by
+    /// [`Converter::reads_bare_json_each_column`].
+    pub(crate) json_each_arg_captured: bool,
     /// The number of failure tests written (`write_failure_test`), and of
     /// JSON-null forms that are NULL where a value is missing (the two-values
     /// form, `AND e IS NOT NULL`), to tell whether a Spark `filter()`
@@ -199,6 +205,8 @@ impl Converter {
             comprehension_vars: HashMap::new(),
             json_element_vars: HashMap::new(),
             iter_var_fields: HashMap::new(),
+            derived_table_vars: HashSet::new(),
+            dyn_element_vars: HashSet::new(),
             lambda_bindings: Vec::new(),
             whole: HashSet::new(),
             and_operands: HashSet::new(),
@@ -214,7 +222,7 @@ impl Converter {
             int_memo: RefCell::new(HashMap::new()),
             index_memo: RefCell::new(HashMap::new()),
             root_jsonb: true,
-            sought_names_json_each_column: false,
+            json_each_arg_captured: false,
             list_null_memo: RefCell::new(HashMap::new()),
             accumulator_name_memo: RefCell::new(HashMap::new()),
             accumulator_names_memo: RefCell::new(HashMap::new()),
@@ -359,31 +367,54 @@ impl Converter {
         self.out.split_off(start)
     }
 
-    /// Whether `e` names, as a bare column, one of `json_each`'s column
-    /// names: an identifier, a column alias resolved, a JSON variable or an
-    /// iteration variable, of such a name (compared without regard to ASCII
-    /// case), anywhere in `e`. Read from the AST, once per membership.
-    pub(crate) fn names_json_each_column(&self, e: &IdedExpr) -> bool {
+    /// Whether `e` reads, not qualified, a column named as a column of
+    /// `json_each` (`key`, `value`, `type`, `atom`, `id`, `parent`,
+    /// `fullkey`, `path`, `json`, `root`, without regard to ASCII case): a
+    /// variable of the environment, a column alias resolved. An iteration
+    /// variable and a table are written qualified. Read from the AST
+    /// (SPEC.md, "Columns of a loop source").
+    pub(crate) fn reads_bare_json_each_column(&self, e: &IdedExpr) -> bool {
+        const ARGUMENT_COLUMNS: &[&str] = &[
+            "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root",
+        ];
         let mut found = false;
         ast::walk(e, &mut |x| {
             if found {
                 return;
             }
-            if let Some(name) = ast::ident(x) {
-                let resolved = self
-                    .opts
-                    .column_aliases
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map_or(name, |(_, column)| column.as_str());
-                found = [name, resolved].iter().any(|n| {
-                    util::JSON_EACH_COLUMNS
-                        .iter()
-                        .any(|c| c.eq_ignore_ascii_case(n))
-                });
+            let Some(name) = ast::ident(x) else {
+                return;
+            };
+            if self.is_comprehension_var(name)
+                || (self.schema(name).is_some() && !self.is_json_variable_root(Some(name)))
+            {
+                return;
             }
+            let resolved = self
+                .opts
+                .column_aliases
+                .iter()
+                .find(|(n, _)| n == name)
+                .map_or(name, |(_, column)| column.as_str());
+            found = ARGUMENT_COLUMNS
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(resolved));
         });
         found
+    }
+
+    /// Runs `f` with [`Converter::json_each_arg_captured`] set for the
+    /// argument `arg`, restored after.
+    pub(crate) fn with_json_each_arg<T>(
+        &mut self,
+        arg: &IdedExpr,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let captured = self.reads_bare_json_each_column(arg);
+        let saved = std::mem::replace(&mut self.json_each_arg_captured, captured);
+        let result = f(self);
+        self.json_each_arg_captured = saved;
+        result
     }
 
     fn check_limits(&self) -> R {
@@ -802,6 +833,12 @@ impl Converter {
             self.julian_operands.insert(rhs.id);
         }
 
+        // An element of a JSON list whose type says nothing of it, compared
+        // with a literal: made where its JSON type is the literal's.
+        if is_comparison(f) && self.write_dyn_element_comparison(f, lhs, rhs)? {
+            return Ok(());
+        }
+
         if f == op::EQUALS || f == op::NOT_EQUALS {
             let is_not = f == op::NOT_EQUALS;
             // Two columns, where the dialect has no form for them (SPEC.md,
@@ -944,6 +981,97 @@ impl Converter {
         self.write_comparison(f, lhs, rhs, sql_op, whole)
     }
 
+    /// `r == 1`, `r > 3`, `r == true`, `r == "x"` and `r == null` of an
+    /// element of a comprehension over a JSON list whose type says nothing
+    /// of its elements, bound as JSON: the comparison is made where the
+    /// element's JSON type is the literal's, `CASE WHEN <type> THEN <cmp>
+    /// ELSE FALSE END` for `==`, `ELSE TRUE` for `!=` and no `ELSE` for an
+    /// ordering, and `r == null` is its JSON-null test (SPEC.md, "JSON key
+    /// chains", "Loop elements compared with a value"). False, with nothing
+    /// written, for any other comparison.
+    fn write_dyn_element_comparison(
+        &mut self,
+        f: &str,
+        lhs: &IdedExpr,
+        rhs: &IdedExpr,
+    ) -> Result<bool, Error> {
+        let is_element = |e: &IdedExpr| {
+            ast::ident(e)
+                .filter(|v| self.dyn_element_vars.contains(*v) && self.is_comprehension_var(v))
+                .map(str::to_string)
+        };
+        let (var, other, var_left) = match (is_element(lhs), is_element(rhs)) {
+            (Some(v), None) => (v, rhs, true),
+            (None, Some(v)) => (v, lhs, false),
+            _ => return Ok(false),
+        };
+        let Some(literal) = ast::literal(other) else {
+            return Ok(false);
+        };
+        let kind = match literal {
+            LiteralValue::Int(_) | LiteralValue::UInt(_) | LiteralValue::Double(_) => {
+                Some(JsonKind::Number)
+            }
+            LiteralValue::String(_) => Some(JsonKind::String),
+            LiteralValue::Boolean(_) => Some(JsonKind::Bool),
+            LiteralValue::Null => None,
+            _ => return Ok(false),
+        };
+        let is_jsonb = self.json_element_vars.get(&var).copied().unwrap_or(true);
+        let is_ne = f == op::NOT_EQUALS;
+        let ordering = !(is_ne || f == op::EQUALS);
+        // With the element on the right, an ordering is turned around.
+        let f = if var_left {
+            f
+        } else {
+            match f {
+                op::LESS => op::GREATER,
+                op::LESS_EQUALS => op::GREATER_EQUALS,
+                op::GREATER => op::LESS,
+                op::GREATER_EQUALS => op::LESS_EQUALS,
+                other => other,
+            }
+        };
+        let sql_op = sql_comparison(f).expect("a comparison");
+        let d = self.d;
+        // NULL for an ordering with a value of another type, where CEL
+        // fails: a predicate that can fail.
+        self.failure_tests += 1;
+        let Some(kind) = kind else {
+            if ordering {
+                return Err(Error::UnsupportedExpression(
+                    "an ordering comparison with null".into(),
+                ));
+            }
+            if is_ne {
+                self.w("NOT (");
+            }
+            d.write_json_element_null_test(self, &var, is_jsonb)?;
+            if is_ne {
+                self.w(")");
+            }
+            return Ok(true);
+        };
+        self.deeper(|c| {
+            c.w("CASE WHEN ");
+            d.write_json_element_kind_test(c, &var, is_jsonb, kind)?;
+            c.w(" THEN ");
+            if let Some(value) = ast::bool_literal(other) {
+                d.write_json_element_bool_comparison(c, &var, sql_op, value)?;
+            } else {
+                d.write_json_element_kind_value(c, &var, kind)?;
+                c.w(&format!(" {sql_op} "));
+                c.visit(other)?;
+            }
+            if !ordering {
+                c.w(if is_ne { " ELSE TRUE" } else { " ELSE FALSE" });
+            }
+            c.w(" END");
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
     fn relation_in(
         &mut self,
         lhs: &IdedExpr,
@@ -952,17 +1080,15 @@ impl Converter {
         whole: bool,
         top: bool,
     ) -> R {
-        // Set for this membership's own forms; one nested in an operand sets
-        // its own, and this one is restored after it.
-        let captured = self.names_json_each_column(lhs);
-        let saved = std::mem::replace(&mut self.sought_names_json_each_column, captured);
-        let result = if negated {
-            self.write_negated_in(lhs, rhs)
-        } else {
-            self.visit_in(lhs, rhs, whole, top)
-        };
-        self.sought_names_json_each_column = saved;
-        result
+        // The value sought may name a column of `json_each`'s names; the
+        // list read is the argument of `json_each` on SQLite.
+        self.with_json_each_arg(rhs, |c| {
+            if negated {
+                c.write_negated_in(lhs, rhs)
+            } else {
+                c.visit_in(lhs, rhs, whole, top)
+            }
+        })
     }
 
     /// `lhs <=> rhs` or `NOT (lhs <=> rhs)` of an element and `other`, the
@@ -1312,6 +1438,12 @@ impl Converter {
     /// Writes the operand `e` with `write`, in parentheses where the dialect
     /// needs a one-step JSON access to be (DuckDB), unless `bare_json`.
     fn write_json_safe_operand(&mut self, e: &IdedExpr, write: F, bare_json: bool) -> R {
+        // An index into a loop element is parenthesized wherever it is, as
+        // a chain is (SPEC.md, "JSON key chains", "Loop elements compared
+        // with a value").
+        let bare_json = bare_json
+            && !matches!(ast::binary(e, op::INDEX),
+                Some((obj, _)) if ast::ident(obj).is_some_and(|v| self.dyn_element_vars.contains(v)));
         if !bare_json
             && self.d.json_comparison_operand_needs_parentheses()
             && self.json_access_steps(e) == 1
@@ -1795,15 +1927,18 @@ impl Converter {
             return Ok(());
         }
         if let Some(i) = ast::int_literal(index) {
-            if i < 0 {
-                return Err(Error::InvalidArguments(format!(
-                    "negative list index {i} is not supported"
-                )));
-            }
-            if i > i64::from(i32::MAX) {
-                return Err(Error::InvalidArguments(format!(
-                    "list index {i} is too large"
-                )));
+            // A literal index that is negative or 2^31 or more fails in CEL
+            // on every list, and reads nothing (SPEC.md, "JSON key chains",
+            // "List indexes that read nothing").
+            if i < 0 || i > i64::from(i32::MAX) {
+                if !d.supports_list_index() {
+                    return Err(Error::UnsupportedDialectFeature(format!(
+                        "list indexing is not supported by {}",
+                        d.display_name()
+                    )));
+                }
+                self.w("NULL");
+                return Ok(());
             }
             if self.is_string_element(e, obj) {
                 let column = self.is_native_list_column(obj);
