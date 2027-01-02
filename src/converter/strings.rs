@@ -713,7 +713,9 @@ impl Converter {
         // has(x[i].f) over a list held in JSON, where the dialect has no
         // exact form for it.
         if !self.d.json_has_off_list_element()
-            && matches!(ast::binary(operand, ast::op::INDEX), Some((_, i)) if ast::string_literal(i).is_none())
+            && matches!(ast::binary(operand, ast::op::INDEX),
+                Some((_, i)) if ast::string_literal(i).is_none()
+                    && !matches!(super::json::literal_index_step(i), Some(crate::path::Step::Nothing)))
             && (self.is_json_variable_root(table) || self.json_list_index_source(operand).is_some())
         {
             return Err(Error::UnsupportedDialectFeature(format!(
@@ -824,12 +826,26 @@ impl Converter {
                 d.display_name()
             )));
         }
-        // A read through an index that reads nothing: NULL, as CEL fails.
+        let start = self.len();
+        // A read through an index that reads nothing: NULL, as CEL fails;
+        // away from the top the guard is kept around the NULL read (SPEC.md,
+        // "JSON key chains", "List indexes that read nothing").
         if crate::path::reads_nothing(keys) {
-            self.w("NULL");
+            if self.is_top(e) {
+                self.w("NULL");
+                return Ok(());
+            }
+            self.w("CASE WHEN ");
+            d.write_json_nothing_object_test(self, is_jsonb)?;
+            self.w(" THEN NULL IS NOT NULL END");
+            if self.not_operands.contains(&e.id) {
+                let form = self.take_from(start);
+                self.w("(");
+                self.w(&form);
+                self.w(")");
+            }
             return Ok(());
         }
-        let start = self.len();
         let guarded = !self.is_top(e) && d.json_has_needs_object_guard();
         let element_test = match element {
             Some(var) => {

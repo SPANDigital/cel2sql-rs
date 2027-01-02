@@ -1,6 +1,6 @@
 - id: comprehensions/all
   note: |-
-    On DuckDB before 2.0, UNNEST(list) AS x names the row, a struct, and not the element. AS _t(x) names the element on every version. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its all(); NOT EXISTS is true over the no rows a NULL list gives, so all() over a list column is guarded wherever it stands, CASE WHEN <list> IS NOT NULL THEN ... END, as a list read from a JSON key is. BigQuery stores no NULL array, and is not guarded. Before v0.16.0 the case expected the bare NOT EXISTS (SPEC.md, "NULL list columns"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    On DuckDB before 2.0, UNNEST(list) AS x names the row, a struct, and not the element. AS _t(x) names the element on every version. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its all(); NOT EXISTS is true over the no rows a NULL list gives, so all() over a list column is guarded wherever it stands, CASE WHEN <list> IS NOT NULL THEN ... END, as a list read from a JSON key is. BigQuery stores no NULL array, and is not guarded. Before v0.16.0 the case expected the bare NOT EXISTS (SPEC.md, "NULL list columns"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.all(x, x != "bad")
   env: default
@@ -8,9 +8,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE NOT (x IS DISTINCT FROM 'bad')) END
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (NOT (x.value <=> 'bad'))) = 0 END
+      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (NOT (x.`$value` <=> 'bad'))) = 0 END
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE NOT (x.value IS NOT 'bad')) END
+      CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE NOT (x."$value" IS NOT 'bad')) END
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE NOT (x IS DISTINCT FROM 'bad')) END
     bigquery: |-
@@ -25,7 +25,7 @@
 
 - id: comprehensions/exists
   note: |-
-    On OpenSearch a list of scalars is a multi-valued field, and a comparison of it with a constant matches if any value does, so exists() with such a predicate is that comparison; EXISTS (SELECT ...) does not run there (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    On OpenSearch a list of scalars is a multi-valued field, and a comparison of it with a constant matches if any value does, so exists() with such a predicate is that comparison; EXISTS (SELECT ...) does not run there (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(x, x == "good")
   env: default
@@ -33,9 +33,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'good')
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'good') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = 'good') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE x.value = 'good')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" = 'good')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE x = 'good')
     bigquery: |-
@@ -50,7 +50,7 @@
 
 - id: comprehensions/exists_one
   note: |-
-    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns").
+    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists_one(x, x == "unique")
   env: default
@@ -58,9 +58,9 @@
     postgresql: |-
       (SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'unique') = 1
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'unique') = 1
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = 'unique') = 1
     sqlite: |-
-      (SELECT COUNT(*) FROM json_each(string_list) AS x WHERE x.value = 'unique') = 1
+      (SELECT COUNT(*) FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" = 'unique') = 1
     duckdb: |-
       (SELECT COUNT(*) FROM UNNEST(string_list) AS _t(x) WHERE x = 'unique') = 1
     bigquery: |-
@@ -75,7 +75,7 @@
 
 - id: comprehensions/filter
   note: |-
-    From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.filter(x, x != "bad")
   env: default
@@ -83,7 +83,7 @@
     postgresql: |-
       ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'bad')
     sqlite: |-
-      (SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'bad')
+      (SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'bad')
     duckdb: |-
       ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'bad')
     bigquery: |-
@@ -96,7 +96,7 @@
 
 - id: comprehensions/filter_size
   note: |-
-    From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). Before v0.20.0 the PostgreSQL, MySQL, SQLite and DuckDB text had no guard; the size of the filtered list was 0 for a NULL list, where CEL fails, and is now guarded, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"; comprehensions/filter_size_zero_null_list). Its rows are the same, since 0 is not 1.
+    From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). Before v0.20.0 the PostgreSQL, MySQL, SQLite and DuckDB text had no guard; the size of the filtered list was 0 for a NULL list, where CEL fails, and is now guarded, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"; comprehensions/filter_size_zero_null_list). Its rows are the same, since 0 is not 1. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(string_list.filter(x, x != "bad")) == 1
   env: default
@@ -104,9 +104,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'bad'), 1), 0) END = 1
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad'))), 0) END = 1
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'bad'))), 0) END = 1
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'bad')), 0) END = 1
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'bad')), 0) END = 1
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'bad')), 0) END = 1
     bigquery: |-
@@ -122,7 +122,7 @@
 
 - id: comprehensions/filter_size_null_list
   note: |-
-    size() of filter() of a NULL list. Row 28's string_list is NULL, which is CEL's null, and CEL fails on filter() of it, so no row is selected: no size is negative. On Spark filter(NULL, ...) is NULL, and size(NULL) is -1 without ANSI mode (spark.sql.legacy.sizeOfNull), so size(filter(...)) < 0 selected row 28 (3.5.3, and 4.3.0 with ANSI off); array_size(NULL) is NULL whatever the settings (SPEC.md, "NULL list columns"). On PostgreSQL, MySQL, SQLite and DuckDB the size is guarded, CASE WHEN string_list IS NOT NULL THEN ... END, so that it is NULL for a NULL list (comprehensions/filter_size_zero_null_list).
+    size() of filter() of a NULL list. Row 28's string_list is NULL, which is CEL's null, and CEL fails on filter() of it, so no row is selected: no size is negative. On Spark filter(NULL, ...) is NULL, and size(NULL) is -1 without ANSI mode (spark.sql.legacy.sizeOfNull), so size(filter(...)) < 0 selected row 28 (3.5.3, and 4.3.0 with ANSI off); array_size(NULL) is NULL whatever the settings (SPEC.md, "NULL list columns"). On PostgreSQL, MySQL, SQLite and DuckDB the size is guarded, CASE WHEN string_list IS NOT NULL THEN ... END, so that it is NULL for a NULL list (comprehensions/filter_size_zero_null_list). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(string_list.filter(x, x != "bad")) < 0
   env: default
@@ -130,9 +130,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'bad'), 1), 0) END < 0
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad'))), 0) END < 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'bad'))), 0) END < 0
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'bad')), 0) END < 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'bad')), 0) END < 0
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'bad')), 0) END < 0
     bigquery: |-
@@ -148,7 +148,7 @@
 
 - id: comprehensions/filter_size_zero_null_list
   note: |-
-    size() of filter() compared with 0. Row 28's string_list is NULL, which is CEL's null, and CEL fails on filter() of it, so the row is not selected; the other rows with no element but bad are those whose list is empty. On PostgreSQL, MySQL, SQLite and DuckDB the filtered list of a NULL list is empty, its length NULL or 0, and COALESCE(..., 0) made it 0, so the text without a guard selected row 28 (PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite, DuckDB 1.4.5, 1.5.6 and 2.0.0). The size is guarded with the list column, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"). On Spark filter() of a NULL array is NULL and array_size() of it NULL. BigQuery stores no NULL array.
+    size() of filter() compared with 0. Row 28's string_list is NULL, which is CEL's null, and CEL fails on filter() of it, so the row is not selected; the other rows with no element but bad are those whose list is empty. On PostgreSQL, MySQL, SQLite and DuckDB the filtered list of a NULL list is empty, its length NULL or 0, and COALESCE(..., 0) made it 0, so the text without a guard selected row 28 (PostgreSQL 16 and 17, MySQL 8.0 and 8.4, SQLite, DuckDB 1.4.5, 1.5.6 and 2.0.0). The size is guarded with the list column, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"). On Spark filter() of a NULL array is NULL and array_size() of it NULL. BigQuery stores no NULL array. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(string_list.filter(x, x != "bad")) == 0
   env: default
@@ -156,9 +156,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'bad'), 1), 0) END = 0
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad'))), 0) END = 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'bad'))), 0) END = 0
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'bad')), 0) END = 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'bad')), 0) END = 0
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'bad')), 0) END = 0
     bigquery: |-
@@ -174,7 +174,7 @@
 
 - id: comprehensions/map_size_zero_null_list
   note: |-
-    size() of map() compared with 0. Row 28's string_list is NULL, and CEL fails on map() of it, so the row is not selected; the rows selected are those whose list is empty. As for filter(), the mapped list of a NULL list is empty on PostgreSQL, MySQL, SQLite and DuckDB, and the text without a guard selected row 28; the size is guarded, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"). On Spark transform() of a NULL array is NULL. BigQuery stores no NULL array. Before v0.20.0 no case took size() of map().
+    size() of map() compared with 0. Row 28's string_list is NULL, and CEL fails on map() of it, so the row is not selected; the rows selected are those whose list is empty. As for filter(), the mapped list of a NULL list is empty on PostgreSQL, MySQL, SQLite and DuckDB, and the text without a guard selected row 28; the size is guarded, CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns"). On Spark transform() of a NULL array is NULL. BigQuery stores no NULL array. Before v0.20.0 no case took size() of map(). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(string_list.map(x, x + "!")) == 0
   env: default
@@ -182,9 +182,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS x), 1), 0) END = 0
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(CONCAT(x.value, '!')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x)), 0) END = 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(CONCAT(x.`$value`, '!')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x)), 0) END = 0
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x.value || '!') FROM json_each(string_list) AS x)), 0) END = 0
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x."$value" || '!') FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x)), 0) END = 0
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS _t(x))), 0) END = 0
     bigquery: |-
@@ -200,7 +200,7 @@
 
 - id: comprehensions/map_transform
   note: |-
-    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.map(x, x + "_suffix")
   env: default
@@ -208,7 +208,7 @@
     postgresql: |-
       ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS x)
     sqlite: |-
-      (SELECT json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x)
+      (SELECT json_group_array(x."$value" || '_suffix') FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x)
     duckdb: |-
       ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS _t(x))
     bigquery: |-
@@ -221,7 +221,7 @@
 
 - id: comprehensions/map_transform_membership
   note: |-
-    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     "good_suffix" in string_list.map(x, x + "_suffix")
   env: default
@@ -229,7 +229,7 @@
     postgresql: |-
       'good_suffix' = ANY(ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS x))
     sqlite: |-
-      'good_suffix' IN (SELECT value FROM json_each((SELECT json_group_array(x.value || '_suffix') FROM json_each(string_list) AS x)))
+      'good_suffix' IN (SELECT value FROM json_each((SELECT json_group_array(x."$value" || '_suffix') FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x)))
     bigquery: |-
       'good_suffix' IN UNNEST(ARRAY(SELECT x || '_suffix' FROM UNNEST(string_list) AS x))
     spark: |-
@@ -248,14 +248,15 @@
 
 - id: comprehensions/all_int_list
   note: |-
-    all() over a list of ints. Only row 2's scores hold a value under 60; an empty list satisfies all(). On MySQL the element is TEXT from JSON_TABLE, and the comparison with an integer is numeric. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its all(); NOT EXISTS is true over the no rows a NULL list gives, so all() over a list column is guarded wherever it stands, CASE WHEN <list> IS NOT NULL THEN ... END, as a list read from a JSON key is. BigQuery stores no NULL array, and is not guarded. Before v0.16.0 the case expected the bare NOT EXISTS (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    all() over a list of ints. Only row 2's scores hold a value under 60; an empty list satisfies all(). On MySQL the element is TEXT from JSON_TABLE, and the comparison with an integer is numeric. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its all(); NOT EXISTS is true over the no rows a NULL list gives, so all() over a list column is guarded wherever it stands, CASE WHEN <list> IS NOT NULL THEN ... END, as a list read from a JSON key is. BigQuery stores no NULL array, and is not guarded. Before v0.16.0 the case expected the bare NOT EXISTS (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: scores.all(s, s >= 60)
   env: default
   sql:
     postgresql: CASE WHEN scores IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE NOT (s >= 60)) END
     mysql: |-
-      CASE WHEN scores IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE NOT (s.value >= 60)) = 0 END
-    sqlite: CASE WHEN scores IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(scores) AS s WHERE NOT (s.value >= 60)) END
+      CASE WHEN scores IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE NOT (s.`$value` >= 60)) = 0 END
+    sqlite: |-
+      CASE WHEN scores IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(scores)) AS s WHERE NOT (s."$value" >= 60)) END
     duckdb: CASE WHEN scores IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS _t(s) WHERE NOT (s >= 60)) END
     bigquery: NOT EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE NOT (s >= 60))
     spark: forall(scores, s -> s >= 60)
@@ -268,14 +269,15 @@
 
 - id: comprehensions/exists_outer_column
   note: |-
-    The predicate refers to a column of the row as well as to the element. Row 1's 85 is under 90, three times its age; row 2's 55 is not under 51. From v0.11.0 conversion must fail on OpenSearch: a list of scalars is a multi-valued field, and a predicate that uses another column runs as a script, which sees one value of the list (the smallest), so no SQL tests every element: scores > 86 + 0 * age selects nothing, where scores > 86 selects row 1 (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    The predicate refers to a column of the row as well as to the element. Row 1's 85 is under 90, three times its age; row 2's 55 is not under 51. From v0.11.0 conversion must fail on OpenSearch: a list of scalars is a multi-valued field, and a predicate that uses another column runs as a script, which sees one value of the list (the smallest), so no SQL tests every element: scores > 86 + 0 * age selects nothing, where scores > 86 selects row 1 (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: scores.exists(s, s < age * 3)
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE s < age * 3)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE s.value < age * 3) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(scores) AS s WHERE s.value < age * 3)
+      (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE s.`$value` < age * 3) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(scores)) AS s WHERE s."$value" < age * 3)
     duckdb: EXISTS (SELECT 1 FROM UNNEST(scores) AS _t(s) WHERE s < age * 3)
     bigquery: EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE s < age * 3)
     spark: exists(scores, s -> s < age * 3)
@@ -288,14 +290,15 @@
 
 - id: comprehensions/exists_literal_list
   note: |-
-    exists() over a literal list, compared with a column of the row. Rows 2 and 3 are 17 and 45. On OpenSearch there is no FROM over a literal list; exists() over one is the OR of the predicate with each element in place of the variable (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.27.0 the element was compared by = at the top of the subquery, as == of a column and a literal is; == of two values whose NULL is CEL's null, columns or elements, is null-safe wherever it is, the top included, by the forms of SPEC.md, "NULL columns", and on Spark by <=> in the lambda of an exists() at the top. The list holds no null, and the rows are the same; row 29's age is NULL, and 17 == null and 45 == null are false.
+    exists() over a literal list, compared with a column of the row. Rows 2 and 3 are 17 and 45. On OpenSearch there is no FROM over a literal list; exists() over one is the OR of the predicate with each element in place of the variable (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.27.0 the element was compared by = at the top of the subquery, as == of a column and a literal is; == of two values whose NULL is CEL's null, columns or elements, is null-safe wherever it is, the top included, by the forms of SPEC.md, "NULL columns", and on Spark by <=> in the lambda of an exists() at the top. The list holds no null, and the rows are the same; row 29's age is NULL, and 17 == null and 45 == null are false. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: '[17, 45].exists(a, a == age)'
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(ARRAY[17, 45]) AS a WHERE a IS NOT DISTINCT FROM age)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(17, 45), '$[*]' COLUMNS(value TEXT PATH '$')) AS a WHERE a.value <=> age) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(json_array(17, 45)) AS a WHERE a.value IS age)
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(17, 45), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS a WHERE a.`$value` <=> age) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array(17, 45))) AS a WHERE a."$value" IS age)
     duckdb: EXISTS (SELECT 1 FROM UNNEST([17, 45]) AS _t(a) WHERE a IS NOT DISTINCT FROM age)
     bigquery: EXISTS (SELECT 1 FROM UNNEST([17, 45]) AS a WHERE a IS NOT DISTINCT FROM age)
     spark: exists(array(17, 45), a -> a <=> age)
@@ -306,14 +309,15 @@
 
 - id: comprehensions/exists_one_literal_list
   note: |-
-    exists_one() over a literal list. Exactly one of 10, 20 and 30 is greater than the age when the age is at least 20 and under 30. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). Before v0.27.0 the Spark text was array_size(filter(array(10, 20, 30), x -> x > age)) = 1. CEL fails on 10 > null, and so does the predicate on row 29, whose age is NULL; filter() drops an element on which the predicate is NULL, and its ! selected row 29 (comprehensions/exists_one_literal_list_negated). exists_one() whose predicate can be NULL where CEL fails is counted only where forall(L, x -> (p) IS NOT NULL) is true, wherever it is (SPEC.md, "Comprehensions on Spark"); at the top the rows are the same (3.5.3 and 4.3.0, with and without ANSI mode). The other dialects count with COUNT(*) ... WHERE p, which passes over the NULL predicate; that gap is not covered.
+    exists_one() over a literal list. Exactly one of 10, 20 and 30 is greater than the age when the age is at least 20 and under 30. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). Before v0.27.0 the Spark text was array_size(filter(array(10, 20, 30), x -> x > age)) = 1. CEL fails on 10 > null, and so does the predicate on row 29, whose age is NULL; filter() drops an element on which the predicate is NULL, and its ! selected row 29 (comprehensions/exists_one_literal_list_negated). exists_one() whose predicate can be NULL where CEL fails is counted only where forall(L, x -> (p) IS NOT NULL) is true, wherever it is (SPEC.md, "Comprehensions on Spark"); at the top the rows are the same (3.5.3 and 4.3.0, with and without ANSI mode). The other dialects count with COUNT(*) ... WHERE p, which passes over the NULL predicate; that gap is not covered. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: '[10, 20, 30].exists_one(x, x > age)'
   env: default
   sql:
     postgresql: (SELECT COUNT(*) FROM UNNEST(ARRAY[10, 20, 30]) AS x WHERE x > age) = 1
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(10, 20, 30), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value > age) = 1
-    sqlite: (SELECT COUNT(*) FROM json_each(json_array(10, 20, 30)) AS x WHERE x.value > age) = 1
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(10, 20, 30), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` > age) = 1
+    sqlite: |-
+      (SELECT COUNT(*) FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array(10, 20, 30))) AS x WHERE x."$value" > age) = 1
     duckdb: (SELECT COUNT(*) FROM UNNEST([10, 20, 30]) AS _t(x) WHERE x > age) = 1
     bigquery: (SELECT COUNT(*) FROM UNNEST([10, 20, 30]) AS x WHERE x > age) = 1
     spark: CASE WHEN forall(array(10, 20, 30), x -> (x > age) IS NOT NULL) THEN array_size(filter(array(10, 20, 30), x -> x > age)) = 1 END
@@ -326,7 +330,7 @@
 
 - id: comprehensions/all_literal_list_string_column
   note: |-
-    all() over a literal list of strings, compared with a string column. Rows 11, 12 and 13 are named a or b. From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    all() over a literal list of strings, compared with a string column. Rows 11, 12 and 13 are named a or b. From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     ["a", "b"].all(x, x != name)
   env: default
@@ -334,9 +338,9 @@
     postgresql: |-
       NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY['a', 'b']) AS x WHERE NOT (x IS DISTINCT FROM name))
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('a', 'b'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (NOT (x.value <=> name))) = 0
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('a', 'b'), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (NOT (x.`$value` <=> name))) = 0
     sqlite: |-
-      NOT EXISTS (SELECT 1 FROM json_each(json_array('a', 'b')) AS x WHERE NOT (x.value IS NOT name))
+      NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array('a', 'b'))) AS x WHERE NOT (x."$value" IS NOT name))
     duckdb: |-
       NOT EXISTS (SELECT 1 FROM UNNEST(['a', 'b']) AS _t(x) WHERE NOT (x IS DISTINCT FROM name))
     bigquery: |-
@@ -355,7 +359,7 @@
 
 - id: comprehensions/exists_starts_with_element
   note: |-
-    startsWith() whose prefix is the element, not a literal, so the wildcards in it are escaped in SQL with REPLACE. Unescaped, the prefix 5_ would match row 19, 555-1234. On MySQL || is logical OR, so the prefix and '%' are joined with CONCAT: REPLACE(...) || '%' is a syntax error before ESCAPE on 8.0 and 8.4. On OpenSearch there is no FROM over a literal list; exists() over one is the OR of the predicate with each element in place of the variable, and startsWith() is LOCATE(prefix, s) = 1, since LIKE ignores case there (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    startsWith() whose prefix is the element, not a literal, so the wildcards in it are escaped in SQL with REPLACE. Unescaped, the prefix 5_ would match row 19, 555-1234. On MySQL || is logical OR, so the prefix and '%' are joined with CONCAT: REPLACE(...) || '%' is a syntax error before ESCAPE on 8.0 and 8.4. On OpenSearch there is no FROM over a literal list; exists() over one is the OR of the predicate with each element in place of the variable, and startsWith() is LOCATE(prefix, s) = 1, since LIKE ignores case there (SPEC.md, "OpenSearch"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     ["5_", "Al"].exists(p, name.startsWith(p))
   env: default
@@ -363,9 +367,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(ARRAY['5_', 'Al']) AS p WHERE name LIKE REPLACE(REPLACE(REPLACE(p, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE E'\\')
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('5_', 'Al'), '$[*]' COLUMNS(value TEXT PATH '$')) AS p WHERE name LIKE CONCAT(REPLACE(REPLACE(REPLACE(p.value, '\\', '\\\\'), '%', '\\%'), '_', '\\_'), '%') ESCAPE '\\') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('5_', 'Al'), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS p WHERE name LIKE CONCAT(REPLACE(REPLACE(REPLACE(p.`$value`, '\\', '\\\\'), '%', '\\%'), '_', '\\_'), '%') ESCAPE '\\') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(json_array('5_', 'Al')) AS p WHERE name LIKE REPLACE(REPLACE(REPLACE(p.value, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array('5_', 'Al'))) AS p WHERE name LIKE REPLACE(REPLACE(REPLACE(p."$value", '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(['5_', 'Al']) AS _t(p) WHERE name LIKE REPLACE(REPLACE(REPLACE(p, '\', '\\'), '%', '\%'), '_', '\_') || '%' ESCAPE '\')
     bigquery: |-
@@ -383,7 +387,7 @@
 
 - id: comprehensions/map_then_exists
   note: |-
-    exists() over the result of map(). On MySQL, JSON_TABLE((SELECT JSON_ARRAYAGG(...) FROM JSON_TABLE(string_list, ...)), ...) fails on 8.0 and 8.4 ("Unknown column 'string_list' in 'a table function argument'"): a subquery in the argument of JSON_TABLE does not see the row's columns. The mapped values are a derived table instead, which does. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    exists() over the result of map(). On MySQL, JSON_TABLE((SELECT JSON_ARRAYAGG(...) FROM JSON_TABLE(string_list, ...)), ...) fails on 8.0 and 8.4 ("Unknown column 'string_list' in 'a table function argument'"): a subquery in the argument of JSON_TABLE does not see the row's columns. The mapped values are a derived table instead, which does. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.map(x, x + "!").exists(y, y == "good!")
   env: default
@@ -391,9 +395,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS x)) AS y WHERE y = 'good!')
     mysql: |-
-      (SELECT COUNT(*) FROM (SELECT CONCAT(x.value, '!') AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE y.value = 'good!') > 0
+      (SELECT COUNT(*) FROM (SELECT CONCAT(x.`$value`, '!') AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x) AS y WHERE y.value = 'good!') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value || '!') FROM json_each(string_list) AS x)) AS y WHERE y.value = 'good!')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each((SELECT json_group_array(x."$value" || '!') FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x))) AS y WHERE y."$value" = 'good!')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS _t(x))) AS _t(y) WHERE y = 'good!')
     bigquery: |-
@@ -409,7 +413,7 @@
 
 - id: comprehensions/filter_then_exists
   note: |-
-    exists() over the result of filter(). On MySQL the filtered elements are a derived table, for the reason given in comprehensions/map_then_exists. Row 15 holds good and bad. From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    exists() over the result of filter(). On MySQL the filtered elements are a derived table, for the reason given in comprehensions/map_then_exists. Row 15 holds good and bad. From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.filter(x, x != "bad").exists(y, y == "good")
   env: default
@@ -417,9 +421,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'bad')) AS y WHERE y = 'good')
     mysql: |-
-      (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'bad')) AS y WHERE y.value = 'good') > 0
+      (SELECT COUNT(*) FROM (SELECT x.`$value` AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'bad')) AS y WHERE y.value = 'good') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'bad')) AS y WHERE y.value = 'good')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'bad'))) AS y WHERE y."$value" = 'good')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'bad')) AS _t(y) WHERE y = 'good')
     bigquery: |-
@@ -435,14 +439,15 @@
 
 - id: comprehensions/nested_exists
   note: |-
-    A comprehension inside another, over the same column, whose predicate uses both iteration variables. Rows 1 and 15 hold two different strings; row 16 holds unique twice. From v0.11.0 conversion must fail on OpenSearch: the inner predicate uses the outer iteration variable, which no query over a multi-valued field can express (SPEC.md, "OpenSearch"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    A comprehension inside another, over the same column, whose predicate uses both iteration variables. Rows 1 and 15 hold two different strings; row 16 holds unique twice. From v0.11.0 conversion must fail on OpenSearch: the inner predicate uses the outer iteration variable, which no query over a multi-valued field can express (SPEC.md, "OpenSearch"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: string_list.exists(x, string_list.exists(y, x != y))
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS y WHERE x IS DISTINCT FROM y))
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS y WHERE NOT (x.value <=> y.value)) > 0) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE EXISTS (SELECT 1 FROM json_each(string_list) AS y WHERE x.value IS NOT y.value))
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS y WHERE NOT (x.`$value` <=> y.`$value`)) > 0) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS y WHERE x."$value" IS NOT y."$value"))
     duckdb: EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(y) WHERE x IS DISTINCT FROM y))
     bigquery: EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS y WHERE x IS DISTINCT FROM y))
     spark: exists(string_list, x -> exists(string_list, y -> NOT (x <=> y)))
@@ -455,14 +460,15 @@
 
 - id: comprehensions/nesting_at_limit
   note: |-
-    Three comprehensions nested, the most a port converts by default (see SPEC.md, "Limits"). The innermost refers to the outermost variable. From v0.11.0 conversion must fail on OpenSearch: the inner predicate uses an outer iteration variable, which no query over a multi-valued field can express (SPEC.md, "OpenSearch"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    Three comprehensions nested, the most a port converts by default (see SPEC.md, "Limits"). The innermost refers to the outermost variable. From v0.11.0 conversion must fail on OpenSearch: the inner predicate uses an outer iteration variable, which no query over a multi-valued field can express (SPEC.md, "OpenSearch"). From v0.16.0 an element of a list of scalars is compared as a column is: != is null-safe wherever it is, so that a NULL element, CEL's null, is unequal to the value (SPEC.md, "NULL columns"). No element in the fixtures is NULL here. Before v0.16.0 it was !=. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: string_list.exists(a, string_list.exists(b, string_list.exists(c, a != c)))
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(string_list) AS a WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS b WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS c WHERE a IS DISTINCT FROM c)))
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS a WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS b WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS c WHERE NOT (a.value <=> c.value)) > 0) > 0) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(string_list) AS a WHERE EXISTS (SELECT 1 FROM json_each(string_list) AS b WHERE EXISTS (SELECT 1 FROM json_each(string_list) AS c WHERE a.value IS NOT c.value)))
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS a WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS b WHERE (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS c WHERE NOT (a.`$value` <=> c.`$value`)) > 0) > 0) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS a WHERE EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS b WHERE EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS c WHERE a."$value" IS NOT c."$value")))
     duckdb: EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(a) WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(b) WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(c) WHERE a IS DISTINCT FROM c)))
     bigquery: EXISTS (SELECT 1 FROM UNNEST(string_list) AS a WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS b WHERE EXISTS (SELECT 1 FROM UNNEST(string_list) AS c WHERE a IS DISTINCT FROM c)))
     spark: exists(string_list, a -> exists(string_list, b -> exists(string_list, c -> NOT (a <=> c))))
@@ -486,7 +492,7 @@
 
 - id: comprehensions/exists_negated
   note: |-
-    NOT before exists(). On MySQL exists() is a COUNT(*) comparison, and NOT binds more loosely than >, so NOT (SELECT COUNT(*) ...) > 0 is NOT ((...) > 0). Only row 1 holds a. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its exists(). EXISTS is false over the no rows a NULL list gives, and its NOT selected row 28; away from the top exists() over a list column is guarded, NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (...) END). BigQuery stores no NULL array, and is not guarded. OpenSearch cannot tell a NULL list from an empty one, both having no values, and from v0.16.0 conversion must fail there. Before v0.16.0 the case expected NOT EXISTS (...), and NOT string_list = 'a' on OpenSearch (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    NOT before exists(). On MySQL exists() is a COUNT(*) comparison, and NOT binds more loosely than >, so NOT (SELECT COUNT(*) ...) > 0 is NOT ((...) > 0). Only row 1 holds a. Row 28's string_list is NULL, which is CEL's null, and CEL fails on its exists(). EXISTS is false over the no rows a NULL list gives, and its NOT selected row 28; away from the top exists() over a list column is guarded, NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (...) END). BigQuery stores no NULL array, and is not guarded. OpenSearch cannot tell a NULL list from an empty one, both having no values, and from v0.16.0 conversion must fail there. Before v0.16.0 the case expected NOT EXISTS (...), and NOT string_list = 'a' on OpenSearch (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     !string_list.exists(x, x == "a")
   env: default
@@ -494,9 +500,9 @@
     postgresql: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'a') END)
     mysql: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'a') > 0 END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = 'a') > 0 END)
     sqlite: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE x.value = 'a') END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" = 'a') END)
     duckdb: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE x = 'a') END)
     bigquery: |-
@@ -512,7 +518,7 @@
 
 - id: comprehensions/exists_constant_left
   note: |-
-    exists() over a list of scalars whose predicate has the constant on the left. On OpenSearch the comparison is mirrored so that the field is on the left, string_list = 'good': 'good' = string_list runs as a script, which sees only the smallest value of the field, and selects nothing (SPEC.md, "OpenSearch", "Comprehensions"). Only row 15 holds good. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    exists() over a list of scalars whose predicate has the constant on the left. On OpenSearch the comparison is mirrored so that the field is on the left, string_list = 'good': 'good' = string_list runs as a script, which sees only the smallest value of the field, and selects nothing (SPEC.md, "OpenSearch", "Comprehensions"). Only row 15 holds good. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(x, "good" == x)
   env: default
@@ -520,9 +526,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE 'good' = x)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE 'good' = x.value) > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE 'good' = x.`$value`) > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE 'good' = x.value)
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE 'good' = x."$value")
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE 'good' = x)
     bigquery: |-
@@ -537,14 +543,15 @@
 
 - id: comprehensions/exists_constant_left_less_than
   note: |-
-    As comprehensions/exists_constant_left, with an ordering: mirrored, 86 < s is scores > 86 on OpenSearch, and 86 < scores selects nothing (SPEC.md, "OpenSearch", "Comprehensions"). Only row 1, [90, 85], has a score over 86. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    As comprehensions/exists_constant_left, with an ordering: mirrored, 86 < s is scores > 86 on OpenSearch, and 86 < scores selects nothing (SPEC.md, "OpenSearch", "Comprehensions"). Only row 1, [90, 85], has a score over 86. Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: scores.exists(s, 86 < s)
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE 86 < s)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE 86 < s.value) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(scores) AS s WHERE 86 < s.value)
+      (SELECT COUNT(*) FROM JSON_TABLE(scores, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE 86 < s.`$value`) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(scores)) AS s WHERE 86 < s."$value")
     duckdb: EXISTS (SELECT 1 FROM UNNEST(scores) AS _t(s) WHERE 86 < s)
     bigquery: EXISTS (SELECT 1 FROM UNNEST(scores) AS s WHERE 86 < s)
     spark: exists(scores, s -> 86 < s)
@@ -608,7 +615,7 @@
 
 - id: comprehensions/exists_conditional
   note: |-
-    exists() over a list of scalars as the condition of a conditional, which is CASE c WHEN TRUE THEN a WHEN FALSE THEN b END (SPEC.md, "Conditionals"). Only row 1 holds b. On OpenSearch exists() is a comparison of a multi-valued field, which matches a document if any value matches only as a query: inside a CASE it runs as a script, which sees one value of the field, and (CASE string_list = 'b' WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1 selects nothing on 3.5.0. So it fails there (SPEC.md, "OpenSearch", "Comprehensions"). The condition of a conditional is not at the top, so the exists() over a list column is guarded, as in comprehensions/exists_negated; on row 28, whose string_list is NULL, the condition is NULL and so is the conditional. Before v0.16.0 the condition was the bare EXISTS (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark").
+    exists() over a list of scalars as the condition of a conditional, which is CASE c WHEN TRUE THEN a WHEN FALSE THEN b END (SPEC.md, "Conditionals"). Only row 1 holds b. On OpenSearch exists() is a comparison of a multi-valued field, which matches a document if any value matches only as a query: inside a CASE it runs as a script, which sees one value of the field, and (CASE string_list = 'b' WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1 selects nothing on 3.5.0. So it fails there (SPEC.md, "OpenSearch", "Comprehensions"). The condition of a conditional is not at the top, so the exists() over a list column is guarded, as in comprehensions/exists_negated; on row 28, whose string_list is NULL, the condition is NULL and so is the conditional. Before v0.16.0 the condition was the bare EXISTS (SPEC.md, "NULL list columns"). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     (string_list.exists(x, x == "b") ? 1 : 0) == 1
   env: default
@@ -616,9 +623,9 @@
     postgresql: |-
       (CASE CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x = 'b') END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
     mysql: |-
-      (CASE CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'b') > 0 END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
+      (CASE CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = 'b') > 0 END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
     sqlite: |-
-      (CASE CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE x.value = 'b') END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
+      (CASE CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" = 'b') END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
     duckdb: |-
       (CASE CASE WHEN string_list IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE x = 'b') END WHEN TRUE THEN 1 WHEN FALSE THEN 0 END) = 1
     bigquery: |-
@@ -634,7 +641,7 @@
 
 - id: comprehensions/exists_one_negated
   note: |-
-    ! of exists_one() over a list column. Only row 3 holds unique exactly once; row 16 holds it twice. Row 28's string_list is NULL, and CEL fails there. exists_one() is a COUNT(*) compared with 1, which is 0 over the no rows a NULL list gives; away from the top it is guarded as exists() is (SPEC.md, "NULL list columns"). BigQuery stores no NULL array. OpenSearch translates no exists_one(). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). The list guard on Spark, CASE WHEN string_list IS NOT NULL THEN ... END, was there only because of that -1, and goes.
+    ! of exists_one() over a list column. Only row 3 holds unique exactly once; row 16 holds it twice. Row 28's string_list is NULL, and CEL fails there. exists_one() is a COUNT(*) compared with 1, which is 0 over the no rows a NULL list gives; away from the top it is guarded as exists() is (SPEC.md, "NULL list columns"). BigQuery stores no NULL array. OpenSearch translates no exists_one(). Before v0.19.0 the Spark text was a subquery over EXPLODE(...), which Spark does not run; it is now a higher-order function (SPEC.md, "Comprehensions on Spark"). Before v0.20.0 the Spark text was size(...), which is -1 for a NULL array without ANSI mode (spark.sql.legacy.sizeOfNull, the default of Spark 3, and of Spark 4 with spark.sql.ansi.enabled off); it is array_size(...), which is NULL for a NULL array whatever the settings (SPEC.md, "NULL list columns"). The list guard on Spark, CASE WHEN string_list IS NOT NULL THEN ... END, was there only because of that -1, and goes. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     !string_list.exists_one(x, x == "unique")
   env: default
@@ -642,9 +649,9 @@
     postgresql: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(string_list) AS x WHERE x = 'unique') = 1 END)
     mysql: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = 'unique') = 1 END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = 'unique') = 1 END)
     sqlite: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM json_each(string_list) AS x WHERE x.value = 'unique') = 1 END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" = 'unique') = 1 END)
     duckdb: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(string_list) AS _t(x) WHERE x = 'unique') = 1 END)
     bigquery: |-
@@ -717,7 +724,7 @@
 
 - id: comprehensions/filter_size_in_conditional_branch
   note: |-
-    size() of a conditional whose true branch is filter() of a list column. Row 28's age is 20, so the branch taken is the filter() of its NULL string_list, on which CEL fails; row 29's age is NULL, and CEL fails on the condition. Row 1 takes its two tags. Every other row has an empty list in the branch it takes. The size of a conditional is the conditional of the sizes, and the filter() is guarded in its branch (SPEC.md, "NULL list columns"); without the guard row 28 was selected. On OpenSearch filter() fails.
+    size() of a conditional whose true branch is filter() of a list column. Row 28's age is 20, so the branch taken is the filter() of its NULL string_list, on which CEL fails; row 29's age is NULL, and CEL fails on the condition. Row 1 takes its two tags. Every other row has an empty list in the branch it takes. The size of a conditional is the conditional of the sizes, and the filter() is guarded in its branch (SPEC.md, "NULL list columns"); without the guard row 28 was selected. On OpenSearch filter() fails. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(age < 30 ? string_list.filter(x, x != "a") : tags) == 0
   env: default
@@ -725,9 +732,9 @@
     postgresql: |-
       CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'a'), 1), 0) END WHEN FALSE THEN CARDINALITY(tags) END = 0
     mysql: |-
-      CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a'))), 0) END WHEN FALSE THEN JSON_LENGTH(tags) END = 0
+      CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'a'))), 0) END WHEN FALSE THEN JSON_LENGTH(tags) END = 0
     sqlite: |-
-      CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT 'a')), 0) END WHEN FALSE THEN json_array_length(tags) END = 0
+      CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT 'a')), 0) END WHEN FALSE THEN json_array_length(tags) END = 0
     duckdb: |-
       CASE age < 30 WHEN TRUE THEN CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'a')), 0) END WHEN FALSE THEN array_length(tags) END = 0
     bigquery: |-
@@ -743,7 +750,7 @@
 
 - id: comprehensions/exists_negated_element_vs_conditional
   note: |-
-    ! of exists() comparing the element with a conditional one of whose branches is a column. Row 29's active is true and its name NULL, CEL's null, so "a" == null is false, exists() false, and the row is selected; rows 11 and 12, named a, are not; row 2's active is false, and "a" == "x" is false. The conditional's NULL can be CEL's null, so on Spark it is not tested itself; only its condition is, whose NULL is CEL's error: CASE WHEN active IS NOT NULL THEN x <=> (CASE ... END) END (SPEC.md, "Comprehensions on Spark"). Testing the whole conditional, CASE WHEN (CASE ... END) IS NOT NULL THEN ..., made the predicate NULL on row 29 and dropped it (3.5.3 and 4.3.0, with and without ANSI mode). The other dialects pass over the NULL comparison on row 29 in EXISTS (... WHERE ...), which is CEL's false. On OpenSearch ! of exists() over a literal list fails.
+    ! of exists() comparing the element with a conditional one of whose branches is a column. Row 29's active is true and its name NULL, CEL's null, so "a" == null is false, exists() false, and the row is selected; rows 11 and 12, named a, are not; row 2's active is false, and "a" == "x" is false. The conditional's NULL can be CEL's null, so on Spark it is not tested itself; only its condition is, whose NULL is CEL's error: CASE WHEN active IS NOT NULL THEN x <=> (CASE ... END) END (SPEC.md, "Comprehensions on Spark"). Testing the whole conditional, CASE WHEN (CASE ... END) IS NOT NULL THEN ..., made the predicate NULL on row 29 and dropped it (3.5.3 and 4.3.0, with and without ANSI mode). The other dialects pass over the NULL comparison on row 29 in EXISTS (... WHERE ...), which is CEL's false. On OpenSearch ! of exists() over a literal list fails. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     !["a"].exists(x, x == (active ? name : "x"))
   env: default
@@ -751,9 +758,9 @@
     postgresql: |-
       NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY['a']) AS x WHERE x = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END))
     mysql: |-
-      NOT (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END)) > 0
+      NOT (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY('a'), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END)) > 0
     sqlite: |-
-      NOT EXISTS (SELECT 1 FROM json_each(json_array('a')) AS x WHERE x.value = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END))
+      NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array('a'))) AS x WHERE x."$value" = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END))
     duckdb: |-
       NOT EXISTS (SELECT 1 FROM UNNEST(['a']) AS _t(x) WHERE x = (CASE active WHEN TRUE THEN name WHEN FALSE THEN 'x' END))
     bigquery: |-
@@ -785,7 +792,7 @@
 
 - id: comprehensions/map_concatenation_membership_null_list
   note: |-
-    map() of a list column as an operand of +. Row 28's string_list is NULL and CEL fails on its map(). The subquery of map() over a NULL list gives no rows, so ARRAY(SELECT ...) is an empty array on PostgreSQL, DuckDB and BigQuery, and on MySQL JSON_ARRAYAGG over no rows is NULL, also for a list that is empty and not NULL. So a map() or filter() that is an operand of + is guarded by the NULL test of the list it reads: on PostgreSQL by the guard of the concatenation, CASE WHEN string_list IS NOT NULL THEN ARRAY(...) || ARRAY['z'] END; on MySQL and DuckDB in place, and on MySQL as COALESCE(..., JSON_ARRAY()) so that an empty result is []. BigQuery stores no NULL array, and a list column needs no test there. Spark's transform() of a NULL array is NULL (SPEC.md, "NULL lists in a concatenation"). Without the guard every engine selected row 28. Every other row is selected.
+    map() of a list column as an operand of +. Row 28's string_list is NULL and CEL fails on its map(). The subquery of map() over a NULL list gives no rows, so ARRAY(SELECT ...) is an empty array on PostgreSQL, DuckDB and BigQuery, and on MySQL JSON_ARRAYAGG over no rows is NULL, also for a list that is empty and not NULL. So a map() or filter() that is an operand of + is guarded by the NULL test of the list it reads: on PostgreSQL by the guard of the concatenation, CASE WHEN string_list IS NOT NULL THEN ARRAY(...) || ARRAY['z'] END; on MySQL and DuckDB in place, and on MySQL as COALESCE(..., JSON_ARRAY()) so that an empty result is []. BigQuery stores no NULL array, and a list column needs no test there. Spark's transform() of a NULL array is NULL (SPEC.md, "NULL lists in a concatenation"). Without the guard every engine selected row 28. Every other row is selected. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     "z" in string_list.map(x, x + "!") + ["z"]
   env: default
@@ -793,7 +800,7 @@
     postgresql: |-
       'z' = ANY(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS x) || ARRAY['z'] END)
     mysql: |-
-      JSON_OVERLAPS(JSON_ARRAY('z'), JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(CONCAT(x.value, '!')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), JSON_ARRAY()) END, JSON_ARRAY('z')))
+      JSON_OVERLAPS(JSON_ARRAY('z'), JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(CONCAT(x.`$value`, '!')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x), JSON_ARRAY()) END, JSON_ARRAY('z')))
     duckdb: |-
       'z' = ANY(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x || '!' FROM UNNEST(string_list) AS _t(x)) END || ['z'])
     bigquery: |-
@@ -809,7 +816,7 @@
 
 - id: comprehensions/filter_concatenation_size_null_list
   note: |-
-    size() of filter() of a list column concatenated with a literal list. Rows 3 and 16 hold only unique, so their filter() is empty though their lists are not, and the size is 1, as on every row whose list is empty; row 28's list is NULL and CEL fails. On MySQL JSON_ARRAYAGG over no rows is NULL, and JSON_MERGE_PRESERVE of it is NULL, which selected none of these rows; COALESCE(..., JSON_ARRAY()) makes it [], and the guard keeps it NULL for a NULL list. On PostgreSQL the concatenation is guarded, and on DuckDB the filter() in place (SPEC.md, "NULL lists in a concatenation").
+    size() of filter() of a list column concatenated with a literal list. Rows 3 and 16 hold only unique, so their filter() is empty though their lists are not, and the size is 1, as on every row whose list is empty; row 28's list is NULL and CEL fails. On MySQL JSON_ARRAYAGG over no rows is NULL, and JSON_MERGE_PRESERVE of it is NULL, which selected none of these rows; COALESCE(..., JSON_ARRAY()) makes it [], and the guard keeps it NULL for a NULL list. On PostgreSQL the concatenation is guarded, and on DuckDB the filter() in place (SPEC.md, "NULL lists in a concatenation"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(string_list.filter(x, x != "unique") + ["z"]) == 1
   env: default
@@ -817,7 +824,7 @@
     postgresql: |-
       CARDINALITY(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM 'unique') || ARRAY['z'] END) = 1
     mysql: |-
-      JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'unique')), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1
+      JSON_LENGTH(JSON_MERGE_PRESERVE(CASE WHEN string_list IS NOT NULL THEN COALESCE((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'unique')), JSON_ARRAY()) END, JSON_ARRAY('z'))) = 1
     duckdb: |-
       array_length(CASE WHEN string_list IS NOT NULL THEN ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM 'unique') END || ['z']) = 1
     bigquery: |-
@@ -833,7 +840,7 @@
 
 - id: comprehensions/filter_size_over_conditional
   note: |-
-    size() of filter() over a conditional of two list columns. The guard of size() of filter() tests the list the filter() reads by its NULL test, which for a conditional is written per branch, so that it is NULL where the condition is: row 24, whose adult is NULL, and row 28, whose string_list is NULL, fail in CEL. Without it the subquery over a NULL list gave no rows and a size of 0, which selected both. BigQuery stores no NULL array, and the test of a conditional of two columns is its condition, adult IS NOT NULL. Spark's filter() of a NULL array is NULL (SPEC.md, "NULL lists in a concatenation", "NULL list columns").
+    size() of filter() over a conditional of two list columns. The guard of size() of filter() tests the list the filter() reads by its NULL test, which for a conditional is written per branch, so that it is NULL where the condition is: row 24, whose adult is NULL, and row 28, whose string_list is NULL, fail in CEL. Without it the subquery over a NULL list gave no rows and a size of 0, which selected both. BigQuery stores no NULL array, and the test of a conditional of two columns is its condition, adult IS NOT NULL. Spark's filter() of a NULL array is NULL (SPEC.md, "NULL lists in a concatenation", "NULL list columns"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size((adult ? string_list : tags).filter(x, x != "unique")) == 0
   env: default
@@ -841,9 +848,9 @@
     postgresql: |-
       CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END) AS x WHERE x IS DISTINCT FROM 'unique'), 1), 0) END = 0
     mysql: |-
-      CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'unique'))), 0) END = 0
+      CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'unique'))), 0) END = 0
     sqlite: |-
-      CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(json_array_length((SELECT json_group_array(x.value) FROM json_each(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END) AS x WHERE x.value IS NOT 'unique')), 0) END = 0
+      CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(json_array_length((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END)) AS x WHERE x."$value" IS NOT 'unique')), 0) END = 0
     duckdb: |-
       CASE WHEN CASE adult WHEN TRUE THEN string_list IS NOT NULL WHEN FALSE THEN tags IS NOT NULL END THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(CASE adult WHEN TRUE THEN string_list WHEN FALSE THEN tags END) AS _t(x) WHERE x IS DISTINCT FROM 'unique')), 0) END = 0
     bigquery: |-
@@ -859,7 +866,7 @@
 
 - id: comprehensions/filter_size_over_concatenation
   note: |-
-    size() of filter() over a list column concatenated with a literal list. The guard of size() tests the list the filter() reads by its NULL test, which for a concatenation is the test of each operand that has one: string_list IS NOT NULL. Inside it the concatenation is written as anywhere else, and on PostgreSQL keeps its own guard. Row 28's string_list is NULL and CEL fails; without the guards PostgreSQL's || gave {x} there, and the size 1 selected the row (16 and 17). Rows whose list is empty have the one element x (SPEC.md, "NULL lists in a concatenation").
+    size() of filter() over a list column concatenated with a literal list. The guard of size() tests the list the filter() reads by its NULL test, which for a concatenation is the test of each operand that has one: string_list IS NOT NULL. Inside it the concatenation is written as anywhere else, and on PostgreSQL keeps its own guard. Row 28's string_list is NULL and CEL fails; without the guards PostgreSQL's || gave {x} there, and the size 1 selected the row (16 and 17). Rows whose list is empty have the one element x (SPEC.md, "NULL lists in a concatenation"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size((string_list + ["x"]).filter(x, x != "a")) == 1
   env: default
@@ -867,7 +874,7 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT x FROM UNNEST(CASE WHEN string_list IS NOT NULL THEN string_list || ARRAY['x'] END) AS x WHERE x IS DISTINCT FROM 'a'), 1), 0) END = 1
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(JSON_MERGE_PRESERVE(string_list, JSON_ARRAY('x')), '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> 'a'))), 0) END = 1
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(JSON_MERGE_PRESERVE(string_list, JSON_ARRAY('x')), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> 'a'))), 0) END = 1
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT x FROM UNNEST(string_list || ['x']) AS _t(x) WHERE x IS DISTINCT FROM 'a')), 0) END = 1
     bigquery: |-
@@ -883,14 +890,15 @@
 
 - id: comprehensions/map_to_lists_size
   note: |-
-    size() of map() whose result is a list of lists. On PostgreSQL ARRAY(SELECT ARRAY[x, x] ...) is a two-dimensional array, whose CARDINALITY is 4 for two elements; the form of size() of map(), COALESCE(ARRAY_LENGTH(..., 1), 0) inside the guard, is the length of the first dimension, and needs no change (16 and 17). DuckDB's ARRAY(SELECT [x, x] ...) is a list of lists (1.4.5, 1.5.6, 2.0.0). BigQuery cannot build an array of arrays, and the map() fails there with unsupported-dialect-feature (SPEC.md, "Lists of lists"). Rows 1, 15 and 16 have two elements.
+    size() of map() whose result is a list of lists. On PostgreSQL ARRAY(SELECT ARRAY[x, x] ...) is a two-dimensional array, whose CARDINALITY is 4 for two elements; the form of size() of map(), COALESCE(ARRAY_LENGTH(..., 1), 0) inside the guard, is the length of the first dimension, and needs no change (16 and 17). DuckDB's ARRAY(SELECT [x, x] ...) is a list of lists (1.4.5, 1.5.6, 2.0.0). BigQuery cannot build an array of arrays, and the map() fails there with unsupported-dialect-feature (SPEC.md, "Lists of lists"). Rows 1, 15 and 16 have two elements. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: size(string_list.map(x, [x, x])) == 2
   env: default
   sql:
     postgresql: CASE WHEN string_list IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT ARRAY[x, x] FROM UNNEST(string_list) AS x), 1), 0) END = 2
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(JSON_ARRAY(x.value, x.value)) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x)), 0) END = 2
-    sqlite: CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(json_array(x.value, x.value)) FROM json_each(string_list) AS x)), 0) END = 2
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(JSON_ARRAY(x.`$value`, x.`$value`)) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x)), 0) END = 2
+    sqlite: |-
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(json_array(x."$value", x."$value")) FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x)), 0) END = 2
     duckdb: CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT [x, x] FROM UNNEST(string_list) AS _t(x))), 0) END = 2
     spark: array_size(transform(string_list, x -> array(x, x))) = 2
   error:
@@ -902,7 +910,7 @@
 
 - id: comprehensions/schema_list_filter_size_null
   note: |-
-    size() of filter() of a field of a row-typed variable whose schema declares a list of a native list type: product.sizes is TEXT[] on PostgreSQL and VARCHAR[] on DuckDB, NULL on rows 4 to 7. CEL fails on a null list, so the size is guarded as for a list column, whatever declares the list: a variable of the environment or a repeated field of a schema (SPEC.md, "NULL list columns"). Without the guard rows 4 to 7 were selected. BigQuery stores no NULL array, and a list column is not guarded there.
+    size() of filter() of a field of a row-typed variable whose schema declares a list of a native list type: product.sizes is TEXT[] on PostgreSQL and VARCHAR[] on DuckDB, NULL on rows 4 to 7. CEL fails on a null list, so the size is guarded as for a list column, whatever declares the list: a variable of the environment or a repeated field of a schema (SPEC.md, "NULL list columns"). Without the guard rows 4 to 7 were selected. BigQuery stores no NULL array, and a list column is not guarded there. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     size(product.sizes.filter(s, s != "S")) == 0
   env: product
@@ -910,9 +918,9 @@
     postgresql: |-
       CASE WHEN product.sizes IS NOT NULL THEN COALESCE(ARRAY_LENGTH(ARRAY(SELECT s FROM UNNEST(product.sizes) AS s WHERE s IS DISTINCT FROM 'S'), 1), 0) END = 0
     mysql: |-
-      CASE WHEN product.sizes IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(s.value) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE NOT (s.value <=> 'S'))), 0) END = 0
+      CASE WHEN product.sizes IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(s.`$value`) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE NOT (s.`$value` <=> 'S'))), 0) END = 0
     sqlite: |-
-      CASE WHEN product.sizes IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(s.value) FROM json_each(product.sizes) AS s WHERE s.value IS NOT 'S')), 0) END = 0
+      CASE WHEN product.sizes IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(s."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(product.sizes)) AS s WHERE s."$value" IS NOT 'S')), 0) END = 0
     duckdb: |-
       CASE WHEN product.sizes IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT s FROM UNNEST(product.sizes) AS _t(s) WHERE s IS DISTINCT FROM 'S')), 0) END = 0
     bigquery: |-
@@ -928,7 +936,7 @@
 
 - id: comprehensions/schema_list_all_null
   note: |-
-    all() over a native list field of a row-typed variable. NOT EXISTS is true over the no rows a NULL list gives, and selected rows 4 to 7, whose sizes are NULL and on which CEL fails; so all() is guarded wherever it is, as over a list column (SPEC.md, "NULL list columns"). Spark's forall() of a NULL array is NULL, and BigQuery stores no NULL array.
+    all() over a native list field of a row-typed variable. NOT EXISTS is true over the no rows a NULL list gives, and selected rows 4 to 7, whose sizes are NULL and on which CEL fails; so all() is guarded wherever it is, as over a list column (SPEC.md, "NULL list columns"). Spark's forall() of a NULL array is NULL, and BigQuery stores no NULL array. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     product.sizes.all(s, s != "XL")
   env: product
@@ -936,9 +944,9 @@
     postgresql: |-
       CASE WHEN product.sizes IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(product.sizes) AS s WHERE NOT (s IS DISTINCT FROM 'XL')) END
     mysql: |-
-      CASE WHEN product.sizes IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE NOT (NOT (s.value <=> 'XL'))) = 0 END
+      CASE WHEN product.sizes IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE NOT (NOT (s.`$value` <=> 'XL'))) = 0 END
     sqlite: |-
-      CASE WHEN product.sizes IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(product.sizes) AS s WHERE NOT (s.value IS NOT 'XL')) END
+      CASE WHEN product.sizes IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(product.sizes)) AS s WHERE NOT (s."$value" IS NOT 'XL')) END
     duckdb: |-
       CASE WHEN product.sizes IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(product.sizes) AS _t(s) WHERE NOT (s IS DISTINCT FROM 'XL')) END
     bigquery: |-
@@ -953,7 +961,7 @@
 
 - id: comprehensions/schema_list_exists_negated_null
   note: |-
-    ! of exists() over a native list field of a row-typed variable. Away from the top exists() is guarded, as over a list column: NOT EXISTS (...) selected rows 4 to 7, whose sizes are NULL (SPEC.md, "NULL list columns"). Row 2's sizes are empty and row 3's are [L].
+    ! of exists() over a native list field of a row-typed variable. Away from the top exists() is guarded, as over a list column: NOT EXISTS (...) selected rows 4 to 7, whose sizes are NULL (SPEC.md, "NULL list columns"). Row 2's sizes are empty and row 3's are [L]. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     !product.sizes.exists(s, s == "S")
   env: product
@@ -961,9 +969,9 @@
     postgresql: |-
       NOT (CASE WHEN product.sizes IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(product.sizes) AS s WHERE s = 'S') END)
     mysql: |-
-      NOT (CASE WHEN product.sizes IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(value TEXT PATH '$')) AS s WHERE s.value = 'S') > 0 END)
+      NOT (CASE WHEN product.sizes IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(product.sizes, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS s WHERE s.`$value` = 'S') > 0 END)
     sqlite: |-
-      NOT (CASE WHEN product.sizes IS NOT NULL THEN EXISTS (SELECT 1 FROM json_each(product.sizes) AS s WHERE s.value = 'S') END)
+      NOT (CASE WHEN product.sizes IS NOT NULL THEN EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(product.sizes)) AS s WHERE s."$value" = 'S') END)
     duckdb: |-
       NOT (CASE WHEN product.sizes IS NOT NULL THEN EXISTS (SELECT 1 FROM UNNEST(product.sizes) AS _t(s) WHERE s = 'S') END)
     bigquery: |-
@@ -1022,7 +1030,7 @@
 
 - id: comprehensions/exists_not_equals_json_list_index
   note: |-
-    An element compared by != with an index into a list held in JSON, inside a comprehension. The index is read as at the top (json/json_list_index): x != doc->'labels'->>0 on PostgreSQL, where the Go library wrote x != doc->>'labels'[1]. On Spark the index is an operand that can fail, and is tested (SPEC.md, "Comprehensions on Spark"). Rows 1 and 3 have a first label that differs from an element; rows 15 and 16 have elements and no doc, and CEL fails there. From v0.34.0 a read at a list index that is the last step, or that is followed by another index, is made only where the list is an array, on PostgreSQL (jsonb) and MySQL (SPEC.md, "JSON key chains", "An index reads only a list"); the rows are the same.
+    An element compared by != with an index into a list held in JSON, inside a comprehension. The index is read as at the top (json/json_list_index): x != doc->'labels'->>0 on PostgreSQL, where the Go library wrote x != doc->>'labels'[1]. On Spark the index is an operand that can fail, and is tested (SPEC.md, "Comprehensions on Spark"). Rows 1 and 3 have a first label that differs from an element; rows 15 and 16 have elements and no doc, and CEL fails there. From v0.34.0 a read at a list index that is the last step, or that is followed by another index, is made only where the list is an array, on PostgreSQL (jsonb) and MySQL (SPEC.md, "JSON key chains", "An index reads only a list"); the rows are the same. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: string_list.exists(x, x != doc.labels[0])
   env: default
   requires: [json]
@@ -1030,9 +1038,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS x WHERE x != CASE WHEN jsonb_typeof(doc->'labels') = 'array' THEN doc->'labels'->>0 END)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE x.value != CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[0]' END) > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE x.`$value` != CASE WHEN JSON_TYPE(doc->'$.labels') = 'ARRAY' THEN doc->>'$.labels[0]' END) > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS x WHERE x.value != json_extract(doc, '$.labels[0]'))
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" != json_extract(doc, '$.labels[0]'))
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(x) WHERE x != (doc->'labels'->>0))
     bigquery: |-
@@ -1048,7 +1056,7 @@
 
 - id: comprehensions/map_index_concat_column
   note: |-
-    An element of map() over a list of strings, with a string result, plus a string column is a concatenation. On MySQL the JSON_ARRAYAGG of the map() is JSON, and its element is JSON_UNQUOTE(JSON_EXTRACT(..., '$[0]')); JSON_EXTRACT alone kept the quotes and selected nothing (8.0, 8.4). Only row 1's first element is a. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes").
+    An element of map() over a list of strings, with a string result, plus a string column is a concatenation. On MySQL the JSON_ARRAYAGG of the map() is JSON, and its element is JSON_UNQUOTE(JSON_EXTRACT(..., '$[0]')); JSON_EXTRACT alone kept the quotes and selected nothing (8.0, 8.4). Only row 1's first element is a. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.map(x, x + "a")[0] + name == "aaAlice"
   env: default
@@ -1056,9 +1064,9 @@
     postgresql: |-
       (ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS x))[1] || name = 'aaAlice'
     mysql: |-
-      CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(CONCAT(x.value, 'a')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x), '$[0]')), name) = 'aaAlice'
+      CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(CONCAT(x.`$value`, 'a')) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x), '$[0]')), name) = 'aaAlice'
     sqlite: |-
-      json_extract((SELECT json_group_array(x.value || 'a') FROM json_each(string_list) AS x), '$[0]') || name = 'aaAlice'
+      json_extract((SELECT json_group_array(x."$value" || 'a') FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x), '$[0]') || name = 'aaAlice'
     duckdb: |-
       ARRAY(SELECT x || 'a' FROM UNNEST(string_list) AS _t(x))[1] || name = 'aaAlice'
     bigquery: |-
@@ -1074,7 +1082,7 @@
 
 - id: comprehensions/filter_index_concat_column
   note: |-
-    An element of filter() over a list of strings plus a string column is a concatenation. On MySQL the element is JSON_UNQUOTE(JSON_EXTRACT(..., '$[0]')), as in comprehensions/map_index_concat_column. Only row 1's first element is a. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes").
+    An element of filter() over a list of strings plus a string column is a concatenation. On MySQL the element is JSON_UNQUOTE(JSON_EXTRACT(..., '$[0]')), as in comprehensions/map_index_concat_column. Only row 1's first element is a. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.filter(x, x != "")[0] + name == "aAlice"
   env: default
@@ -1082,9 +1090,9 @@
     postgresql: |-
       (ARRAY(SELECT x FROM UNNEST(string_list) AS x WHERE x IS DISTINCT FROM ''))[1] || name = 'aAlice'
     mysql: |-
-      CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.value) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x WHERE NOT (x.value <=> '')), '$[0]')), name) = 'aAlice'
+      CONCAT(JSON_UNQUOTE(JSON_EXTRACT((SELECT JSON_ARRAYAGG(x.`$value`) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x WHERE NOT (x.`$value` <=> '')), '$[0]')), name) = 'aAlice'
     sqlite: |-
-      json_extract((SELECT json_group_array(x.value) FROM json_each(string_list) AS x WHERE x.value IS NOT ''), '$[0]') || name = 'aAlice'
+      json_extract((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x WHERE x."$value" IS NOT ''), '$[0]') || name = 'aAlice'
     duckdb: |-
       ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x) WHERE x IS DISTINCT FROM '')[1] || name = 'aAlice'
     bigquery: |-
@@ -1100,15 +1108,15 @@
 
 - id: comprehensions/map_index_shadowing_json_variable_plus_column
   note: |-
-    An element of map() over a list of ints, whose iteration variable has the name of a JSON variable, page, plus an int column. Inside the comprehension page is the element, an int, and the element of the result is an int, so the + is addition, not a concatenation with a JSON value. Only row 1's first score is 90 and its age 30. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes").
+    An element of map() over a list of ints, whose iteration variable has the name of a JSON variable, page, plus an int column. Inside the comprehension page is the element, an int, and the element of the result is an int, so the + is addition, not a concatenation with a JSON value. Only row 1's first score is 90 and its age 30. OpenSearch has no list index. Before v0.26.0 the BigQuery text indexed the list with OFFSET(...), which fails the whole query wherever an index is past the end; every list index is SAFE_OFFSET(...), NULL there, as CEL fails (SPEC.md, "Computed list indexes"). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: scores.map(page, page)[0] + age == 120
   env: default
   sql:
     postgresql: (ARRAY(SELECT page FROM UNNEST(scores) AS page))[1] + age = 120
     mysql: |-
-      JSON_EXTRACT((SELECT JSON_ARRAYAGG(page.value) FROM JSON_TABLE(scores, '$[*]' COLUMNS(value TEXT PATH '$')) AS page), '$[0]') + age = 120
+      JSON_EXTRACT((SELECT JSON_ARRAYAGG(page.`$value`) FROM JSON_TABLE(scores, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS page), '$[0]') + age = 120
     sqlite: |-
-      json_extract((SELECT json_group_array(page.value) FROM json_each(scores) AS page), '$[0]') + age = 120
+      json_extract((SELECT json_group_array(page."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(scores)) AS page), '$[0]') + age = 120
     duckdb: ARRAY(SELECT page FROM UNNEST(scores) AS _t(page))[1] + age = 120
     bigquery: ARRAY(SELECT page FROM UNNEST(scores) AS page)[SAFE_OFFSET(0)] + age = 120
     spark: get(transform(scores, page -> page), 0) + age = 120
@@ -1134,7 +1142,7 @@
 
 - id: comprehensions/map_all_null_list
   note: |-
-    all() over map() of a list column. Row 28's string_list is NULL, which is CEL's null, and CEL fails on map() of null and on the all() after it. The subquery of map() gives no rows there, so the mapped list is empty and its all() true, which selected row 28. The NULL test of map() of a list is the test of that list, and all() over a list with a test is guarded wherever it is: CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns", "NULL lists in a concatenation"). Row 1's string_list holds a. BigQuery stores no NULL array, and a list column is not guarded there. Spark's transform() and forall() of a NULL array are NULL. OpenSearch has no all().
+    all() over map() of a list column. Row 28's string_list is NULL, which is CEL's null, and CEL fails on map() of null and on the all() after it. The subquery of map() gives no rows there, so the mapped list is empty and its all() true, which selected row 28. The NULL test of map() of a list is the test of that list, and all() over a list with a test is guarded wherever it is: CASE WHEN string_list IS NOT NULL THEN ... END (SPEC.md, "NULL list columns", "NULL lists in a concatenation"). Row 1's string_list holds a. BigQuery stores no NULL array, and a list column is not guarded there. Spark's transform() and forall() of a NULL array are NULL. OpenSearch has no all(). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.map(x, x).all(y, y != "a")
   env: default
@@ -1142,9 +1150,9 @@
     postgresql: |-
       CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS x)) AS y WHERE NOT (y IS DISTINCT FROM 'a')) END
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE NOT (NOT (y.value <=> 'a'))) = 0 END
+      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT x.`$value` AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x) AS y WHERE NOT (NOT (y.value <=> 'a'))) = 0 END
     sqlite: |-
-      CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each((SELECT json_group_array(x.value) FROM json_each(string_list) AS x)) AS y WHERE NOT (y.value IS NOT 'a')) END
+      CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x))) AS y WHERE NOT (y."$value" IS NOT 'a')) END
     duckdb: |-
       CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x))) AS _t(y) WHERE NOT (y IS DISTINCT FROM 'a')) END
     bigquery: |-
@@ -1160,7 +1168,7 @@
 
 - id: comprehensions/map_exists_one_negated_null_list
   note: |-
-    ! of exists_one() over map() of a list column. Row 28's string_list is NULL, CEL's null, and CEL fails on map() of it. The mapped list is empty there and its COUNT(*) 0, so NOT (0 = 1) selected row 28; the exists_one() is guarded by the NULL test of string_list, as exists() over map() is (SPEC.md, "NULL list columns"; comprehensions/map_all_null_list). Only row 1 holds a once. BigQuery stores no NULL array, and a list column is not guarded there. Spark's array_size() of the filter() of a NULL array is NULL. OpenSearch translates no exists_one().
+    ! of exists_one() over map() of a list column. Row 28's string_list is NULL, CEL's null, and CEL fails on map() of it. The mapped list is empty there and its COUNT(*) 0, so NOT (0 = 1) selected row 28; the exists_one() is guarded by the NULL test of string_list, as exists() over map() is (SPEC.md, "NULL list columns"; comprehensions/map_all_null_list). Only row 1 holds a once. BigQuery stores no NULL array, and a list column is not guarded there. Spark's array_size() of the filter() of a NULL array is NULL. OpenSearch translates no exists_one(). From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     !string_list.map(x, x).exists_one(y, y == "a")
   env: default
@@ -1168,9 +1176,9 @@
     postgresql: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS x)) AS y WHERE y = 'a') = 1 END)
     mysql: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT x.value AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS x) AS y WHERE y.value = 'a') = 1 END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT x.`$value` AS value FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS x) AS y WHERE y.value = 'a') = 1 END)
     sqlite: |-
-      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM json_each((SELECT json_group_array(x.value) FROM json_each(string_list) AS x)) AS y WHERE y.value = 'a') = 1 END)
+      NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM (SELECT value AS "$value", type AS "$type" FROM json_each((SELECT json_group_array(x."$value") FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS x))) AS y WHERE y."$value" = 'a') = 1 END)
     duckdb: |-
       NOT (CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM UNNEST(ARRAY(SELECT x FROM UNNEST(string_list) AS _t(x))) AS _t(y) WHERE y = 'a') = 1 END)
     bigquery: |-
@@ -1247,15 +1255,15 @@
 
 - id: comprehensions/loop_variable_past_mysql_column_limit
   note: |-
-    A loop variable of 100 characters, over the limit of 64 that MySQL sets on a column name but not over its limit of 256 for an alias. A loop variable is written as a table alias or a lambda variable, never as a column, so the limit that applies to it is the dialect's limit for an alias: 63 bytes on PostgreSQL, 256 characters on MySQL, 300 on BigQuery, and none on SQLite, DuckDB and Spark (SPEC.md, "Limits", "Identifier length"). MySQL took the 100-character alias and selected row 1, whose string_list is [a, b] (8.0 and 8.4); a library refused it with its check of a column name. On PostgreSQL the name is over the limit, which PostgreSQL would truncate with a notice, so that two names alike in their first 63 bytes would become one, and conversion fails with invalid-field-name. Before v0.28.0 no case had a loop variable past MySQL's limit for a column name.
+    A loop variable of 100 characters, over the limit of 64 that MySQL sets on a column name but not over its limit of 256 for an alias. A loop variable is written as a table alias or a lambda variable, never as a column, so the limit that applies to it is the dialect's limit for an alias: 63 bytes on PostgreSQL, 256 characters on MySQL, 300 on BigQuery, and none on SQLite, DuckDB and Spark (SPEC.md, "Limits", "Identifier length"). MySQL took the 100-character alias and selected row 1, whose string_list is [a, b] (8.0 and 8.4); a library refused it with its check of a column name. On PostgreSQL the name is over the limit, which PostgreSQL would truncate with a notice, so that two names alike in their first 63 bytes would become one, and conversion fails with invalid-field-name. Before v0.28.0 no case had a loop variable past MySQL's limit for a column name. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns, label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns == "b")
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns WHERE label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns WHERE label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns WHERE label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns WHERE label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns) WHERE label_whose_name_is_one_hundred_characters_long_past_the_limit_of_sixty_four_that_mysql_sets_columns = 'b')
     bigquery: |-
@@ -1273,13 +1281,14 @@
 
 - id: comprehensions/unread_loop_variable_past_postgresql_limit
   note: |-
-    A loop variable of 64 characters, one past PostgreSQL's limit of 63 bytes for an alias, that the predicate never reads. The CEL name of an iteration variable is checked where the comprehension binds it, against the dialect's limit for an alias and the rules for a field name, whether or not the body reads it and whether or not the dialect's SQL writes it, so that whether an expression converts never depends on how its body is written (SPEC.md, "Limits", "Identifier length"). So conversion fails with invalid-field-name on PostgreSQL, as it does where the predicate reads the name (comprehensions/loop_variable_past_postgresql_limit). 64 characters is within MySQL's limit of 256 and BigQuery's of 300, and SQLite, DuckDB and Spark set none, so the case converts there. OpenSearch writes exists() over a literal list as the OR of the predicate with each element in place of the iteration variable, which holds no name, and sets no limit, so it converts too. The predicate is true and the list is not empty, so every row is selected. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules; every library checked the length of the name where it is bound.
+    A loop variable of 64 characters, one past PostgreSQL's limit of 63 bytes for an alias, that the predicate never reads. The CEL name of an iteration variable is checked where the comprehension binds it, against the dialect's limit for an alias and the rules for a field name, whether or not the body reads it and whether or not the dialect's SQL writes it, so that whether an expression converts never depends on how its body is written (SPEC.md, "Limits", "Identifier length"). So conversion fails with invalid-field-name on PostgreSQL, as it does where the predicate reads the name (comprehensions/loop_variable_past_postgresql_limit). 64 characters is within MySQL's limit of 256 and BigQuery's of 300, and SQLite, DuckDB and Spark set none, so the case converts there. OpenSearch writes exists() over a literal list as the OR of the predicate with each element in place of the iteration variable, which holds no name, and sets no limit, so it converts too. The predicate is true and the list is not empty, so every row is selected. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules; every library checked the length of the name where it is bound. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: '[1, 2].exists(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, true)'
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(value TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE TRUE) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(json_array(1, 2)) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE TRUE)
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE TRUE) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array(1, 2))) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE TRUE)
     duckdb: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS _t(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE TRUE)
     bigquery: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE TRUE)
     spark: exists(array(1, 2), loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -> TRUE)
@@ -1293,13 +1302,14 @@
 
 - id: comprehensions/unread_loop_variable_reserved_keyword
   note: |-
-    A loop variable named user, which the predicate never reads. CEL takes user as a name. It is a reserved word on PostgreSQL and Spark in the keyword lists of every library, and on neither MySQL, SQLite, DuckDB, BigQuery nor OpenSearch. PostgreSQL refuses AS user as a syntax error (16 and 17); Spark runs user -> TRUE as a lambda (3.5.3 and 4.3.0, with and without ANSI mode), and the name is refused there by the libraries' keyword list for Spark. An iteration variable meets the rules for a field name where the comprehension binds it, whether or not the body reads it (SPEC.md, "Limits", "Identifier length"), so conversion fails with invalid-field-name on PostgreSQL and Spark. The other dialects convert, OpenSearch with no name in its SQL. The predicate is true and the list is not empty, so every row is selected. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules, and a library did not check such a name against its list of reserved words. A library wrote AS user on PostgreSQL.
+    A loop variable named user, which the predicate never reads. CEL takes user as a name. It is a reserved word on PostgreSQL and Spark in the keyword lists of every library, and on neither MySQL, SQLite, DuckDB, BigQuery nor OpenSearch. PostgreSQL refuses AS user as a syntax error (16 and 17); Spark runs user -> TRUE as a lambda (3.5.3 and 4.3.0, with and without ANSI mode), and the name is refused there by the libraries' keyword list for Spark. An iteration variable meets the rules for a field name where the comprehension binds it, whether or not the body reads it (SPEC.md, "Limits", "Identifier length"), so conversion fails with invalid-field-name on PostgreSQL and Spark. The other dialects convert, OpenSearch with no name in its SQL. The predicate is true and the list is not empty, so every row is selected. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules, and a library did not check such a name against its list of reserved words. A library wrote AS user on PostgreSQL. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: '[1, 2].exists(user, true)'
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(value TEXT PATH '$')) AS user WHERE TRUE) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(json_array(1, 2)) AS user WHERE TRUE)
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS user WHERE TRUE) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array(1, 2))) AS user WHERE TRUE)
     duckdb: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS _t(user) WHERE TRUE)
     bigquery: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS user WHERE TRUE)
     opensearch: (1 = 1 OR 1 = 1)
@@ -1312,14 +1322,15 @@
 
 - id: comprehensions/unread_loop_variable_reserved_on_opensearch
   note: |-
-    A loop variable named month, which the predicate never reads. CEL takes month as a name. month is on no dialect's list of reserved words (SPEC.md, "Reserved words"): Spark reserves it in no mode, and OpenSearch's SQL grammar takes it as a name, the name of a function. A name off the list must be accepted, so every dialect converts. OpenSearch writes exists() over a literal list as (1 = 1 OR 1 = 1), which holds no name; Spark runs month -> TRUE as a lambda (3.5.3 and 4.3.0, with and without ANSI mode). Every row is selected. Before v0.30.0 the case expected invalid-field-name on Spark and OpenSearch, where every library's list held month, and the suite named no list; v0.30.0 published one per dialect and corrected the case, whose id is kept. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules.
+    A loop variable named month, which the predicate never reads. CEL takes month as a name. month is on no dialect's list of reserved words (SPEC.md, "Reserved words"): Spark reserves it in no mode, and OpenSearch's SQL grammar takes it as a name, the name of a function. A name off the list must be accepted, so every dialect converts. OpenSearch writes exists() over a literal list as (1 = 1 OR 1 = 1), which holds no name; Spark runs month -> TRUE as a lambda (3.5.3 and 4.3.0, with and without ANSI mode). Every row is selected. Before v0.30.0 the case expected invalid-field-name on Spark and OpenSearch, where every library's list held month, and the suite named no list; v0.30.0 published one per dialect and corrected the case, whose id is kept. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: '[1, 2].exists(month, true)'
   env: default
   sql:
     postgresql: EXISTS (SELECT 1 FROM UNNEST(ARRAY[1, 2]) AS month WHERE TRUE)
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(value TEXT PATH '$')) AS month WHERE TRUE) > 0
-    sqlite: EXISTS (SELECT 1 FROM json_each(json_array(1, 2)) AS month WHERE TRUE)
+      (SELECT COUNT(*) FROM JSON_TABLE(JSON_ARRAY(1, 2), '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS month WHERE TRUE) > 0
+    sqlite: |-
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(json_array(1, 2))) AS month WHERE TRUE)
     duckdb: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS _t(month) WHERE TRUE)
     bigquery: EXISTS (SELECT 1 FROM UNNEST([1, 2]) AS month WHERE TRUE)
     spark: exists(array(1, 2), month -> TRUE)
@@ -1330,13 +1341,14 @@
 
 - id: comprehensions/unread_loop_variable_past_postgresql_limit_map
   note: |-
-    As comprehensions/unread_loop_variable_past_postgresql_limit, with map() over a list column: a loop variable of 64 characters that the transform never reads fails with invalid-field-name on PostgreSQL (SPEC.md, "Limits", "Identifier length"). The other dialects convert. Rows 1, 15 and 16 have two elements in string_list; row 28's is NULL, and CEL fails on map() of it. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules; every library checked the length of the name where it is bound.
+    As comprehensions/unread_loop_variable_past_postgresql_limit, with map() over a list column: a loop variable of 64 characters that the transform never reads fails with invalid-field-name on PostgreSQL (SPEC.md, "Limits", "Identifier length"). The other dialects convert. Rows 1, 15 and 16 have two elements in string_list; row 28's is NULL, and CEL fails on map() of it. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules; every library checked the length of the name where it is bound. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: size(string_list.map(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, 1)) == 2
   env: default
   sql:
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(1) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)), 0) END = 2
-    sqlite: CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(1) FROM json_each(string_list) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)), 0) END = 2
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(JSON_LENGTH((SELECT JSON_ARRAYAGG(1) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)), 0) END = 2
+    sqlite: |-
+      CASE WHEN string_list IS NOT NULL THEN COALESCE(json_array_length((SELECT json_group_array(1) FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)), 0) END = 2
     duckdb: CASE WHEN string_list IS NOT NULL THEN COALESCE(array_length(ARRAY(SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx))), 0) END = 2
     bigquery: ARRAY_LENGTH(ARRAY(SELECT 1 FROM UNNEST(string_list) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx)) = 2
     spark: array_size(transform(string_list, loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx -> 1)) = 2
@@ -1351,13 +1363,14 @@
 
 - id: comprehensions/unread_loop_variable_reserved_keyword_all
   note: |-
-    As comprehensions/unread_loop_variable_reserved_keyword, with all() over a list column: a loop variable named user, which the predicate never reads, fails with invalid-field-name on PostgreSQL and Spark, where user is a reserved word (SPEC.md, "Limits", "Identifier length"). The other dialects convert. Every row but 28 is selected; row 28's string_list is NULL, and CEL fails on all() of it. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules, and a library did not check such a name against its list of reserved words.
+    As comprehensions/unread_loop_variable_reserved_keyword, with all() over a list column: a loop variable named user, which the predicate never reads, fails with invalid-field-name on PostgreSQL and Spark, where user is a reserved word (SPEC.md, "Limits", "Identifier length"). The other dialects convert. Every row but 28 is selected; row 28's string_list is NULL, and CEL fails on all() of it. Before v0.29.0 the suite did not say whether a loop variable that the body never reads meets the name rules, and a library did not check such a name against its list of reserved words. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: string_list.all(user, true)
   env: default
   sql:
     mysql: |-
-      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS user WHERE NOT (TRUE)) = 0 END
-    sqlite: CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM json_each(string_list) AS user WHERE NOT (TRUE)) END
+      CASE WHEN string_list IS NOT NULL THEN (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS user WHERE NOT (TRUE)) = 0 END
+    sqlite: |-
+      CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS user WHERE NOT (TRUE)) END
     duckdb: CASE WHEN string_list IS NOT NULL THEN NOT EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(user) WHERE NOT (TRUE)) END
     bigquery: NOT EXISTS (SELECT 1 FROM UNNEST(string_list) AS user WHERE NOT (TRUE))
   error:
@@ -1371,7 +1384,7 @@
 
 - id: comprehensions/loop_variable_at_postgresql_limit
   note: |-
-    A loop variable of exactly 63 characters, PostgreSQL's limit for an alias (NAMEDATALEN - 1), read in the predicate. Its name is loop_variable_of_63_characters_ followed by x up to 63 characters, all ASCII, so that bytes and characters count alike. It is within every dialect's limit (SPEC.md, "Limits", "Identifier length"), and converts on all of them; PostgreSQL keeps the name whole, and every engine selects row 1, whose string_list is [a, b] (PostgreSQL 16 and 17). comprehensions/loop_variable_past_postgresql_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of exactly 63 characters, PostgreSQL's limit for an alias (NAMEDATALEN - 1), read in the predicate. Its name is loop_variable_of_63_characters_ followed by x up to 63 characters, all ASCII, so that bytes and characters count alike. It is within every dialect's limit (SPEC.md, "Limits", "Identifier length"), and converts on all of them; PostgreSQL keeps the name whole, and every engine selects row 1, whose string_list is [a, b] (PostgreSQL 16 and 17). comprehensions/loop_variable_past_postgresql_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
@@ -1379,9 +1392,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_63_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     bigquery: |-
@@ -1396,15 +1409,15 @@
 
 - id: comprehensions/loop_variable_past_postgresql_limit
   note: |-
-    A loop variable of 64 characters, one past PostgreSQL's limit of 63 bytes for an alias, read in the predicate. Its name is loop_variable_of_64_characters_ followed by x up to 64 characters, all ASCII, so that bytes and characters count alike. PostgreSQL would truncate it to 63 bytes with a notice, so that two names alike in their first 63 bytes would become one, and conversion fails with invalid-field-name there (SPEC.md, "Limits", "Identifier length"). The name is within MySQL's limit of 256 and BigQuery's of 300, and SQLite, DuckDB and Spark set none; the engines select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of 64 characters, one past PostgreSQL's limit of 63 bytes for an alias, read in the predicate. Its name is loop_variable_of_64_characters_ followed by x up to 64 characters, all ASCII, so that bytes and characters count alike. PostgreSQL would truncate it to 63 bytes with a notice, so that two names alike in their first 63 bytes would become one, and conversion fails with invalid-field-name there (SPEC.md, "Limits", "Identifier length"). The name is within MySQL's limit of 256 and BigQuery's of 300, and SQLite, DuckDB and Spark set none; the engines select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_64_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     bigquery: |-
@@ -1422,15 +1435,15 @@
 
 - id: comprehensions/loop_variable_at_mysql_alias_limit
   note: |-
-    A loop variable of exactly 256 characters, MySQL's limit for an alias (MySQL Reference Manual, Identifier Length Limits), read in the predicate. Its name is loop_variable_of_256_characters_ followed by x up to 256 characters, all ASCII, so that bytes and characters count alike. MySQL takes it and selects row 1, whose string_list is [a, b] (8.0 and 8.4), as do SQLite and DuckDB, which set no limit, and OpenSearch, which writes no name here (SPEC.md, "Limits", "Identifier length"). It is within BigQuery's limit of 300. On PostgreSQL it is past the limit of 63, and conversion fails with invalid-field-name. comprehensions/loop_variable_past_mysql_alias_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of exactly 256 characters, MySQL's limit for an alias (MySQL Reference Manual, Identifier Length Limits), read in the predicate. Its name is loop_variable_of_256_characters_ followed by x up to 256 characters, all ASCII, so that bytes and characters count alike. MySQL takes it and selects row 1, whose string_list is [a, b] (8.0 and 8.4), as do SQLite and DuckDB, which set no limit, and OpenSearch, which writes no name here (SPEC.md, "Limits", "Identifier length"). It is within BigQuery's limit of 300. On PostgreSQL it is past the limit of 63, and conversion fails with invalid-field-name. comprehensions/loop_variable_past_mysql_alias_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_256_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     bigquery: |-
@@ -1448,13 +1461,13 @@
 
 - id: comprehensions/loop_variable_past_mysql_alias_limit
   note: |-
-    A loop variable of 257 characters, one past MySQL's limit of 256 for an alias, read in the predicate. Its name is loop_variable_of_257_characters_ followed by x up to 257 characters, all ASCII, so that bytes and characters count alike. Conversion fails with invalid-field-name on MySQL (SPEC.md, "Limits", "Identifier length"), as on PostgreSQL, whose limit is 63. MySQL 8.0 and 8.4 run a table alias of 257 characters, and longer, without an error or a warning; the limit is the one MySQL documents for an alias, which the suite keeps, so that SQL a library writes stays within what MySQL documents. The name is within BigQuery's limit of 300, and SQLite, DuckDB and Spark set none; SQLite and DuckDB select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of 257 characters, one past MySQL's limit of 256 for an alias, read in the predicate. Its name is loop_variable_of_257_characters_ followed by x up to 257 characters, all ASCII, so that bytes and characters count alike. Conversion fails with invalid-field-name on MySQL (SPEC.md, "Limits", "Identifier length"), as on PostgreSQL, whose limit is 63. MySQL 8.0 and 8.4 run a table alias of 257 characters, and longer, without an error or a warning; the limit is the one MySQL documents for an alias, which the suite keeps, so that SQL a library writes stays within what MySQL documents. The name is within BigQuery's limit of 300, and SQLite, DuckDB and Spark set none; SQLite and DuckDB select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
   sql:
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_257_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     bigquery: |-
@@ -1472,13 +1485,13 @@
 
 - id: comprehensions/loop_variable_at_bigquery_alias_limit
   note: |-
-    A loop variable of exactly 300 characters, BigQuery's limit for a name, read in the predicate. Its name is loop_variable_of_300_characters_ followed by x up to 300 characters, all ASCII, so that bytes and characters count alike. It converts on BigQuery, whose text is not executed, and on SQLite, DuckDB, Spark and OpenSearch, which set no limit (SPEC.md, "Limits", "Identifier length"); SQLite and DuckDB select row 1, whose string_list is [a, b]. It is past the limits of PostgreSQL (63) and MySQL (256), and conversion fails with invalid-field-name on both. comprehensions/loop_variable_past_bigquery_alias_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of exactly 300 characters, BigQuery's limit for a name, read in the predicate. Its name is loop_variable_of_300_characters_ followed by x up to 300 characters, all ASCII, so that bytes and characters count alike. It converts on BigQuery, whose text is not executed, and on SQLite, DuckDB, Spark and OpenSearch, which set no limit (SPEC.md, "Limits", "Identifier length"); SQLite and DuckDB select row 1, whose string_list is [a, b]. It is past the limits of PostgreSQL (63) and MySQL (256), and conversion fails with invalid-field-name on both. comprehensions/loop_variable_past_bigquery_alias_limit is one character longer. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
   sql:
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_300_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     bigquery: |-
@@ -1496,13 +1509,13 @@
 
 - id: comprehensions/loop_variable_past_bigquery_alias_limit
   note: |-
-    A loop variable of 301 characters, one past BigQuery's limit of 300, read in the predicate. Its name is loop_variable_of_301_characters_ followed by x up to 301 characters, all ASCII, so that bytes and characters count alike. Conversion fails with invalid-field-name on BigQuery, PostgreSQL and MySQL (SPEC.md, "Limits", "Identifier length"). SQLite, DuckDB and Spark set no limit, and OpenSearch writes no name here and sets none; SQLite and DuckDB select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it.
+    A loop variable of 301 characters, one past BigQuery's limit of 300, read in the predicate. Its name is loop_variable_of_301_characters_ followed by x up to 301 characters, all ASCII, so that bytes and characters count alike. Conversion fails with invalid-field-name on BigQuery, PostgreSQL and MySQL (SPEC.md, "Limits", "Identifier length"). SQLite, DuckDB and Spark set no limit, and OpenSearch writes no name here and sets none; SQLite and DuckDB select row 1, whose string_list is [a, b]. Before v0.29.0 no case had a loop variable at a dialect's limit or one character past it. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx, loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx == "b")
   env: default
   sql:
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx WHERE loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx) WHERE loop_variable_of_301_characters_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx = 'b')
     spark: |-
@@ -1612,15 +1625,15 @@
 
 - id: comprehensions/reserved_word_system_user_loop_variable
   note: |-
-    A loop variable named system_user, read in the predicate. system_user is on PostgreSQL's list of reserved words alone (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there: PostgreSQL 16 and 17 refuse AS system_user as a syntax error (16 made it reserved). Every other dialect takes the name and converts, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for PostgreSQL held system_user, so every library wrote SQL that PostgreSQL refuses.
+    A loop variable named system_user, read in the predicate. system_user is on PostgreSQL's list of reserved words alone (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there: PostgreSQL 16 and 17 refuse AS system_user as a syntax error (16 made it reserved). Every other dialect takes the name and converts, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for PostgreSQL held system_user, so every library wrote SQL that PostgreSQL refuses. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(system_user, system_user == "b")
   env: default
   sql:
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS system_user WHERE system_user.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS system_user WHERE system_user.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS system_user WHERE system_user.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS system_user WHERE system_user."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(system_user) WHERE system_user = 'b')
     bigquery: |-
@@ -1638,7 +1651,7 @@
 
 - id: comprehensions/reserved_word_qualify_loop_variable
   note: |-
-    A loop variable named qualify, read in the predicate. qualify is on the lists of reserved words of MySQL, DuckDB and BigQuery (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there. MySQL 8.4 refuses AS qualify as a syntax error, and 8.0, which does not reserve it, runs it; MySQL's list holds the words either version reserves. DuckDB refuses it (1.4.5, 1.5.6 and 2.0.0). PostgreSQL, SQLite, Spark and OpenSearch convert, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list held qualify on MySQL, DuckDB or BigQuery.
+    A loop variable named qualify, read in the predicate. qualify is on the lists of reserved words of MySQL, DuckDB and BigQuery (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there. MySQL 8.4 refuses AS qualify as a syntax error, and 8.0, which does not reserve it, runs it; MySQL's list holds the words either version reserves. DuckDB refuses it (1.4.5, 1.5.6 and 2.0.0). PostgreSQL, SQLite, Spark and OpenSearch convert, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list held qualify on MySQL, DuckDB or BigQuery. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(qualify, qualify == "b")
   env: default
@@ -1646,7 +1659,7 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS qualify WHERE qualify = 'b')
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS qualify WHERE qualify.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS qualify WHERE qualify."$value" = 'b')
     spark: |-
       exists(string_list, qualify -> qualify = 'b')
     opensearch: |-
@@ -1660,13 +1673,13 @@
 
 - id: comprehensions/reserved_word_lateral_loop_variable
   note: |-
-    A loop variable named lateral, read in the predicate. lateral is on the lists of reserved words of PostgreSQL, MySQL, DuckDB, BigQuery and Spark (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there. PostgreSQL (16 and 17), MySQL (8.0 and 8.4) and DuckDB refuse AS lateral as a syntax error. Spark runs lateral -> lateral = 'b' with its default settings, and refuses it only when spark.sql.ansi.enforceReservedKeywords is true. SQLite and OpenSearch convert, OpenSearch with no name in its SQL, and select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for PostgreSQL held lateral, nor one library's list for MySQL.
+    A loop variable named lateral, read in the predicate. lateral is on the lists of reserved words of PostgreSQL, MySQL, DuckDB, BigQuery and Spark (SPEC.md, "Reserved words"), so conversion fails with invalid-field-name there. PostgreSQL (16 and 17), MySQL (8.0 and 8.4) and DuckDB refuse AS lateral as a syntax error. Spark runs lateral -> lateral = 'b' with its default settings, and refuses it only when spark.sql.ansi.enforceReservedKeywords is true. SQLite and OpenSearch convert, OpenSearch with no name in its SQL, and select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for PostgreSQL held lateral, nor one library's list for MySQL. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(lateral, lateral == "b")
   env: default
   sql:
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS lateral WHERE lateral.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS lateral WHERE lateral."$value" = 'b')
     opensearch: |-
       string_list = 'b'
   error:
@@ -1702,7 +1715,7 @@
 
 - id: comprehensions/reserved_word_score_loop_variable
   note: |-
-    A loop variable named score, read in the predicate. score is on OpenSearch's list of reserved words alone, a keyword of the SQL plugin's grammar that its current engine does not take as a name (SPEC.md, "Reserved words"). OpenSearch writes this exists() as string_list = 'b', which holds no name, but the name is checked where the comprehension binds it (SPEC.md, "Limits", "Identifier length"), so conversion fails with invalid-field-name there. Every other dialect converts, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for OpenSearch held score.
+    A loop variable named score, read in the predicate. score is on OpenSearch's list of reserved words alone, a keyword of the SQL plugin's grammar that its current engine does not take as a name (SPEC.md, "Reserved words"). OpenSearch writes this exists() as string_list = 'b', which holds no name, but the name is checked where the comprehension binds it (SPEC.md, "Limits", "Identifier length"), so conversion fails with invalid-field-name there. Every other dialect converts, and the engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and no library's list for OpenSearch held score. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(score, score == "b")
   env: default
@@ -1710,9 +1723,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS score WHERE score = 'b')
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS score WHERE score.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS score WHERE score.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS score WHERE score.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS score WHERE score."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(score) WHERE score = 'b')
     bigquery: |-
@@ -1728,7 +1741,7 @@
 
 - id: comprehensions/reserved_word_hour_loop_variable
   note: |-
-    A loop variable named hour, read in the predicate. hour is on no dialect's list of reserved words (SPEC.md, "Reserved words"), and a word off the list must be accepted, so every dialect converts. Spark reserves hour in no mode (3.5.3 and 4.3.0), and OpenSearch's grammar takes it as a name, the name of a function; OpenSearch's SQL here holds no name anyway. The engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and every library's lists held hour on Spark and OpenSearch, and refused the name there.
+    A loop variable named hour, read in the predicate. hour is on no dialect's list of reserved words (SPEC.md, "Reserved words"), and a word off the list must be accepted, so every dialect converts. Spark reserves hour in no mode (3.5.3 and 4.3.0), and OpenSearch's grammar takes it as a name, the name of a function; OpenSearch's SQL here holds no name anyway. The engines select row 1, whose string_list is [a, b]. Before v0.30.0 the suite named no list of reserved words, and every library's lists held hour on Spark and OpenSearch, and refused the name there. From v0.35.0 the columns of each loop source have names that no name read inside it can be, on MySQL and SQLite (SPEC.md, "Columns of a loop source"); the rows are the same.
   cel: |-
     string_list.exists(hour, hour == "b")
   env: default
@@ -1736,9 +1749,9 @@
     postgresql: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS hour WHERE hour = 'b')
     mysql: |-
-      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(value TEXT PATH '$')) AS hour WHERE hour.value = 'b') > 0
+      (SELECT COUNT(*) FROM JSON_TABLE(string_list, '$[*]' COLUMNS(`$value` TEXT PATH '$')) AS hour WHERE hour.`$value` = 'b') > 0
     sqlite: |-
-      EXISTS (SELECT 1 FROM json_each(string_list) AS hour WHERE hour.value = 'b')
+      EXISTS (SELECT 1 FROM (SELECT value AS "$value", type AS "$type" FROM json_each(string_list)) AS hour WHERE hour."$value" = 'b')
     duckdb: |-
       EXISTS (SELECT 1 FROM UNNEST(string_list) AS _t(hour) WHERE hour = 'b')
     bigquery: |-

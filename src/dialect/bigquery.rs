@@ -1,6 +1,6 @@
 //! BigQuery (GoogleSQL).
 
-use super::{DateKind, F, R, SqlDialect};
+use super::{DateKind, F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -401,6 +401,98 @@ impl SqlDialect for BigQuery {
         c.w("UNNEST(JSON_QUERY_ARRAY(");
         x(c)?;
         c.w("))");
+        Ok(())
+    }
+
+    /// `EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(X)) AS `$value` WHERE
+    /// CASE ... END)`, testing the JSON type of each element.
+    fn write_typed_json_array_membership(
+        &self,
+        c: &mut Converter,
+        sought: Sought,
+        is_jsonb: bool,
+        elem: F,
+        array: F,
+    ) -> R {
+        const V: &str = "`$value`";
+        c.w("EXISTS (SELECT 1 FROM UNNEST(JSON_QUERY_ARRAY(");
+        array(c)?;
+        c.w(&format!(")) AS {V} WHERE CASE WHEN "));
+        if matches!(sought, Sought::Number | Sought::NumberColumn) {
+            // A number column's NULL is CEL's null, found as a JSON null.
+            if sought == Sought::NumberColumn {
+                self.write_json_element_null_test(c, V, is_jsonb)?;
+                c.w(" THEN ");
+                elem(c)?;
+                c.w(" IS NULL WHEN ");
+            }
+            self.write_json_element_kind_test(c, V, is_jsonb, JsonKind::Number)?;
+            c.w(" THEN ");
+            self.write_json_element_kind_value(c, V, JsonKind::Number)?;
+            c.w(" = ");
+            elem(c)?;
+        } else {
+            self.write_json_element_null_test(c, V, is_jsonb)?;
+            c.w(" THEN ");
+            elem(c)?;
+            c.w(" IS NULL WHEN ");
+            self.write_json_element_kind_test(c, V, is_jsonb, JsonKind::String)?;
+            c.w(" THEN ");
+            self.write_json_element_kind_value(c, V, JsonKind::String)?;
+            c.w(" = ");
+            elem(c)?;
+        }
+        c.w(" ELSE FALSE END)");
+        Ok(())
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " = 'number'",
+            JsonKind::String => " = 'string'",
+            JsonKind::Bool => " = 'boolean'",
+            JsonKind::Array => " = 'array'",
+        })
+    }
+
+    fn write_json_element_kind_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+        kind: JsonKind,
+    ) -> R {
+        let name = match kind {
+            JsonKind::Number => "number",
+            JsonKind::String => "string",
+            JsonKind::Bool => "boolean",
+            JsonKind::Array => "array",
+        };
+        c.w(&format!("JSON_TYPE({iter_var}) = '{name}'"));
+        Ok(())
+    }
+
+    fn write_json_element_kind_value(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        kind: JsonKind,
+    ) -> R {
+        match kind {
+            JsonKind::Number => c.w(&format!("CAST(JSON_VALUE({iter_var}) AS FLOAT64)")),
+            JsonKind::Bool => c.w(&format!("CAST(JSON_VALUE({iter_var}) AS BOOL)")),
+            JsonKind::String | JsonKind::Array => c.w(&format!("JSON_VALUE({iter_var})")),
+        }
+        Ok(())
+    }
+
+    fn write_json_element_null_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+    ) -> R {
+        c.w(&format!("JSON_TYPE({iter_var}) = 'null'"));
         Ok(())
     }
 

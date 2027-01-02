@@ -1,6 +1,6 @@
 //! Apache Spark SQL.
 
-use super::{F, R, SqlDialect};
+use super::{F, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -494,6 +494,12 @@ impl SqlDialect for Spark {
         false
     }
 
+    /// The parent is tested by reading it: `NULL IS NOT NULL`.
+    fn write_json_nothing_object_test(&self, c: &mut Converter, _is_jsonb: bool) -> R {
+        c.w("NULL IS NOT NULL");
+        Ok(())
+    }
+
     fn json_has_on_loop_element(&self) -> bool {
         false
     }
@@ -557,7 +563,7 @@ impl SqlDialect for Spark {
         &self,
         c: &mut Converter,
         _element: Option<&str>,
-        null_false: bool,
+        sought: Sought,
         object_only: bool,
         top: bool,
         _is_jsonb: bool,
@@ -567,6 +573,17 @@ impl SqlDialect for Spark {
         _value: F,
         _list: F,
     ) -> R {
+        // A column or a number sought in a value that may be a list:
+        // array_contains is NULL for a NULL value, and ARRAY<STRING> reads 1
+        // and "1" alike; a number in a map is false (SPEC.md, "JSON lists",
+        // "A value sought that is not a string literal").
+        if matches!(sought, Sought::Number | Sought::NumberColumn)
+            || (sought == Sought::Column && !object_only)
+        {
+            return Err(Error::UnsupportedDialectFeature(
+                "a column or a number sought in a JSON value is not supported by Spark".into(),
+            ));
+        }
         // A value read at a trailing index: get_json_object gives a string
         // element holding JSON text as that text, as it gives a list.
         if keys.last().is_some_and(Step::is_index) {
@@ -592,27 +609,38 @@ impl SqlDialect for Spark {
             Some(element) => write_get_json_object(c, &mut *base, element),
             None => base(c),
         };
-        // map_contains_key is NULL for a NULL key: FALSE, for a NULL column
-        // sought below the top, in a map; NULL still where there is none.
-        let coalesce_keys = null_false && !top;
+        // map_contains_key is NULL for a NULL key: a NULL column sought below
+        // the top is in no map, NULL still where there is none.
         if object_only {
-            c.w(if coalesce_keys { "COALESCE(" } else { "" });
+            let column = sought == Sought::Column && !top;
+            if column {
+                c.w("CASE WHEN ");
+                write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
+                c.w(" IS NOT NULL THEN CASE WHEN ");
+                elem(c)?;
+                c.w(" IS NULL THEN FALSE ELSE ");
+            }
             c.w("map_contains_key(");
             write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
             c.w(", ");
             elem(c)?;
             c.w(")");
-            if coalesce_keys {
-                // FALSE for a map without the key, NULL where there is no map.
-                c.w(", CASE WHEN ");
-                write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
-                c.w(" IS NOT NULL THEN FALSE END)");
+            if column {
+                c.w(" END END");
             }
             return Ok(());
         }
         c.w("CASE WHEN ");
         write_from_json_field(c, &mut root, &names, "ARRAY<STRING>")?;
         c.w(" IS NOT NULL THEN ");
+        // A value sought that may fail is NULL in a list where it does, not
+        // FALSE (SPEC.md, "A value sought that is not a string literal").
+        let may_fail = sought == Sought::MayFail && !top;
+        if may_fail {
+            c.w("CASE WHEN ");
+            elem(c)?;
+            c.w(" IS NOT NULL THEN ");
+        }
         if !top {
             c.w("COALESCE(");
         }
@@ -624,19 +652,15 @@ impl SqlDialect for Spark {
         if !top {
             c.w(", FALSE)");
         }
+        if may_fail {
+            c.w(" END");
+        }
         c.w(" ELSE ");
-        c.w(if coalesce_keys { "COALESCE(" } else { "" });
         c.w("map_contains_key(");
         write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
         c.w(", ");
         elem(c)?;
         c.w(")");
-        if coalesce_keys {
-            // FALSE for a map without the key, NULL where there is no map.
-            c.w(", CASE WHEN ");
-            write_from_json_field(c, &mut root, &names, "MAP<STRING, STRING>")?;
-            c.w(" IS NOT NULL THEN FALSE END)");
-        }
         c.w(" END");
         if guard.is_some() {
             c.w(" END");

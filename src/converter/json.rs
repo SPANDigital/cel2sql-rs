@@ -12,7 +12,7 @@ use cel::common::ast::Expr;
 use super::{Converter, first_field};
 use crate::Error;
 use crate::ast::{self, op};
-use crate::dialect::{F, R};
+use crate::dialect::{F, R, Sought};
 use crate::path::Step;
 use cel::common::ast::LiteralValue;
 
@@ -27,7 +27,7 @@ pub(super) struct JsonBase<'e> {
 /// PostgreSQL.
 pub(super) struct JsonArraySource<'e> {
     root: &'e IdedExpr,
-    parts: Vec<Step<'e>>,
+    pub parts: Vec<Step<'e>>,
     root_is_column: bool,
     pub is_jsonb: bool,
 }
@@ -59,6 +59,21 @@ pub(super) fn literal_index_step<'e>(e: &IdedExpr) -> Option<Step<'e>> {
     Some(element.map_or(Step::Nothing, Step::Index))
 }
 
+/// Whether `e` holds a membership test or a comprehension.
+fn holds_membership_or_loop(e: &IdedExpr) -> bool {
+    let mut found = false;
+    ast::walk(e, &mut |x| {
+        found =
+            found || matches!(x.expr, Expr::Comprehension(_)) || ast::binary(x, op::IN).is_some();
+    });
+    found
+}
+
+/// Whether the list index `e` is a double conversion, `double(i)`.
+fn is_double_index(e: &IdedExpr) -> bool {
+    matches!(ast::function(e), Some(("double", [_])))
+}
+
 /// Whether `e` is a field or an index by a string literal.
 fn is_json_step(e: &IdedExpr) -> bool {
     if ast::select(e).is_some() {
@@ -76,6 +91,14 @@ impl Converter {
     pub(super) fn index_step<'e>(&self, index: &'e IdedExpr) -> Option<Step<'e>> {
         if ast::literal(index).is_some() {
             return literal_index_step(index);
+        }
+        // `dyn(i)` is `i` (SPEC.md, "Computed list indexes").
+        if let Some(("dyn", [inner])) = ast::function(index) {
+            return self.index_step(inner);
+        }
+        // `double(i)`: a double index, whole and in range.
+        if is_double_index(index) {
+            return Some(Step::Computed(index));
         }
         let key = (index.id, self.comprehension_vars.len());
         if let Some(&found) = self.index_memo.borrow().get(&key) {
@@ -184,11 +207,36 @@ impl Converter {
                     d.display_name()
                 )));
             }
+            // An element of an untyped JSON list, read at an index itself
+            // computed: the JSON number there, tested and made an int as a
+            // key's is.
             if c.is_untyped_json_list_index(index) {
-                return Err(Error::UnsupportedDialectFeature(format!(
-                    "a list index read from an element of a JSON list is not supported by {}",
-                    d.display_name()
-                )));
+                let (root_node, parts, root_is_column, is_jsonb) = c
+                    .json_element_path(index)
+                    .expect("an index into a list held in JSON");
+                c.check_chain_steps(parts.len())?;
+                c.validate_steps(&parts)?;
+                if crate::path::reads_nothing(&parts) {
+                    return Err(Error::UnsupportedDialectFeature(format!(
+                        "this list index read from JSON is not supported by {}",
+                        d.display_name()
+                    )));
+                }
+                let (base, keys) = c.json_path_base(root_node, &parts, root_is_column);
+                let saved = std::mem::replace(&mut c.root_jsonb, is_jsonb);
+                let result = d.write_json_list_index_value(
+                    c,
+                    &mut |c: &mut Converter| c.write_json_base(&base),
+                    &keys,
+                    is_jsonb,
+                );
+                c.root_jsonb = saved;
+                return result;
+            }
+            // A double, `double(i)`: made an int where it is whole and in
+            // range, as a JSON number is (SPEC.md, "Computed list indexes").
+            if is_double_index(index) {
+                return d.write_double_list_index(c, &mut |c: &mut Converter| c.visit(index));
             }
             // An int computed from a JSON number (`m.one + 1`) is a number of
             // the dialect's JSON number type, a FLOAT64 or a DOUBLE: it is
@@ -539,10 +587,34 @@ impl Converter {
         self.validate_steps(&parts)?;
         let (base, keys) = self.json_path_base(root_node, &parts, root_is_column);
         let element = self.json_list_index_element_type(e);
+        // An index into the element of a comprehension over a JSON list
+        // whose type says nothing of its elements reads it only where it is
+        // an array; Spark, which reads each element as text, refuses
+        // (SPEC.md, "JSON key chains", "Loop elements compared with a
+        // value").
+        let d = self.d;
+        let loop_element = ast::ident(root_node)
+            .filter(|v| parts.len() == 1 && self.dyn_element_vars.contains(*v))
+            .map(str::to_string);
+        if loop_element.is_some() && !d.json_has_on_loop_element() {
+            return Err(Error::UnsupportedDialectFeature(format!(
+                "an index into an element of a JSON list is not supported by {}",
+                d.display_name()
+            )));
+        }
+        let guard = loop_element.filter(|_| d.json_element_index_needs_array_test());
+        if let Some(var) = &guard {
+            self.w("CASE WHEN ");
+            d.write_json_element_kind_test(self, var, is_jsonb, crate::dialect::JsonKind::Array)?;
+            self.w(" THEN ");
+        }
         let mut write_path = |c: &mut Converter| c.write_json_read(&base, &keys, false, is_jsonb);
         // An element of a list of numbers is a number, as a value of a JSON
         // variable of numbers is.
         self.write_json_typed(element.as_deref(), &mut write_path)?;
+        if guard.is_some() {
+            self.w(" END");
+        }
         Ok(true)
     }
 
@@ -671,6 +743,12 @@ impl Converter {
         if self.is_json_list_variable(obj) {
             return Some((obj, Vec::new(), true, index));
         }
+        // The element of a comprehension over a JSON list whose type says
+        // nothing of its elements, itself indexed (SPEC.md, "JSON key
+        // chains", "Loop elements compared with a value").
+        if ast::ident(obj).is_some_and(|v| self.dyn_element_vars.contains(v)) {
+            return Some((obj, Vec::new(), true, index));
+        }
         let obj_is_index =
             matches!(ast::binary(obj, op::INDEX), Some((_, i)) if ast::string_literal(i).is_none());
         if !is_json_step(obj) && !obj_is_index {
@@ -780,7 +858,7 @@ impl Converter {
     }
 
     /// The base and keys of a `(root, parts)` chain.
-    fn json_path_base<'e>(
+    pub(super) fn json_path_base<'e>(
         &self,
         root: &'e IdedExpr,
         parts: &[Step<'e>],
@@ -926,6 +1004,51 @@ impl Converter {
         None
     }
 
+    /// Whether `e` is a list held in JSON whose type says nothing of its
+    /// elements: a `dyn` variable, a `dyn` value under a JSON column or
+    /// variable, an element of a JSON list, or a repeated JSON column with
+    /// no scalar `element_type`. A list declared `list<T>` of a scalar `T`,
+    /// and a repeated JSON column of a scalar element type, are typed.
+    pub(super) fn json_list_elements_untyped(&self, e: &IdedExpr) -> bool {
+        if self.is_json_list_variable(e) || self.is_untyped_json_list_index(e) {
+            return true;
+        }
+        if !is_json_step(e) {
+            return false;
+        }
+        let (root_node, parts) = self.collect_json_chain(e);
+        let Some(root) = ast::ident(root_node) else {
+            return false;
+        };
+        if parts.is_empty() {
+            return false;
+        }
+        if self.is_json_variable_root(Some(root)) {
+            if self.is_comprehension_var(root) {
+                return true;
+            }
+            return match self.json_value_type(root, &parts) {
+                Some(t) => {
+                    let t = t.trim();
+                    !t.starts_with("list<") || t == "list<dyn>"
+                }
+                None => true,
+            };
+        }
+        if self.is_comprehension_var(root) || !self.is_field_json(root, parts[0].name()) {
+            return false;
+        }
+        if parts.len() > 1 {
+            return true;
+        }
+        let element = self
+            .schema(root)
+            .and_then(|s| s.find_field(parts[0].name()))
+            .map(|f| f.element_type.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        matches!(element.as_str(), "" | "json" | "jsonb" | "dyn")
+    }
+
     /// Writes a JSON array: as JSON with `as_json`, as text otherwise.
     pub(super) fn write_json_array(&mut self, src: &JsonArraySource<'_>, as_json: bool) -> R {
         if !src.root_is_column {
@@ -1042,7 +1165,8 @@ impl Converter {
     /// dialect writes as one function call (Spark's `map_contains_key`),
     /// which `NOT` takes with no parentheses.
     pub(super) fn is_dyn_membership_call(&self, x: &IdedExpr) -> bool {
-        matches!(ast::call(x), Some((f, None, [_, rhs])) if f == op::IN
+        matches!(ast::call(x), Some((f, None, [lhs, rhs])) if f == op::IN
+            && ast::literal(lhs).is_some()
             && self.d.dyn_map_membership_is_call()
             && self.dyn_membership_source(rhs).is_some_and(|(_, _, _, object_only)| object_only))
     }
@@ -1100,12 +1224,34 @@ impl Converter {
         } else {
             "json_array_elements_text"
         };
-        let coalesce = !top && d.json_array_membership_needs_coalesce();
-        // A value sought that is a column or a computed value, not a JSON
-        // value that may be missing: `in` is FALSE for a NULL one below the
-        // top, where NULL and FALSE differ.
-        let nullable = !json_elem && ast::literal(lhs).is_none();
-        let null_false = !top && nullable;
+        // What is sought: a column, whose NULL is CEL's null, and a number
+        // compare JSON values of the same type only; a computed value may
+        // fail (SPEC.md, "JSON lists", "A value sought that is not a string
+        // literal").
+        let sought = if json_elem || ast::string_literal(lhs).is_some() {
+            Sought::Text
+        } else if ast::is_numeric_literal(lhs) {
+            Sought::Number
+        } else if ast::literal(lhs).is_some() {
+            Sought::Text
+        } else if self.is_null_column(lhs) && self.is_number_column(lhs) {
+            Sought::NumberColumn
+        } else if self.is_null_column(lhs) {
+            Sought::Column
+        } else if holds_membership_or_loop(lhs) {
+            // The guard of a value that may fail writes it twice, so a
+            // membership or a loop inside it, guarded in turn, would grow
+            // the SQL exponentially with the nesting: it keeps the form of a
+            // value that cannot fail, written once.
+            Sought::Text
+        } else {
+            Sought::MayFail
+        };
+        let typed = matches!(
+            sought,
+            Sought::Column | Sought::Number | Sought::NumberColumn
+        );
+        let coalesce = !top && !typed && d.json_array_membership_needs_coalesce();
         // A value sought that may be missing: NULL there below the top,
         // where some forms are FALSE.
         if json_elem && !top {
@@ -1115,14 +1261,32 @@ impl Converter {
         }
         let mut write_elem =
             |c: &mut Converter| c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false);
+        // A one-step read on DuckDB is in parentheses where a column or a
+        // number is sought, as the suite writes it (`json_type((tree->'labels'))`).
+        let paren = typed && keys.len() == 1 && d.json_comparison_operand_needs_parentheses();
         let mut write_value = |c: &mut Converter| {
             if keys.is_empty() {
-                c.write_json_base(&base)
-            } else {
-                c.write_json_read(&base, &keys, true, is_jsonb)
+                return c.write_json_base(&base);
             }
+            if paren {
+                c.w("(");
+            }
+            c.write_json_read(&base, &keys, true, is_jsonb)?;
+            if paren {
+                c.w(")");
+            }
+            Ok(())
         };
+        // A value sought that may fail is NULL in a list where it does, not
+        // FALSE or a match of a JSON null, below the top (SPEC.md, "A value
+        // sought that is not a string literal").
+        let may_fail = sought == Sought::MayFail && !top;
         let mut write_list = |c: &mut Converter| {
+            if may_fail {
+                c.w("CASE WHEN ");
+                c.write_comparison_operand(lhs, rhs, false, Some(op::IN), false)?;
+                c.w(" IS NOT NULL THEN ");
+            }
             if coalesce {
                 c.w("COALESCE(");
             }
@@ -1131,20 +1295,29 @@ impl Converter {
             };
             let mut value = |c: &mut Converter| {
                 if keys.is_empty() {
-                    c.write_json_base(&base)
-                } else {
-                    c.write_json_read(&base, &keys, true, is_jsonb)
+                    return c.write_json_base(&base);
                 }
+                if paren {
+                    c.w("(");
+                }
+                c.write_json_read(&base, &keys, true, is_jsonb)?;
+                if paren {
+                    c.w(")");
+                }
+                Ok(())
             };
             if json_elem {
                 d.write_json_value_in_json_array(c, Some(json_func), &mut elem, &mut value)?;
-            } else if !(nullable
-                && d.write_nullable_json_array_membership(c, &mut elem, &mut value)?)
-            {
+            } else if typed {
+                d.write_typed_json_array_membership(c, sought, is_jsonb, &mut elem, &mut value)?;
+            } else {
                 d.write_json_array_membership(c, json_func, &mut elem, &mut value)?;
             }
             if coalesce {
                 c.w(", FALSE)");
+            }
+            if may_fail {
+                c.w(" END");
             }
             Ok(())
         };
@@ -1152,7 +1325,7 @@ impl Converter {
             d.write_dyn_membership(
                 c,
                 element,
-                null_false,
+                sought,
                 object_only,
                 top,
                 is_jsonb,
@@ -1192,8 +1365,6 @@ impl Converter {
         };
         let d = self.d;
         let json_elem = self.is_json_value(lhs);
-        // A value sought that is a column or computed, which may be NULL.
-        let nullable = !json_elem && ast::literal(lhs).is_none();
         let json_variable = list_variable || self.is_json_variable_root(Some(table));
         let json_func = if json_variable {
             None
@@ -1242,27 +1413,8 @@ impl Converter {
                             d.write_typed_json_array(c, &mut write_array, true, t)
                         })
                     }
-                    _ if nullable
-                        && d.write_nullable_json_array_membership(
-                            c,
-                            &mut write_elem,
-                            &mut write_array,
-                        )? =>
-                    {
-                        Ok(())
-                    }
                     _ => d.write_nested_json_array_membership(c, &mut write_elem, &mut write_array),
                 },
-                (false, false)
-                    if nullable
-                        && d.write_nullable_json_array_membership(
-                            c,
-                            &mut write_elem,
-                            &mut write_array,
-                        )? =>
-                {
-                    Ok(())
-                }
                 (false, false) => d.write_json_array_membership(
                     c,
                     json_func.unwrap_or_default(),

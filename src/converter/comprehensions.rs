@@ -5,6 +5,7 @@ use cel::IdedExpr;
 use cel::common::ast::LiteralValue;
 use std::rc::Rc;
 
+use super::SavedBinding;
 use super::{Converter, MAX_COMPREHENSION_DEPTH};
 use crate::ast::{self, Comp, CompKind, op};
 use crate::dialect::R;
@@ -107,7 +108,10 @@ impl Converter {
     /// body reads a field of the variable. Otherwise elements are text.
     fn bind_iter_var(&mut self, var: &str, source: &IdedExpr, body: &[&IdedExpr]) {
         let mut is_jsonb = self.json_object_array_is_jsonb(source);
-        if is_jsonb.is_none() && reads_field_of(var, body) {
+        let untyped = self.json_list_elements_untyped(source);
+        if is_jsonb.is_none()
+            && (reads_field_of(var, body) || (untyped && element_read_as_json(var, body)))
+        {
             is_jsonb = self.json_array_source(source, false).map(|s| s.is_jsonb);
         }
         // Resolved before the variable is bound: the source may name an
@@ -116,7 +120,30 @@ impl Converter {
             .object_path_field(source)
             .filter(|f| f.repeated && !f.schema.is_empty())
             .map(|f| f.schema.clone());
+        let derived = self.d.comprehension_result_as_derived_table()
+            && ast::comprehension(source).is_some_and(|c| c.kind.gives_list());
+        // The outer binding of the same name, restored by `unbind_iter_var`.
+        self.binding_stack.push(SavedBinding {
+            json_element: self.json_element_vars.get(var).copied(),
+            fields: self.iter_var_fields.get(var).cloned(),
+            derived: self.derived_table_vars.contains(var),
+            derived_private: self.derived_private_vars.contains(var),
+            dyn_element: self.dyn_element_vars.contains(var),
+        });
         *self.comprehension_vars.entry(var.to_string()).or_default() += 1;
+        if derived {
+            self.derived_table_vars.insert(var.to_string());
+        } else {
+            self.derived_table_vars.remove(var);
+        }
+        // A bare column `value` read in the body would be the derived
+        // table's own column: it is named `$value` there (SPEC.md, "Columns
+        // of a loop source").
+        if derived && body.iter().any(|b| self.reads_bare_column(b, &["value"])) {
+            self.derived_private_vars.insert(var.to_string());
+        } else {
+            self.derived_private_vars.remove(var);
+        }
         match element_fields {
             Some(fields) => {
                 self.iter_var_fields.insert(var.to_string(), fields);
@@ -133,6 +160,11 @@ impl Converter {
                 self.json_element_vars.remove(var);
             }
         }
+        if untyped && is_jsonb.is_some() {
+            self.dyn_element_vars.insert(var.to_string());
+        } else {
+            self.dyn_element_vars.remove(var);
+        }
     }
 
     fn unbind_iter_var(&mut self, var: &str) {
@@ -141,6 +173,35 @@ impl Converter {
         }
         self.json_element_vars.remove(var);
         self.iter_var_fields.remove(var);
+        self.derived_table_vars.remove(var);
+        self.derived_private_vars.remove(var);
+        self.dyn_element_vars.remove(var);
+        // An outer comprehension's variable of the same name is as it was.
+        if let Some(saved) = self.binding_stack.pop() {
+            let name = var.to_string();
+            if let Some(b) = saved.json_element {
+                self.json_element_vars.insert(name.clone(), b);
+            }
+            if let Some(f) = saved.fields {
+                self.iter_var_fields.insert(name.clone(), f);
+            }
+            if saved.derived {
+                self.derived_table_vars.insert(name.clone());
+            }
+            if saved.derived_private {
+                self.derived_private_vars.insert(name.clone());
+            }
+            if saved.dyn_element {
+                self.dyn_element_vars.insert(name);
+            }
+        }
+    }
+
+    /// Whether the iteration variable `var` reads the rows of a derived
+    /// table of the result of `map()`/`filter()` (MySQL), whose column is
+    /// `value`.
+    pub(crate) fn is_derived_table_var(&self, var: &str) -> bool {
+        self.derived_table_vars.contains(var) && !self.derived_private_vars.contains(var)
     }
 
     /// For `table.col`, a repeated JSON column whose elements are objects,
@@ -161,6 +222,14 @@ impl Converter {
 
     /// The source clause of a comprehension, binding `var`.
     fn write_unnest_source(&mut self, source: &IdedExpr, var: &str) -> R {
+        let captured = self.with_var_hidden(var, |c| c.reads_bare_json_each_column(source));
+        let saved = std::mem::replace(&mut self.json_each_arg_captured, captured);
+        let result = self.write_unnest_source_inner(source, var);
+        self.json_each_arg_captured = saved;
+        result
+    }
+
+    fn write_unnest_source_inner(&mut self, source: &IdedExpr, var: &str) -> R {
         let d = self.d;
         if d.comprehension_result_as_derived_table() {
             if let Some(inner) = ast::comprehension(source).filter(|c| c.kind.gives_list()) {
@@ -185,7 +254,13 @@ impl Converter {
                         let src = c
                             .json_array_source(source, false)
                             .expect("a list held in JSON");
-                        c.write_json_array(&src, as_json)
+                        // A list read at a computed index is read as JSON:
+                        // MySQL's text of it would be JSON_UNQUOTE of it.
+                        let computed = src
+                            .parts
+                            .iter()
+                            .any(|s| matches!(s, crate::path::Step::Computed(_)));
+                        c.write_json_array(&src, as_json || computed)
                     })
                 },
                 var,
@@ -205,6 +280,9 @@ impl Converter {
     fn with_var_hidden<T>(&mut self, var: &str, f: impl FnOnce(&mut Self) -> T) -> T {
         let element = self.json_element_vars.remove(var);
         let fields = self.iter_var_fields.remove(var);
+        let derived = self.derived_table_vars.remove(var);
+        let derived_private = self.derived_private_vars.remove(var);
+        let dyn_element = self.dyn_element_vars.remove(var);
         if let Some(n) = self.comprehension_vars.get_mut(var) {
             *n = n.saturating_sub(1);
         }
@@ -215,6 +293,15 @@ impl Converter {
         }
         if let Some(x) = fields {
             self.iter_var_fields.insert(var.to_string(), x);
+        }
+        if derived {
+            self.derived_table_vars.insert(var.to_string());
+        }
+        if derived_private {
+            self.derived_private_vars.insert(var.to_string());
+        }
+        if dyn_element {
+            self.dyn_element_vars.insert(var.to_string());
         }
         result
     }
@@ -239,18 +326,6 @@ impl Converter {
             || self.opts.column_aliases.iter().any(|(_, c)| same(c))
     }
 
-    /// Whether the iteration variable `name`, bound by the innermost
-    /// comprehension, has the name of an enclosing iteration variable too,
-    /// compared without regard to ASCII case.
-    pub(crate) fn shadows_iteration_variable(&self, name: &str) -> bool {
-        self.comprehension_vars
-            .iter()
-            .filter(|(v, _)| v.eq_ignore_ascii_case(name))
-            .map(|(_, &n)| n)
-            .sum::<usize>()
-            > 1
-    }
-
     /// The result of `map()`/`filter()` as a derived table of its elements:
     /// `(SELECT <element> AS value FROM <source> AS x [WHERE <filter>]) AS var`.
     fn write_comprehension_derived_table(&mut self, inner: &Comp<'_>, var: &str) -> R {
@@ -268,7 +343,12 @@ impl Converter {
                 Some(t) => self.visit(t)?,
                 None => d.write_comprehension_element(self, inner.var),
             }
-            self.w(" AS value FROM ");
+            // MySQL, the one dialect with this form, quotes with backticks.
+            self.w(if self.derived_private_vars.contains(var) {
+                " AS `$value` FROM "
+            } else {
+                " AS value FROM "
+            });
             self.write_unnest_source(inner.range, inner.var)?;
             if let Some(p) = inner.pred {
                 self.w(" WHERE ");
@@ -343,7 +423,9 @@ impl Converter {
         var: &str,
         pred: &IdedExpr,
     ) -> bool {
-        if reads_field_of(var, &[pred]) {
+        if reads_field_of(var, &[pred])
+            || (self.json_list_elements_untyped(source) && element_read_as_json(var, &[pred]))
+        {
             return self.json_array_source(source, false).is_some();
         }
         // Elements that are objects or rows are not values that can be null.
@@ -1156,6 +1238,15 @@ impl Converter {
         // A list held in JSON compared with a number is a JSON number.
         let as_number =
             ast::is_numeric_literal(constant) && self.json_array_source(src, false).is_some();
+        // An element of a list whose type says nothing of it, compared with
+        // a number: no test of its JSON type (SPEC.md, "JSON key chains",
+        // "Loop elements compared with a value").
+        if as_number && keys.is_empty() && self.json_list_elements_untyped(src) {
+            return Err(unsupported_comprehension(
+                name,
+                "exists() comparing an element of a JSON list whose type is not declared with a number",
+            ));
+        }
 
         let mut write_field: Box<dyn FnMut(&mut Converter) -> R> = if keys.is_empty() {
             if !matches!(kind, None | Some(ElementKind::Scalar)) {
@@ -1372,7 +1463,7 @@ fn contains_comprehension(e: &IdedExpr) -> bool {
 fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
     let mut found = false;
     for e in body {
-        ast::walk(e, &mut |x| {
+        ast::walk_unshadowed(e, var, &mut |x| {
             // A field of the variable, or membership in the variable itself
             // (`"q" in r`), which tests its keys or its elements as JSON.
             let obj = match &x.expr {
@@ -1388,6 +1479,42 @@ fn reads_field_of(var: &str, body: &[&IdedExpr]) -> bool {
         });
     }
     found
+}
+
+/// Whether an element of a list whose type says nothing of its elements is
+/// read as JSON for what the body does with it: compared with a number, a
+/// boolean or null, ordered, or indexed, or not read at all (SPEC.md, "JSON
+/// key chains", "Loop elements compared with a value").
+fn element_read_as_json(var: &str, body: &[&IdedExpr]) -> bool {
+    let is_var = |e: &IdedExpr| ast::ident(e) == Some(var);
+    let mut read = false;
+    let mut found = false;
+    for e in body {
+        ast::walk_unshadowed(e, var, &mut |x| {
+            if is_var(x) {
+                read = true;
+            }
+            let Some((f, None, [l, r])) = ast::call(x) else {
+                return;
+            };
+            let (l_var, r_var) = (is_var(l), is_var(r));
+            if !(l_var || r_var) {
+                return;
+            }
+            let other = if l_var { r } else { l };
+            found |= match f {
+                op::EQUALS | op::NOT_EQUALS => {
+                    ast::is_numeric_literal(other)
+                        || ast::bool_literal(other).is_some()
+                        || ast::is_null_literal(other)
+                }
+                op::LESS | op::LESS_EQUALS | op::GREATER | op::GREATER_EQUALS => true,
+                op::INDEX => l_var && ast::string_literal(r).is_none(),
+                _ => false,
+            };
+        });
+    }
+    found || !read
 }
 
 /// Whether `name` has the form of a Spark `filter()` accumulator name:

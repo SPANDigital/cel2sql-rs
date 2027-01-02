@@ -1000,13 +1000,6 @@ pub(crate) fn is_single_paren_group(s: &str) -> bool {
     depth == 0 && !in_string
 }
 
-/// The columns of `json_each` on SQLite and DuckDB, the hidden ones and
-/// SQLite's row id names (`rowid`, `_rowid_`, `oid`) included.
-pub(crate) const JSON_EACH_COLUMNS: &[&str] = &[
-    "key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root", "rowid",
-    "_rowid_", "oid",
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;

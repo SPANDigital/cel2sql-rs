@@ -326,6 +326,10 @@ impl SqlDialect for OpenSearch {
         Err(unsupported("list indexing"))
     }
 
+    fn supports_list_index(&self) -> bool {
+        false
+    }
+
     fn write_empty_typed_array(&self, c: &mut Converter, _type_name: &str) {
         // x IN (NULL) is never true.
         c.w("(NULL)");

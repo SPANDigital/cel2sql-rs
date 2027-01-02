@@ -1,6 +1,6 @@
 //! DuckDB.
 
-use super::{F, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -346,6 +346,104 @@ impl SqlDialect for DuckDb {
         Ok(())
     }
 
+    /// `EXISTS (... WHERE CASE WHEN <number> THEN <value> = v ELSE FALSE
+    /// END)` for a number, and `json_type("$value") IN ('VARCHAR', 'NULL')
+    /// AND json_extract_string("$value", '$') IS NOT DISTINCT FROM v` for a
+    /// column, since `json_extract_string` gives a number or a bool as its
+    /// text.
+    fn write_typed_json_array_membership(
+        &self,
+        c: &mut Converter,
+        sought: Sought,
+        is_jsonb: bool,
+        elem: F,
+        array: F,
+    ) -> R {
+        c.w("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(");
+        array(c)?;
+        c.w(")) WHERE ");
+        if matches!(sought, Sought::Number | Sought::NumberColumn) {
+            c.w("CASE WHEN ");
+            self.write_json_element_kind_test(c, "\"$value\"", is_jsonb, JsonKind::Number)?;
+            c.w(" THEN ");
+            self.write_json_element_kind_value(c, "\"$value\"", JsonKind::Number)?;
+            c.w(" = ");
+            elem(c)?;
+            // A number column's NULL is CEL's null, found as a JSON null.
+            if sought == Sought::NumberColumn {
+                c.w(" WHEN json_type(\"$value\") = 'NULL' THEN ");
+                elem(c)?;
+                c.w(" IS NULL");
+            }
+            c.w(" ELSE FALSE END)");
+            return Ok(());
+        }
+        c.w("json_type(\"$value\") IN ('VARCHAR', 'NULL') AND json_extract_string(\"$value\", '$') IS NOT DISTINCT FROM ");
+        elem(c)?;
+        c.w(")");
+        Ok(())
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+            JsonKind::String => " = 'VARCHAR'",
+            JsonKind::Bool => " = 'BOOLEAN'",
+            JsonKind::Array => " = 'ARRAY'",
+        })
+    }
+
+    /// `list_contains(json_keys(X), NULL)` is false in an empty list on
+    /// 2.0.1 (NULL on 1.4.5, 1.5.6 and 2.0.0): a value sought that may fail
+    /// is tested in the guard (SPEC.md, "A value sought that is not a string
+    /// literal").
+    fn json_key_membership_is_null_safe(&self) -> bool {
+        true
+    }
+
+    fn write_json_element_kind_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("json_type({iter_var}) "));
+        c.w(match kind {
+            JsonKind::Number => "IN ('BIGINT', 'UBIGINT', 'DOUBLE')",
+            JsonKind::String => "= 'VARCHAR'",
+            JsonKind::Bool => "= 'BOOLEAN'",
+            JsonKind::Array => "= 'ARRAY'",
+        });
+        Ok(())
+    }
+
+    fn write_json_element_kind_value(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("({iter_var}->>'$')"));
+        match kind {
+            JsonKind::Number => c.w("::DOUBLE"),
+            JsonKind::Bool => c.w("::BOOLEAN"),
+            JsonKind::String | JsonKind::Array => {}
+        }
+        Ok(())
+    }
+
+    /// `CAST(... AS JSON[])` gives SQL NULL for a JSON null element.
+    fn write_json_element_null_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+    ) -> R {
+        c.w(&format!("{iter_var} IS NULL"));
+        Ok(())
+    }
+
     fn write_json_array_elements(
         &self,
         c: &mut Converter,
@@ -453,24 +551,15 @@ impl SqlDialect for DuckDb {
 
     fn write_nested_json_array_membership(&self, c: &mut Converter, elem: F, array: F) -> R {
         // json_each's value is JSON; a string compared with it is cast to JSON
-        // and fails to parse. Compare the element as text.
-        // A value that names a bare column of json_each's names (`key`,
-        // `value`, ...) is compared outside the subquery, where it is not
-        // json_each's own; a JSON null element is left out, and COALESCE
-        // makes a NULL value sought not found, FALSE as under EXISTS.
-        if !c.sought_names_json_each_column {
-            c.w("EXISTS (SELECT 1 FROM json_each(");
-            array(c)?;
-            c.w(") WHERE json_extract_string(value, '$') = ");
-            elem(c)?;
-            c.w(")");
-            return Ok(());
-        }
-        c.w("COALESCE(");
-        elem(c)?;
-        c.w(" IN (SELECT json_extract_string(value, '$') FROM json_each(");
+        // and fails to parse. Compare the element as text. The column takes
+        // a name no CEL name can be, so that a value sought that names a
+        // column `key` or `value` reads the outer one (SPEC.md, "Columns of
+        // a loop source").
+        c.w("EXISTS (SELECT 1 FROM (SELECT value AS \"$value\" FROM json_each(");
         array(c)?;
-        c.w(") WHERE json_extract_string(value, '$') IS NOT NULL), FALSE)");
+        c.w(")) WHERE json_extract_string(\"$value\", '$') = ");
+        elem(c)?;
+        c.w(")");
         Ok(())
     }
 

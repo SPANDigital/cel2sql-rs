@@ -1,6 +1,6 @@
 //! MySQL.
 
-use super::{F, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -482,6 +482,21 @@ impl SqlDialect for MySql {
         Ok(true)
     }
 
+    /// Through a computed index the read is guarded (`CASE WHEN <array>
+    /// THEN ... END`), and its number is read from it as JSON:
+    /// `JSON_UNQUOTE(J) + 0`.
+    fn write_json_index_number(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if !crate::path::has_computed(keys) {
+            return self.write_json_number(c, &mut |c: &mut Converter| {
+                self.write_json_path(c, &mut *base, keys)
+            });
+        }
+        c.w("JSON_UNQUOTE(");
+        self.write_json_path_as_json(c, base, keys)?;
+        c.w(") + 0");
+        Ok(())
+    }
+
     fn list_index_int_type(&self) -> &'static str {
         "SIGNED"
     }
@@ -534,6 +549,70 @@ impl SqlDialect for MySql {
         Ok(())
     }
 
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+            JsonKind::String => " = 'STRING'",
+            JsonKind::Bool => " = 'BOOLEAN'",
+            JsonKind::Array => " = 'ARRAY'",
+        })
+    }
+
+    fn write_json_element_kind_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("JSON_TYPE({iter_var}.`$value`) "));
+        c.w(match kind {
+            JsonKind::Number => "IN ('INTEGER', 'UNSIGNED INTEGER', 'DOUBLE', 'DECIMAL')",
+            JsonKind::String => "= 'STRING'",
+            JsonKind::Bool => "= 'BOOLEAN'",
+            JsonKind::Array => "= 'ARRAY'",
+        });
+        Ok(())
+    }
+
+    fn write_json_element_kind_value(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("JSON_UNQUOTE({iter_var}.`$value`)"));
+        if kind == JsonKind::Number {
+            c.w(" + 0");
+        }
+        Ok(())
+    }
+
+    /// `JSON_UNQUOTE(r.`$value`) = 'true'`: the text of a JSON boolean.
+    fn write_json_element_bool_comparison(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        sql_op: &str,
+        value: bool,
+    ) -> R {
+        c.w(&format!(
+            "JSON_UNQUOTE({iter_var}.`$value`) {sql_op} '{value}'"
+        ));
+        Ok(())
+    }
+
+    /// `JSON_TABLE` gives SQL NULL for a JSON null element.
+    fn write_json_element_null_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        _is_jsonb: bool,
+    ) -> R {
+        c.w(&format!("{iter_var}.`$value` IS NULL"));
+        Ok(())
+    }
+
     fn write_json_array_elements(
         &self,
         c: &mut Converter,
@@ -543,7 +622,7 @@ impl SqlDialect for MySql {
     ) -> R {
         c.w("JSON_TABLE(");
         x(c)?;
-        c.w(", '$[*]' COLUMNS(value TEXT PATH '$'))");
+        c.w(", '$[*]' COLUMNS(`$value` TEXT PATH '$'))");
         Ok(())
     }
 
@@ -626,23 +705,22 @@ impl SqlDialect for MySql {
         self.write_array_membership(c, elem, array)
     }
 
-    /// `COALESCE(v MEMBER OF(X), CASE WHEN X IS NOT NULL THEN FALSE END)`:
-    /// FALSE for a NULL `v`, even where `X` holds a JSON null, and NULL for
-    /// a missing `X`.
-    fn write_nullable_json_array_membership(
+    /// `JSON_OVERLAPS(JSON_ARRAY(v), X)`, which compares JSON values, a
+    /// NULL `v` with a JSON null.
+    fn write_typed_json_array_membership(
         &self,
         c: &mut Converter,
+        _sought: Sought,
+        _is_jsonb: bool,
         elem: F,
         array: F,
-    ) -> Result<bool, Error> {
-        c.w("COALESCE(");
+    ) -> R {
+        c.w("JSON_OVERLAPS(JSON_ARRAY(");
         elem(c)?;
-        c.w(" MEMBER OF(");
+        c.w("), ");
         array(c)?;
-        c.w("), CASE WHEN ");
-        array(c)?;
-        c.w(" IS NOT NULL THEN FALSE END)");
-        Ok(true)
+        c.w(")");
+        Ok(())
     }
 
     fn supports_duration_values(&self) -> bool {
@@ -750,7 +828,7 @@ impl SqlDialect for MySql {
     fn write_unnest(&self, c: &mut Converter, source: F) -> R {
         c.w("JSON_TABLE(");
         source(c)?;
-        c.w(", '$[*]' COLUMNS(value TEXT PATH '$'))");
+        c.w(", '$[*]' COLUMNS(`$value` TEXT PATH '$'))");
         Ok(())
     }
 
@@ -774,18 +852,25 @@ impl SqlDialect for MySql {
         c.w("JSON_TABLE(");
         array(c, false)?;
         c.w(&format!(
-            ", '$[*]' COLUMNS(value JSON PATH '$')) AS {iter_var}"
+            ", '$[*]' COLUMNS(`$value` JSON PATH '$')) AS {iter_var}"
         ));
         Ok(())
     }
 
     fn write_comprehension_element(&self, c: &mut Converter, iter_var: &str) {
         c.w(iter_var);
-        c.w(".value");
+        // The column of JSON_TABLE is `$value`, which no name of CEL can
+        // be; a derived table of map()/filter() names its own `value`
+        // (SPEC.md, "Columns of a loop source").
+        c.w(if c.is_derived_table_var(iter_var) {
+            ".value"
+        } else {
+            ".`$value`"
+        });
     }
 
     fn write_json_element_as_text(&self, c: &mut Converter, iter_var: &str) -> bool {
-        c.w(&format!("JSON_UNQUOTE({iter_var}.value)"));
+        c.w(&format!("JSON_UNQUOTE({iter_var}.`$value`)"));
         true
     }
 

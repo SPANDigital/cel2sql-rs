@@ -1,6 +1,6 @@
 //! PostgreSQL.
 
-use super::{F, R, SqlDialect};
+use super::{F, JsonKind, R, Sought, SqlDialect};
 use crate::converter::Converter;
 use crate::error::Error;
 use crate::path::Step;
@@ -35,13 +35,14 @@ fn write_arrow_step(c: &mut Converter, step: &Step) -> R {
     Ok(())
 }
 
-/// The key sought after `->`: a literal or a parameter as it is, anything
-/// else in parentheses, since `->` binds more tightly than what it holds.
+/// The key sought after `->`: a literal, a parameter or a column as it is,
+/// anything else in parentheses, since `->` binds more tightly than what it
+/// holds.
 fn write_key_operand(c: &mut Converter, elem: F) -> R {
     let start = c.len();
     elem(c)?;
     let written = c.take_from(start);
-    if is_literal_or_placeholder(&written) {
+    if is_literal_or_placeholder(&written) || is_column_name(&written) {
         c.w(&written);
     } else {
         c.w("(");
@@ -49,6 +50,19 @@ fn write_key_operand(c: &mut Converter, elem: F) -> R {
         c.w(")");
     }
     Ok(())
+}
+
+/// Whether `s` is a column, `name` or `table.name`, each part a plain name
+/// that does not begin with a digit.
+fn is_column_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.split('.').count() <= 2
+        && s.split('.').all(|part| {
+            part.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 /// Whether `s` is one string literal (`'a''b'`) or a placeholder (`$1`):
@@ -463,6 +477,22 @@ impl SqlDialect for Postgres {
         Ok(true)
     }
 
+    /// Through a computed index the read is guarded (`CASE WHEN <array>
+    /// THEN ... END`), and its number is read from it as JSON: `((J) #>>
+    /// '{}')::numeric`.
+    fn write_json_index_number(&self, c: &mut Converter, base: F, keys: &[Step]) -> R {
+        if !crate::path::has_computed(keys) {
+            return self.write_json_number(c, &mut |c: &mut Converter| {
+                self.write_json_path(c, &mut *base, keys)
+            });
+        }
+        let is_jsonb = c.root_jsonb;
+        c.w("((");
+        self.write_guarded_read(c, base, keys, false, is_jsonb)?;
+        c.w(") #>> '{}')::numeric");
+        Ok(())
+    }
+
     /// `CAST(i AS INTEGER)`: `->` of `jsonb` takes an int4, and `jsonb ->
     /// bigint` does not exist.
     fn write_int_list_index(&self, c: &mut Converter, index: F, _cast: bool) -> R {
@@ -513,6 +543,96 @@ impl SqlDialect for Postgres {
         c.w("->");
         write_key_operand(c, elem)?;
         c.w(" IS NOT NULL");
+        Ok(())
+    }
+
+    /// `X @> jsonb_build_array(v)`, which matches a JSON value of the same
+    /// type only, JSON null for a NULL `v`; a `json` value is cast.
+    fn write_typed_json_array_membership(
+        &self,
+        c: &mut Converter,
+        sought: Sought,
+        is_jsonb: bool,
+        elem: F,
+        array: F,
+    ) -> R {
+        if is_jsonb {
+            array(c)?;
+        } else {
+            c.w("(");
+            array(c)?;
+            c.w(")::jsonb");
+        }
+        c.w(" @> jsonb_build_array(");
+        // jsonb_build_array takes "any": a bound number has no type there,
+        // and cannot be prepared without one.
+        let start = c.len();
+        elem(c)?;
+        let written = c.take_from(start);
+        let placeholder = written.len() > 1
+            && written.starts_with('$')
+            && written[1..].bytes().all(|b| b.is_ascii_digit());
+        c.w(&written);
+        if placeholder && sought == Sought::Number {
+            c.w("::numeric");
+        }
+        c.w(")");
+        Ok(())
+    }
+
+    fn json_kind_type_test(&self, kind: JsonKind) -> Option<&'static str> {
+        Some(match kind {
+            JsonKind::Number => " = 'number'",
+            JsonKind::String => " = 'string'",
+            JsonKind::Bool => " = 'boolean'",
+            JsonKind::Array => " = 'array'",
+        })
+    }
+
+    fn write_json_element_kind_test(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        is_jsonb: bool,
+        kind: JsonKind,
+    ) -> R {
+        let name = match kind {
+            JsonKind::Number => "number",
+            JsonKind::String => "string",
+            JsonKind::Bool => "boolean",
+            JsonKind::Array => "array",
+        };
+        let f = if is_jsonb {
+            "jsonb_typeof"
+        } else {
+            "json_typeof"
+        };
+        c.w(&format!("{f}({iter_var}) = '{name}'"));
+        Ok(())
+    }
+
+    fn write_json_element_kind_value(
+        &self,
+        c: &mut Converter,
+        iter_var: &str,
+        kind: JsonKind,
+    ) -> R {
+        c.w(&format!("({iter_var} #>> '{{}}')"));
+        match kind {
+            JsonKind::Number => c.w("::numeric"),
+            JsonKind::Bool => c.w("::boolean"),
+            JsonKind::String | JsonKind::Array => {}
+        }
+        Ok(())
+    }
+
+    fn write_json_element_null_test(&self, c: &mut Converter, iter_var: &str, is_jsonb: bool) -> R {
+        let f = if is_jsonb {
+            "jsonb_typeof"
+        } else {
+            "json_typeof"
+        };
+        c.w(&format!("{f}({iter_var}) = 'null'"));
         Ok(())
     }
 
@@ -701,16 +821,12 @@ impl SqlDialect for Postgres {
         c.w(" AS ");
         c.w(iter_var);
         // The functions name their column `value`, and the alias names only
-        // the row: where the variable has the name of a variable of the
-        // environment, or of an enclosing iteration variable, the alias
-        // names the column too, so that the name finds the element and not
-        // the outer column or row (SPEC.md, "JSON lists", "An iteration
-        // variable with the name of a variable").
-        if c.names_environment_variable(iter_var) || c.shadows_iteration_variable(iter_var) {
-            c.w("(");
-            c.w(iter_var);
-            c.w(")");
-        }
+        // the row: the alias names the column too, always, so that no name
+        // of the predicate finds the column or an outer one of the same name
+        // (SPEC.md, "Columns of a loop source").
+        c.w("(");
+        c.w(iter_var);
+        c.w(")");
         Ok(())
     }
 

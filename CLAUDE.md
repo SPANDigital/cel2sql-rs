@@ -214,7 +214,50 @@ and Python's schema-based decisions (`_converter.py`):
   `SqlDialect::write_dyn_membership`; Spark's `from_json` `ARRAY`/`MAP`
   form); a `map` variable held in JSON takes the object branch only. The
   key sought is a value, never a path step. A list whose type is declared
-  keeps the JSON list forms.
+  keeps the JSON list forms. What is sought (`dialect::Sought`) picks the
+  forms (SPEC.md, "A value sought that is not a string literal"): a string
+  literal or JSON value (`Text`) the text forms; a column (`Column`,
+  `is_null_column`) and a number literal (`Number`) the type-exact list
+  branch `write_typed_json_array_membership` (PostgreSQL
+  `X @> jsonb_build_array(v)`, MySQL `JSON_OVERLAPS(JSON_ARRAY(v), X)`,
+  SQLite `"$type" IN (...)`, DuckDB/BigQuery a `CASE` on each element's
+  type; Spark refuses), a number's object branch `FALSE`, a column's
+  below the top `CASE WHEN v IS NULL THEN FALSE ELSE ... END` where the
+  key test is NULL for a NULL key (`key_membership_is_null_for_null_key`);
+  anything else (`MayFail`) adds `AND v IS NOT NULL` to the map guard
+  below the top where the key test is FALSE for NULL (PostgreSQL, SQLite,
+  BigQuery). A value sought that itself holds a membership or a loop
+  (`holds_membership_or_loop`) is treated as `Text`, so the guard's second
+  copy never nests (linear).
+- Columns of a loop source are private (SPEC.md, "Columns of a loop
+  source"): PostgreSQL `AS r(r)`; MySQL
+  ``JSON_TABLE(... COLUMNS(`$value` ...))`` read as ``r.`$value` `` (a
+  derived table of `map()`/`filter()` keeps `value`,
+  `Converter::is_derived_table_var`); SQLite
+  `(SELECT value AS "$value", type AS "$type" FROM json_each(X)) AS r`
+  and membership `EXISTS (SELECT 1 FROM (SELECT value AS "$value" FROM
+  json_each(X)) WHERE "$value" = v)` (`key AS "$key"` for keys), and
+  `(SELECT X AS "$json"), json_each("$json")` only when `X` reads an
+  unqualified column named like a `json_each` column
+  (`reads_bare_json_each_column`, from the AST); DuckDB membership in the
+  same subquery form. `$` cannot appear in a CEL identifier or a column
+  alias (`validate_column_name`), so no user name can be one of these.
+- Loop elements of an untyped JSON list compared with a value
+  (`write_dyn_element_comparison`, `dyn_element_vars`; SPEC.md, "Loop
+  elements compared with a value") are guarded by JSON type: `CASE WHEN
+  <kind test> THEN <cmp> ELSE FALSE END` for `==` (`ELSE TRUE` for `!=`,
+  no `ELSE` for an ordering), `r == null` the JSON-null test, through the
+  dialect's `write_json_element_kind_test`/`_kind_value`/`_null_test`.
+  An element is read as JSON (`element_read_as_json`) when compared with
+  a number, bool or null, ordered, indexed, sought in or not read. Spark
+  and OpenSearch refuse.
+- Computed indexes also take `double(i)` (`write_double_list_index`, whole
+  and in range), `dyn(i)` (as `i`) and an element of an untyped JSON list
+  read through its own index (the JSON number there, tested and made an
+  int). A literal index that is negative or 2^31 or more into a native list
+  is a `NULL` read (OpenSearch refuses); `has()` through a `Nothing` step
+  keeps its guard around the NULL read below the top
+  (`write_json_nothing_object_test`).
 - `has()` of a JSON key goes through `write_json_has`: at the top the plain
   form; away from it (under `NOT`, in a comparison, a list, ...) `CASE WHEN
   <parent is an object> THEN <form> END`, parenthesized under `NOT`

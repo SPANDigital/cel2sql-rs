@@ -42,6 +42,10 @@ default:
     slots: dyn
     __RESULT__: list<string>
     tree: dyn
+    key: dyn
+    value: dyn
+    token: string
+    mixed: dyn
   # Conversions CEL does not define, which cel2sql translates to a SQL CAST.
   functions:
     - bool(int) -> bool
